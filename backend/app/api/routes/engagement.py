@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, BackgroundTasks, Depends
+
+from app.api.deps import get_current_user_id, get_data_store
+from app.schemas.common import MessageResponse
+from app.services.push import get_push_service
+from app.schemas.engagement import (
+    BucketListCompleteRequest,
+    BucketListItemCreateRequest,
+    BucketListItemResponse,
+    BucketListItemUpdateRequest,
+    DailyQuestionAnswerRequest,
+    DailyQuestionResultsResponse,
+    DailyQuestionTodayResponse,
+    DashboardResponse,
+    FutureCapsuleCreateRequest,
+    FutureCapsuleResponse,
+    NudgeResponse,
+    SpecialDateCreateRequest,
+    SpecialDateResponse,
+)
+from app.services.store import StoreProtocol
+
+router = APIRouter(tags=["engagement"])
+
+
+@router.get("/daily-question/today", response_model=DailyQuestionTodayResponse)
+async def get_daily_question(
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> DailyQuestionTodayResponse:
+    return DailyQuestionTodayResponse.model_validate(store.get_today_question(user_id))
+
+
+@router.post("/daily-question/{instance_id}/answer", response_model=MessageResponse)
+async def answer_daily_question(
+    instance_id: str,
+    payload: DailyQuestionAnswerRequest,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> MessageResponse:
+    store.answer_daily_question(user_id, instance_id, payload.answer)
+    return MessageResponse(message="Answer saved.")
+
+
+@router.get("/daily-question/{instance_id}/results", response_model=DailyQuestionResultsResponse)
+async def get_daily_question_results(
+    instance_id: str,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> DailyQuestionResultsResponse:
+    return DailyQuestionResultsResponse.model_validate(store.get_daily_results(user_id, instance_id))
+
+
+@router.get("/bucket-list", response_model=list[BucketListItemResponse])
+async def list_bucket_items(
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> list[BucketListItemResponse]:
+    return [BucketListItemResponse.model_validate(item) for item in store.list_bucket_items(user_id)]
+
+
+@router.post("/bucket-list", response_model=BucketListItemResponse)
+async def create_bucket_item(
+    payload: BucketListItemCreateRequest,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> BucketListItemResponse:
+    return BucketListItemResponse.model_validate(store.create_bucket_item(user_id, payload.model_dump()))
+
+
+@router.patch("/bucket-list/{item_id}", response_model=BucketListItemResponse)
+async def update_bucket_item(
+    item_id: str,
+    payload: BucketListItemUpdateRequest,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> BucketListItemResponse:
+    return BucketListItemResponse.model_validate(
+        store.update_bucket_item(user_id, item_id, payload.model_dump(exclude_unset=True))
+    )
+
+
+@router.post("/bucket-list/{item_id}/complete", response_model=BucketListItemResponse)
+async def complete_bucket_item(
+    item_id: str,
+    payload: BucketListCompleteRequest,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> BucketListItemResponse:
+    return BucketListItemResponse.model_validate(
+        store.complete_bucket_item(user_id, item_id, payload.proof_memory_id)
+    )
+
+
+@router.get("/dashboard", response_model=DashboardResponse)
+async def get_dashboard(
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> DashboardResponse:
+    return DashboardResponse.model_validate(store.build_dashboard(user_id))
+
+
+@router.get("/special-dates", response_model=list[SpecialDateResponse])
+async def list_special_dates(
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> list[SpecialDateResponse]:
+    return [SpecialDateResponse.model_validate(item) for item in store.list_special_dates(user_id)]
+
+
+@router.post("/special-dates", response_model=SpecialDateResponse)
+async def create_special_date(
+    payload: SpecialDateCreateRequest,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> SpecialDateResponse:
+    return SpecialDateResponse.model_validate(store.create_special_date(user_id, payload.model_dump()))
+
+
+@router.post("/future-capsules", response_model=FutureCapsuleResponse)
+async def create_future_capsule(
+    payload: FutureCapsuleCreateRequest,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> FutureCapsuleResponse:
+    return FutureCapsuleResponse.model_validate(store.create_future_capsule(user_id, payload.model_dump()))
+
+
+@router.get("/future-capsules", response_model=list[FutureCapsuleResponse])
+async def list_future_capsules(
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> list[FutureCapsuleResponse]:
+    return [FutureCapsuleResponse.model_validate(item) for item in store.list_future_capsules(user_id)]
+
+
+@router.get("/future-capsules/{capsule_id}/unlock", response_model=FutureCapsuleResponse)
+async def unlock_future_capsule(
+    capsule_id: str,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> FutureCapsuleResponse:
+    return FutureCapsuleResponse.model_validate(store.unlock_future_capsule(user_id, capsule_id))
+
+
+def _send_nudge_push(store: StoreProtocol, user_id: str, nudge: dict) -> None:
+    couple = store.get_couple(user_id)
+    partner_ids = [m["id"] for m in couple["members"] if m["id"] != user_id]
+    if partner_ids:
+        tokens = store.get_user_push_tokens(partner_ids[0])
+        get_push_service().send(tokens, nudge["title"], nudge["body"], {"type": "think_of_you"})
+
+
+@router.post("/nudges/think-of-you", response_model=NudgeResponse)
+async def send_think_of_you_nudge(
+    background_tasks: BackgroundTasks,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> NudgeResponse:
+    nudge = store.create_nudge(user_id)
+    background_tasks.add_task(_send_nudge_push, store, user_id, nudge)
+    return NudgeResponse.model_validate(nudge)

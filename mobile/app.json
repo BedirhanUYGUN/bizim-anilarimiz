@@ -1,0 +1,24 @@
+{
+  "expo": {
+    "name": "Bizim Anilarimiz",
+    "slug": "bizim-anilarimiz",
+    "scheme": "bizimanilarimiz",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      "expo-router",
+      [
+        "expo-notifications",
+        {
+          "color": "#d96666"
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "android": {
+      "useNextNotificationsApi": true
+    }
+  }
+}
