@@ -1,11 +1,16 @@
-import { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../src/api/client";
+import { api, ApiError } from "../src/api/client";
+import { ErrorBanner } from "../src/components/ErrorBanner";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
+import { isValidDateString } from "../src/utils/validation";
 import type { Couple, Profile } from "../src/types/api";
+
+const TZ_REGEX = /^[A-Za-z]+\/[A-Za-z_]+$/;
 
 export default function ProfileScreen() {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -19,23 +24,25 @@ export default function ProfileScreen() {
   const [timezone, setTimezone] = useState("");
   const [notificationEnabled, setNotificationEnabled] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [profileFormError, setProfileFormError] = useState("");
 
   // Couple edit state
   const [editingCouple, setEditingCouple] = useState(false);
   const [relationshipStart, setRelationshipStart] = useState("");
   const [anniversary, setAnniversary] = useState("");
+  const [coupleFormError, setCoupleFormError] = useState("");
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  async function loadData() {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
       const [p, c] = await Promise.all([
         api.getMe(),
-        api.getCouple().catch(() => null),
+        api.getCouple().catch((err) => {
+          // 404 = no couple yet, expected
+          if (err instanceof ApiError && err.status === 404) return null;
+          throw err;
+        }),
       ]);
       setProfile(p);
       setCouple(c);
@@ -46,17 +53,27 @@ export default function ProfileScreen() {
         setRelationshipStart(c.relationship_start_date ?? "");
         setAnniversary(c.anniversary_date ?? "");
       }
-    } catch {
-      setError("Profil yuklenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Profil yüklenemedi.");
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   async function handleSaveProfile() {
+    setProfileFormError("");
+
+    if (timezone.trim() && !TZ_REGEX.test(timezone.trim())) {
+      setProfileFormError("Geçersiz saat dilimi formatı. Örn: Europe/Istanbul");
+      return;
+    }
+
     try {
       setSaving(true);
-      setError("");
       const updated = await api.updateMe({
         full_name: fullName.trim() || null,
         timezone: timezone.trim() || null,
@@ -64,25 +81,35 @@ export default function ProfileScreen() {
       });
       setProfile(updated);
       setEditing(false);
-    } catch {
-      setError("Profil guncellenemedi.");
+    } catch (err) {
+      setProfileFormError(err instanceof ApiError ? err.detail : "Profil güncellenemedi.");
     } finally {
       setSaving(false);
     }
   }
 
   async function handleSaveCouple() {
+    setCoupleFormError("");
+
+    if (relationshipStart.trim() && !isValidDateString(relationshipStart.trim())) {
+      setCoupleFormError("Geçersiz başlangıç tarihi. YYYY-MM-DD kullanın.");
+      return;
+    }
+    if (anniversary.trim() && !isValidDateString(anniversary.trim())) {
+      setCoupleFormError("Geçersiz yıldönümü tarihi. YYYY-MM-DD kullanın.");
+      return;
+    }
+
     try {
       setSaving(true);
-      setError("");
       const updated = await api.updateCouple({
         relationship_start_date: relationshipStart.trim() || null,
         anniversary_date: anniversary.trim() || null,
       });
       setCouple(updated);
       setEditingCouple(false);
-    } catch {
-      setError("Iliski bilgileri guncellenemedi.");
+    } catch (err) {
+      setCoupleFormError(err instanceof ApiError ? err.detail : "İlişki bilgileri güncellenemedi.");
     } finally {
       setSaving(false);
     }
@@ -91,7 +118,15 @@ export default function ProfileScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <Text style={styles.mutedText}>Yukleniyor...</Text>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+
+  if (error && !profile) {
+    return (
+      <View style={styles.center}>
+        <ErrorBanner message={error} onRetry={loadData} />
       </View>
     );
   }
@@ -99,22 +134,26 @@ export default function ProfileScreen() {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Pressable onPress={() => router.back()} style={styles.backButton}>
+        <Ionicons name="chevron-back" size={20} color={colors.primary} />
         <Text style={styles.backLabel}>Geri</Text>
       </Pressable>
 
-      <Text style={styles.heading}>Profil</Text>
+      <View style={styles.headerRow}>
+        <Ionicons name="person-circle" size={40} color={colors.primary} />
+        <Text style={styles.heading}>Profil</Text>
+      </View>
 
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
-      <SectionCard title="Kisisel Bilgiler">
+      <SectionCard title="Kişisel Bilgiler">
         {editing ? (
           <>
-            <Text style={styles.label}>Isim</Text>
+            <Text style={styles.label}>İsim</Text>
             <TextInput
               style={styles.input}
               value={fullName}
               onChangeText={setFullName}
-              placeholder="Adiniz"
+              placeholder="Adınız"
               placeholderTextColor={colors.muted}
             />
             <Text style={styles.label}>Saat Dilimi</Text>
@@ -131,20 +170,27 @@ export default function ProfileScreen() {
                 style={[styles.toggle, notificationEnabled && styles.toggleActive]}
                 onPress={() => setNotificationEnabled(!notificationEnabled)}
               >
+                <Ionicons
+                  name={notificationEnabled ? "notifications" : "notifications-off"}
+                  size={14}
+                  color="#fff"
+                />
                 <Text style={styles.toggleText}>
-                  {notificationEnabled ? "Acik" : "Kapali"}
+                  {notificationEnabled ? "Açık" : "Kapalı"}
                 </Text>
               </Pressable>
             </View>
+            {profileFormError ? <Text style={styles.formError}>{profileFormError}</Text> : null}
             <View style={styles.actionRow}>
-              <Pressable style={styles.cancelButton} onPress={() => setEditing(false)}>
-                <Text style={styles.cancelLabel}>Iptal</Text>
+              <Pressable style={styles.cancelButton} onPress={() => { setEditing(false); setProfileFormError(""); }}>
+                <Text style={styles.cancelLabel}>İptal</Text>
               </Pressable>
               <Pressable
                 style={[styles.saveButton, saving && styles.disabled]}
                 onPress={handleSaveProfile}
                 disabled={saving}
               >
+                <Ionicons name="save-outline" size={16} color="#fff" />
                 <Text style={styles.saveLabel}>{saving ? "Kaydediliyor..." : "Kaydet"}</Text>
               </Pressable>
             </View>
@@ -152,8 +198,8 @@ export default function ProfileScreen() {
         ) : (
           <>
             <View style={styles.infoRow}>
-              <Text style={styles.infoLabel}>Isim</Text>
-              <Text style={styles.infoValue}>{profile?.full_name || "Belirtilmemis"}</Text>
+              <Text style={styles.infoLabel}>İsim</Text>
+              <Text style={styles.infoValue}>{profile?.full_name || "Belirtilmemiş"}</Text>
             </View>
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>E-posta</Text>
@@ -166,21 +212,22 @@ export default function ProfileScreen() {
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>Bildirimler</Text>
               <Text style={styles.infoValue}>
-                {profile?.notification_enabled ? "Acik" : "Kapali"}
+                {profile?.notification_enabled ? "Açık" : "Kapalı"}
               </Text>
             </View>
             <Pressable style={styles.editButton} onPress={() => setEditing(true)}>
-              <Text style={styles.editLabel}>Duzenle</Text>
+              <Ionicons name="create-outline" size={14} color={colors.primary} />
+              <Text style={styles.editLabel}>Düzenle</Text>
             </Pressable>
           </>
         )}
       </SectionCard>
 
       {couple ? (
-        <SectionCard title="Iliski Bilgileri">
+        <SectionCard title="İlişki Bilgileri">
           {editingCouple ? (
             <>
-              <Text style={styles.label}>Iliski Baslangici (YYYY-MM-DD)</Text>
+              <Text style={styles.label}>İlişki Başlangıcı (YYYY-MM-DD)</Text>
               <TextInput
                 style={styles.input}
                 value={relationshipStart}
@@ -188,7 +235,7 @@ export default function ProfileScreen() {
                 placeholder="2024-01-15"
                 placeholderTextColor={colors.muted}
               />
-              <Text style={styles.label}>Yildonumu (YYYY-MM-DD)</Text>
+              <Text style={styles.label}>Yıldönümü (YYYY-MM-DD)</Text>
               <TextInput
                 style={styles.input}
                 value={anniversary}
@@ -196,15 +243,17 @@ export default function ProfileScreen() {
                 placeholder="2024-06-20"
                 placeholderTextColor={colors.muted}
               />
+              {coupleFormError ? <Text style={styles.formError}>{coupleFormError}</Text> : null}
               <View style={styles.actionRow}>
-                <Pressable style={styles.cancelButton} onPress={() => setEditingCouple(false)}>
-                  <Text style={styles.cancelLabel}>Iptal</Text>
+                <Pressable style={styles.cancelButton} onPress={() => { setEditingCouple(false); setCoupleFormError(""); }}>
+                  <Text style={styles.cancelLabel}>İptal</Text>
                 </Pressable>
                 <Pressable
                   style={[styles.saveButton, saving && styles.disabled]}
                   onPress={handleSaveCouple}
                   disabled={saving}
                 >
+                  <Ionicons name="save-outline" size={16} color="#fff" />
                   <Text style={styles.saveLabel}>{saving ? "Kaydediliyor..." : "Kaydet"}</Text>
                 </Pressable>
               </View>
@@ -216,21 +265,23 @@ export default function ProfileScreen() {
                 <Text style={styles.infoValue}>{couple.status === "active" ? "Aktif" : couple.status}</Text>
               </View>
               <View style={styles.infoRow}>
-                <Text style={styles.infoLabel}>Iliski Baslangici</Text>
-                <Text style={styles.infoValue}>{couple.relationship_start_date || "Belirtilmemis"}</Text>
+                <Text style={styles.infoLabel}>İlişki Başlangıcı</Text>
+                <Text style={styles.infoValue}>{couple.relationship_start_date || "Belirtilmemiş"}</Text>
               </View>
               <View style={styles.infoRow}>
-                <Text style={styles.infoLabel}>Yildonumu</Text>
-                <Text style={styles.infoValue}>{couple.anniversary_date || "Belirtilmemis"}</Text>
+                <Text style={styles.infoLabel}>Yıldönümü</Text>
+                <Text style={styles.infoValue}>{couple.anniversary_date || "Belirtilmemiş"}</Text>
               </View>
               {couple.members.map((m) => (
                 <View key={m.id} style={styles.memberRow}>
-                  <Text style={styles.memberName}>{m.full_name || "Isimsiz"}</Text>
+                  <Ionicons name="person" size={16} color={colors.text} />
+                  <Text style={styles.memberName}>{m.full_name || "İsimsiz"}</Text>
                   <Text style={styles.mutedText}>{m.timezone}</Text>
                 </View>
               ))}
               <Pressable style={styles.editButton} onPress={() => setEditingCouple(true)}>
-                <Text style={styles.editLabel}>Duzenle</Text>
+                <Ionicons name="create-outline" size={14} color={colors.primary} />
+                <Text style={styles.editLabel}>Düzenle</Text>
               </Pressable>
             </>
           )}
@@ -243,11 +294,13 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   content: { padding: 20, gap: 16, paddingBottom: 40 },
-  center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background },
+  center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background, padding: 20 },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },
+  headerRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   mutedText: { color: colors.muted, lineHeight: 22 },
   errorText: { color: colors.primary, fontWeight: "600" },
-  backButton: { paddingVertical: 8 },
+  formError: { color: colors.primary, fontWeight: "600", fontSize: 13 },
+  backButton: { flexDirection: "row", alignItems: "center", paddingVertical: 8, gap: 4 },
   backLabel: { color: colors.primary, fontWeight: "700", fontSize: 15 },
   label: { color: colors.text, fontWeight: "600", fontSize: 14 },
   input: {
@@ -280,6 +333,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 10,
     backgroundColor: colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   toggleActive: { backgroundColor: colors.primary },
   toggleText: { color: "#fff", fontWeight: "700", fontSize: 13 },
@@ -297,6 +353,9 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 18,
     borderRadius: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   saveLabel: { color: "#fff", fontWeight: "700" },
   disabled: { opacity: 0.6 },
@@ -307,13 +366,16 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   editLabel: { color: colors.primary, fontWeight: "700", fontSize: 13 },
   memberRow: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
     paddingVertical: 6,
+    gap: 8,
   },
-  memberName: { color: colors.text, fontWeight: "600" },
+  memberName: { color: colors.text, fontWeight: "600", flex: 1 },
 });

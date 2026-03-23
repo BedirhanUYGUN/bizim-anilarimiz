@@ -12,7 +12,7 @@ export function MemoryCard({ memory, onPress }: Props) {
   const content = (
     <>
       <Text style={styles.time}>{new Date(memory.happened_at).toLocaleString()}</Text>
-      <Text style={styles.body}>{memory.text || "Medyali ani"}</Text>
+      <Text style={styles.body}>{memory.text || "Medyalı anı"}</Text>
       <Text style={styles.meta}>
         {memory.media.length} medya - {memory.comments.length} yorum
       </Text>

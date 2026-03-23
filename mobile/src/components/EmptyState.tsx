@@ -1,0 +1,71 @@
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+
+import { colors } from "../constants/theme";
+
+type Props = {
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+  description: string;
+  actionLabel?: string;
+  onAction?: () => void;
+};
+
+export function EmptyState({ icon, title, description, actionLabel, onAction }: Props) {
+  return (
+    <View style={styles.container}>
+      <View style={styles.iconCircle}>
+        <Ionicons name={icon} size={40} color={colors.primary} />
+      </View>
+      <Text style={styles.title}>{title}</Text>
+      <Text style={styles.description}>{description}</Text>
+      {actionLabel && onAction ? (
+        <Pressable style={styles.actionButton} onPress={onAction}>
+          <Text style={styles.actionLabel}>{actionLabel}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    alignItems: "center",
+    paddingVertical: 32,
+    paddingHorizontal: 24,
+    gap: 10,
+  },
+  iconCircle: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: "#fef2f2",
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 4,
+  },
+  title: {
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  description: {
+    color: colors.muted,
+    fontSize: 14,
+    lineHeight: 22,
+    textAlign: "center",
+  },
+  actionButton: {
+    backgroundColor: colors.primary,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 24,
+    marginTop: 6,
+  },
+  actionLabel: {
+    color: "#fff",
+    fontWeight: "700",
+    fontSize: 15,
+  },
+});

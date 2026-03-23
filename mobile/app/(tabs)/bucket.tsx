@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../../src/api/client";
+import { api, ApiError } from "../../src/api/client";
 import { BucketItemForm } from "../../src/components/BucketItemForm";
+import { EmptyState } from "../../src/components/EmptyState";
+import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { colors } from "../../src/constants/theme";
 import type { BucketItem, Memory } from "../../src/types/api";
 
@@ -20,22 +23,22 @@ export default function BucketScreen() {
   const [loadingProofs, setLoadingProofs] = useState(false);
   const [completingError, setCompletingError] = useState("");
 
-  useEffect(() => {
-    loadItems();
-  }, []);
-
-  async function loadItems() {
+  const loadItems = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
       const data = await api.listBucketItems();
       setItems(data);
-    } catch {
-      setError("Bucket list yuklenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Bucket list yüklenemedi.");
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    loadItems();
+  }, [loadItems]);
 
   async function handleCreate(data: {
     title: string;
@@ -48,8 +51,8 @@ export default function BucketScreen() {
       const created = await api.createBucketItem(data);
       setItems((prev) => [...prev, created]);
       setShowCreateForm(false);
-    } catch {
-      setError("Eklenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Eklenemedi.");
     }
   }
 
@@ -69,8 +72,8 @@ export default function BucketScreen() {
       });
       setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
       setEditingItem(null);
-    } catch {
-      setError("Guncellenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Güncellenemedi.");
     }
   }
 
@@ -79,8 +82,8 @@ export default function BucketScreen() {
       setError("");
       const updated = await api.updateBucketItem(id, { status: "archived" });
       setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
-    } catch {
-      setError("Arsivlenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Arşivlenemedi.");
     }
   }
 
@@ -95,8 +98,8 @@ export default function BucketScreen() {
         m.media.some((media) => media.media_type === "photo")
       );
       setProofMemories(withPhotos);
-    } catch {
-      setCompletingError("Anilar yuklenemedi.");
+    } catch (err) {
+      setCompletingError(err instanceof ApiError ? err.detail : "Anılar yüklenemedi.");
     } finally {
       setLoadingProofs(false);
     }
@@ -110,8 +113,8 @@ export default function BucketScreen() {
       setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
       setCompletingItem(null);
       setProofMemories([]);
-    } catch {
-      setCompletingError("Tamamlanamadi. Kanit fotografi gerekli.");
+    } catch (err) {
+      setCompletingError(err instanceof ApiError ? err.detail : "Tamamlanamadı. Kanıt fotoğrafı gerekli.");
     }
   }
 
@@ -122,7 +125,7 @@ export default function BucketScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <Text style={styles.mutedText}>Yukleniyor...</Text>
+        <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
   }
@@ -132,10 +135,16 @@ export default function BucketScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.heading}>Bucket List</Text>
 
-        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        {error ? <ErrorBanner message={error} onRetry={loadItems} /> : null}
 
-        {plannedItems.length === 0 && completedItems.length === 0 && !showCreateForm ? (
-          <Text style={styles.mutedText}>Henuz bucket item yok. Ilk hedefini ekle!</Text>
+        {plannedItems.length === 0 && completedItems.length === 0 && !showCreateForm && !error ? (
+          <EmptyState
+            icon="checkbox-outline"
+            title="Bucket list boş"
+            description="İlk hedefinizi ekleyerek başlayın!"
+            actionLabel="Hedef Ekle"
+            onAction={() => setShowCreateForm(true)}
+          />
         ) : (
           [...plannedItems, ...completedItems].map((item) => (
             <Pressable
@@ -146,8 +155,13 @@ export default function BucketScreen() {
               <View style={styles.itemHeader}>
                 <Text style={styles.itemTitle}>{item.title}</Text>
                 <View style={[styles.typeBadge, item.type === "place" ? styles.placeBadge : styles.activityBadge]}>
+                  <Ionicons
+                    name={item.type === "place" ? "location" : "bicycle"}
+                    size={12}
+                    color="#fff"
+                  />
                   <Text style={styles.typeBadgeText}>
-                    {item.type === "place" ? "Mekan" : "Aktivite"}
+                    {item.type === "place" ? "Mekân" : "Aktivite"}
                   </Text>
                 </View>
               </View>
@@ -158,14 +172,17 @@ export default function BucketScreen() {
 
               <View style={styles.itemFooter}>
                 {item.target_date ? (
-                  <Text style={styles.targetDate}>{item.target_date}</Text>
+                  <Text style={styles.targetDate}>
+                    <Ionicons name="calendar-outline" size={12} color={colors.muted} />{" "}
+                    {item.target_date}
+                  </Text>
                 ) : null}
                 <View style={[
                   styles.statusBadge,
                   item.status === "completed" ? styles.completedBadge : styles.plannedBadge,
                 ]}>
                   <Text style={styles.statusBadgeText}>
-                    {item.status === "completed" ? "Tamamlandi" : "Planli"}
+                    {item.status === "completed" ? "Tamamlandı" : "Planlı"}
                   </Text>
                 </View>
               </View>
@@ -176,13 +193,15 @@ export default function BucketScreen() {
                     style={styles.completeButton}
                     onPress={(e) => { e.stopPropagation?.(); handleStartComplete(item); }}
                   >
+                    <Ionicons name="checkmark-circle" size={14} color="#fff" />
                     <Text style={styles.completeLabel}>Tamamla</Text>
                   </Pressable>
                   <Pressable
                     style={styles.archiveButton}
                     onPress={(e) => { e.stopPropagation?.(); handleArchive(item.id); }}
                   >
-                    <Text style={styles.archiveLabel}>Arsivle</Text>
+                    <Ionicons name="archive-outline" size={14} color={colors.muted} />
+                    <Text style={styles.archiveLabel}>Arşivle</Text>
                   </Pressable>
                 </View>
               ) : null}
@@ -194,7 +213,8 @@ export default function BucketScreen() {
           <>
             <Pressable onPress={() => setShowArchived(!showArchived)}>
               <Text style={styles.toggleArchived}>
-                {showArchived ? "Arsivi Gizle" : `Arsivlenmis (${archivedItems.length})`}
+                <Ionicons name={showArchived ? "eye-off-outline" : "archive-outline"} size={14} color={colors.secondary} />{" "}
+                {showArchived ? "Arşivi Gizle" : `Arşivlenmiş (${archivedItems.length})`}
               </Text>
             </Pressable>
             {showArchived
@@ -202,7 +222,7 @@ export default function BucketScreen() {
                   <View key={item.id} style={[styles.itemCard, styles.archivedCard]}>
                     <Text style={styles.itemTitle}>{item.title}</Text>
                     <Text style={styles.mutedText}>
-                      {item.type === "place" ? "Mekan" : "Aktivite"} — Arsivlendi
+                      {item.type === "place" ? "Mekân" : "Aktivite"} — Arşivlendi
                     </Text>
                   </View>
                 ))
@@ -216,7 +236,7 @@ export default function BucketScreen() {
         <View style={styles.overlay}>
           <View style={styles.overlayCard}>
             <Text style={styles.overlayTitle}>
-              {editingItem ? "Duzenle" : "Yeni Hedef"}
+              {editingItem ? "Düzenle" : "Yeni Hedef"}
             </Text>
             <BucketItemForm
               initialValues={editingItem ?? undefined}
@@ -232,18 +252,21 @@ export default function BucketScreen() {
       {completingItem ? (
         <View style={styles.overlay}>
           <View style={styles.overlayCard}>
-            <Text style={styles.overlayTitle}>Kanit Fotografi Sec</Text>
+            <Text style={styles.overlayTitle}>
+              <Ionicons name="camera-outline" size={20} color={colors.text} />{" "}
+              Kanıt Fotoğrafı Seç
+            </Text>
             <Text style={styles.mutedText}>
-              &quot;{completingItem.title}&quot; icin fotografli bir ani sec:
+              &quot;{completingItem.title}&quot; için fotoğraflı bir anı seç:
             </Text>
 
             {completingError ? <Text style={styles.errorText}>{completingError}</Text> : null}
 
             {loadingProofs ? (
-              <Text style={styles.mutedText}>Anilar yukleniyor...</Text>
+              <ActivityIndicator size="small" color={colors.primary} />
             ) : proofMemories.length === 0 ? (
               <Text style={styles.mutedText}>
-                Fotografli ani bulunamadi. Once bir ani olustur.
+                Fotoğraflı anı bulunamadı. Önce bir anı oluştur.
               </Text>
             ) : (
               <ScrollView style={styles.proofList} nestedScrollEnabled>
@@ -254,7 +277,7 @@ export default function BucketScreen() {
                     onPress={() => handleComplete(memory.id)}
                   >
                     <Text style={styles.proofTitle}>
-                      {memory.text || "Medyali ani"}
+                      {memory.text || "Medyalı anı"}
                     </Text>
                     <Text style={styles.proofMeta}>
                       {new Date(memory.happened_at).toLocaleDateString()} — {memory.media.length} medya
@@ -268,7 +291,7 @@ export default function BucketScreen() {
               style={styles.cancelOverlay}
               onPress={() => { setCompletingItem(null); setProofMemories([]); setCompletingError(""); }}
             >
-              <Text style={styles.cancelOverlayLabel}>Iptal</Text>
+              <Text style={styles.cancelOverlayLabel}>İptal</Text>
             </Pressable>
           </View>
         </View>
@@ -277,7 +300,7 @@ export default function BucketScreen() {
       {/* FAB */}
       {!showCreateForm && !editingItem && !completingItem ? (
         <Pressable style={styles.fab} onPress={() => setShowCreateForm(true)}>
-          <Text style={styles.fabLabel}>+</Text>
+          <Ionicons name="add" size={28} color="#fff" />
         </Pressable>
       ) : null}
     </View>
@@ -306,7 +329,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   itemTitle: { color: colors.text, fontSize: 16, fontWeight: "700", flex: 1 },
-  typeBadge: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 4 },
+  typeBadge: {
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
   placeBadge: { backgroundColor: colors.secondary },
   activityBadge: { backgroundColor: colors.accent },
   typeBadgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
@@ -327,6 +357,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 10,
     backgroundColor: colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
   },
   completeLabel: { color: "#fff", fontSize: 12, fontWeight: "700" },
   archiveButton: {
@@ -335,6 +368,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
   },
   archiveLabel: { color: colors.muted, fontSize: 12, fontWeight: "600" },
   toggleArchived: { color: colors.secondary, fontWeight: "700", textAlign: "center", paddingVertical: 8 },
@@ -391,5 +427,4 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 4,
   },
-  fabLabel: { color: "#fff", fontSize: 28, fontWeight: "700", marginTop: -2 },
 });

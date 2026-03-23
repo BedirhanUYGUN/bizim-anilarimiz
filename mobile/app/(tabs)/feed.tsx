@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, router } from "expo-router";
-import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../../src/api/client";
+import { api, ApiError } from "../../src/api/client";
+import { EmptyState } from "../../src/components/EmptyState";
+import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { MemoryCard } from "../../src/components/MemoryCard";
 import { SectionCard } from "../../src/components/SectionCard";
 import { colors } from "../../src/constants/theme";
@@ -10,37 +13,61 @@ import type { Memory } from "../../src/types/api";
 
 export default function FeedScreen() {
   const [memories, setMemories] = useState<Memory[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api
-      .listMemories()
-      .then(setMemories)
-      .catch((err: Error) => setError(err.message));
+  const loadMemories = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const data = await api.listMemories();
+      setMemories(data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Anılar yüklenemedi.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadMemories();
+  }, [loadMemories]);
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <SectionCard eyebrow="Zaman Tuneli" title="Anilarimiz">
+      <SectionCard eyebrow="Zaman Tüneli" title="Anılarımız">
         <Text style={styles.text}>
-          Foto, video, not ve yorum tek feed icinde toplanir.
+          Fotoğraf, video, not ve yorum tek akışta toplanır.
         </Text>
         <Link href="/create-memory" asChild>
           <Pressable style={styles.button}>
-            <Text style={styles.buttonLabel}>Yeni Ani Ekle</Text>
+            <Ionicons name="add-circle-outline" size={20} color="#fff" />
+            <Text style={styles.buttonLabel}>Yeni Anı Ekle</Text>
           </Pressable>
         </Link>
       </SectionCard>
 
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      {memories.length === 0 ? <Text style={styles.empty}>Henuz ani yok.</Text> : null}
-      {memories.map((memory) => (
-        <MemoryCard
-          key={memory.id}
-          memory={memory}
-          onPress={() => router.push(`/memory-detail?id=${memory.id}`)}
+      {loading ? (
+        <ActivityIndicator size="large" color={colors.primary} style={styles.loader} />
+      ) : error ? (
+        <ErrorBanner message={error} onRetry={loadMemories} />
+      ) : memories.length === 0 ? (
+        <EmptyState
+          icon="camera-outline"
+          title="Henüz anı yok"
+          description="İlk anıyı siz oluşturun!"
+          actionLabel="Anı Oluştur"
+          onAction={() => router.push("/create-memory")}
         />
-      ))}
+      ) : (
+        memories.map((memory) => (
+          <MemoryCard
+            key={memory.id}
+            memory={memory}
+            onPress={() => router.push(`/memory-detail?id=${memory.id}`)}
+          />
+        ))
+      )}
     </ScrollView>
   );
 }
@@ -63,15 +90,15 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingVertical: 14,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
   },
   buttonLabel: {
     color: "#fff",
     fontWeight: "700",
   },
-  error: {
-    color: "#b42318",
-  },
-  empty: {
-    color: colors.muted,
+  loader: {
+    marginTop: 24,
   },
 });

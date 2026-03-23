@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useLocalSearchParams, router } from "expo-router";
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../src/api/client";
+import { api, ApiError } from "../src/api/client";
+import { ErrorBanner } from "../src/components/ErrorBanner";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
 import type { Memory, MemoryComment } from "../src/types/api";
@@ -16,37 +18,38 @@ export default function MemoryDetailScreen() {
   // Comment state
   const [commentBody, setCommentBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [commentError, setCommentError] = useState("");
 
-  useEffect(() => {
-    if (id) loadMemory();
-  }, [id]);
-
-  async function loadMemory() {
+  const loadMemory = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
       const data = await api.getMemory(id!);
       setMemory(data);
-    } catch {
-      setError("Ani yuklenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Anı yüklenemedi.");
     } finally {
       setLoading(false);
     }
-  }
+  }, [id]);
+
+  useEffect(() => {
+    if (id) loadMemory();
+  }, [id, loadMemory]);
 
   async function handleAddComment() {
     if (!memory || !commentBody.trim()) return;
     try {
       setSubmitting(true);
-      setError("");
+      setCommentError("");
       const comment = await api.addComment(memory.id, commentBody.trim());
       setMemory({
         ...memory,
         comments: [...memory.comments, comment],
       });
       setCommentBody("");
-    } catch {
-      setError("Yorum gonderilemedi.");
+    } catch (err) {
+      setCommentError(err instanceof ApiError ? err.detail : "Yorum gönderilemedi.");
     } finally {
       setSubmitting(false);
     }
@@ -55,7 +58,7 @@ export default function MemoryDetailScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <Text style={styles.mutedText}>Yukleniyor...</Text>
+        <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
   }
@@ -63,9 +66,10 @@ export default function MemoryDetailScreen() {
   if (!memory) {
     return (
       <View style={styles.center}>
-        <Text style={styles.errorText}>{error || "Ani bulunamadi."}</Text>
+        <ErrorBanner message={error || "Anı bulunamadı."} onRetry={loadMemory} />
         <Pressable onPress={() => router.back()} style={styles.backButtonCenter}>
-          <Text style={styles.backLabel}>Geri Don</Text>
+          <Ionicons name="chevron-back" size={18} color={colors.primary} />
+          <Text style={styles.backLabel}>Geri Dön</Text>
         </Pressable>
       </View>
     );
@@ -74,17 +78,20 @@ export default function MemoryDetailScreen() {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Pressable onPress={() => router.back()} style={styles.backButton}>
+        <Ionicons name="chevron-back" size={20} color={colors.primary} />
         <Text style={styles.backLabel}>Geri</Text>
       </Pressable>
 
-      {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-      <SectionCard title="Ani Detay">
-        <Text style={styles.date}>{new Date(memory.happened_at).toLocaleString()}</Text>
+      <SectionCard title="Anı Detay">
+        <Text style={styles.date}>
+          <Ionicons name="time-outline" size={13} color={colors.muted} />{" "}
+          {new Date(memory.happened_at).toLocaleString()}
+        </Text>
         {memory.text ? <Text style={styles.memoryText}>{memory.text}</Text> : null}
 
         {memory.latitude != null && memory.longitude != null ? (
           <Text style={styles.location}>
+            <Ionicons name="location" size={13} color={colors.secondary} />{" "}
             Konum: {memory.latitude.toFixed(4)}, {memory.longitude.toFixed(4)}
           </Text>
         ) : null}
@@ -104,6 +111,7 @@ export default function MemoryDetailScreen() {
                   />
                 ) : (
                   <View style={styles.videoPlaceholder}>
+                    <Ionicons name="videocam" size={28} color="#fff" />
                     <Text style={styles.videoLabel}>Video</Text>
                   </View>
                 )}
@@ -116,7 +124,7 @@ export default function MemoryDetailScreen() {
       {/* Comments */}
       <SectionCard title={`Yorumlar (${memory.comments.length})`}>
         {memory.comments.length === 0 ? (
-          <Text style={styles.mutedText}>Henuz yorum yok.</Text>
+          <Text style={styles.mutedText}>Henüz yorum yok.</Text>
         ) : (
           memory.comments.map((comment: MemoryComment) => (
             <View key={comment.id} style={styles.commentCard}>
@@ -127,6 +135,8 @@ export default function MemoryDetailScreen() {
             </View>
           ))
         )}
+
+        {commentError ? <Text style={styles.commentErrorText}>{commentError}</Text> : null}
 
         <View style={styles.commentForm}>
           <TextInput
@@ -142,9 +152,7 @@ export default function MemoryDetailScreen() {
             onPress={handleAddComment}
             disabled={submitting || !commentBody.trim()}
           >
-            <Text style={styles.commentSubmitLabel}>
-              {submitting ? "..." : "Gonder"}
-            </Text>
+            <Ionicons name="send" size={16} color="#fff" />
           </Pressable>
         </View>
       </SectionCard>
@@ -155,11 +163,10 @@ export default function MemoryDetailScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   content: { padding: 20, gap: 16, paddingBottom: 40 },
-  center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background, gap: 16 },
+  center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background, gap: 16, padding: 20 },
   mutedText: { color: colors.muted, lineHeight: 22 },
-  errorText: { color: colors.primary, fontWeight: "600" },
-  backButton: { paddingVertical: 8 },
-  backButtonCenter: { paddingVertical: 10, paddingHorizontal: 20 },
+  backButton: { flexDirection: "row", alignItems: "center", paddingVertical: 8, gap: 4 },
+  backButtonCenter: { flexDirection: "row", alignItems: "center", paddingVertical: 10, paddingHorizontal: 20, gap: 4 },
   backLabel: { color: colors.primary, fontWeight: "700", fontSize: 15 },
   date: { color: colors.muted, fontSize: 13 },
   memoryText: { color: colors.text, fontSize: 17, lineHeight: 26 },
@@ -174,6 +181,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.secondary,
     justifyContent: "center",
     alignItems: "center",
+    gap: 4,
   },
   videoLabel: { color: "#fff", fontWeight: "700" },
   // Comments
@@ -185,6 +193,7 @@ const styles = StyleSheet.create({
   },
   commentBody: { color: colors.text, fontSize: 15, lineHeight: 22 },
   commentMeta: { color: colors.muted, fontSize: 11 },
+  commentErrorText: { color: colors.primary, fontWeight: "600", fontSize: 13 },
   commentForm: { flexDirection: "row", gap: 8, alignItems: "flex-end" },
   commentInput: {
     flex: 1,
@@ -205,6 +214,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
   },
-  commentSubmitLabel: { color: "#fff", fontWeight: "700", fontSize: 13 },
   disabled: { opacity: 0.6 },
 });

@@ -1,7 +1,11 @@
-import { useEffect, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { router } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../../src/api/client";
+import { api, ApiError } from "../../src/api/client";
+import { EmptyState } from "../../src/components/EmptyState";
+import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { colors } from "../../src/constants/theme";
 import type { MemoryMapPoint } from "../../src/types/api";
 
@@ -30,22 +34,22 @@ export default function MapScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    loadPins();
-  }, []);
-
-  async function loadPins() {
+  const loadPins = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
       const data = await api.getMemoryMap();
       setPins(data);
-    } catch {
-      setError("Harita verileri yuklenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Harita verileri yüklenemedi.");
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    loadPins();
+  }, [loadPins]);
 
   // Calculate region from pins or use default
   function getRegion() {
@@ -69,26 +73,40 @@ export default function MapScreen() {
     return (
       <View style={styles.screen}>
         <View style={styles.fallback}>
-          <Text style={styles.fallbackTitle}>Ani Haritasi</Text>
+          <Ionicons name="map" size={48} color={colors.secondary} />
+          <Text style={styles.fallbackTitle}>Anı Haritası</Text>
           <Text style={styles.fallbackText}>
-            Harita kutuphanesi yuklu degil. Yuklemek icin:
+            Harita kütüphanesi yüklü değil. Yüklemek için:
           </Text>
           <Text style={styles.codeText}>npx expo install react-native-maps</Text>
           {loading ? (
-            <Text style={styles.mutedText}>Veriler yukleniyor...</Text>
+            <ActivityIndicator size="large" color={colors.primary} />
           ) : error ? (
-            <Text style={styles.errorText}>{error}</Text>
+            <ErrorBanner message={error} onRetry={loadPins} />
+          ) : pins.length === 0 ? (
+            <EmptyState
+              icon="map-outline"
+              title="Haritada henüz anı yok"
+              description="Konumlu bir anı oluşturarak haritayı doldurun."
+              actionLabel="Anı Oluştur"
+              onAction={() => router.push("/create-memory")}
+            />
           ) : (
-            <Text style={styles.mutedText}>{pins.length} konumlu ani bulundu.</Text>
+            <>
+              <Text style={styles.mutedText}>{pins.length} konumlu anı bulundu.</Text>
+              {pins.map((pin) => (
+                <View key={pin.memory_id} style={styles.pinRow}>
+                  <Text style={styles.pinCaption}>
+                    <Ionicons name="location" size={14} color={colors.primary} />{" "}
+                    {pin.caption || "Anı"}
+                  </Text>
+                  <Text style={styles.pinCoord}>
+                    {pin.latitude.toFixed(4)}, {pin.longitude.toFixed(4)}
+                  </Text>
+                </View>
+              ))}
+            </>
           )}
-          {pins.map((pin) => (
-            <View key={pin.memory_id} style={styles.pinRow}>
-              <Text style={styles.pinCaption}>{pin.caption || "Ani"}</Text>
-              <Text style={styles.pinCoord}>
-                {pin.latitude.toFixed(4)}, {pin.longitude.toFixed(4)}
-              </Text>
-            </View>
-          ))}
         </View>
       </View>
     );
@@ -97,41 +115,56 @@ export default function MapScreen() {
   return (
     <View style={styles.screen}>
       {error ? (
-        <View style={styles.errorBanner}>
-          <Text style={styles.errorText}>{error}</Text>
+        <View style={styles.errorBannerContainer}>
+          <ErrorBanner message={error} onRetry={loadPins} />
         </View>
       ) : null}
-      <MapView
-        style={styles.map}
-        initialRegion={getRegion()}
-        showsUserLocation
-        showsMyLocationButton
-      >
-        {pins.map((pin) => (
-          <Marker
-            key={pin.memory_id}
-            coordinate={{ latitude: pin.latitude, longitude: pin.longitude }}
-            pinColor={colors.primary}
-          >
-            <Callout>
-              <View style={styles.callout}>
-                <Text style={styles.calloutTitle}>{pin.caption || "Ani"}</Text>
-                <Text style={styles.calloutDate}>
-                  {new Date(pin.happened_at).toLocaleDateString()}
-                </Text>
-              </View>
-            </Callout>
-          </Marker>
-        ))}
-      </MapView>
+      {!error && !loading && pins.length === 0 ? (
+        <View style={styles.emptyOverlay}>
+          <EmptyState
+            icon="map-outline"
+            title="Haritada henüz anı yok"
+            description="Konumlu bir anı oluşturarak haritayı doldurun."
+            actionLabel="Anı Oluştur"
+            onAction={() => router.push("/create-memory")}
+          />
+        </View>
+      ) : (
+        <MapView
+          style={styles.map}
+          initialRegion={getRegion()}
+          showsUserLocation
+          showsMyLocationButton
+        >
+          {pins.map((pin) => (
+            <Marker
+              key={pin.memory_id}
+              coordinate={{ latitude: pin.latitude, longitude: pin.longitude }}
+              pinColor={colors.primary}
+            >
+              <Callout>
+                <View style={styles.callout}>
+                  <Text style={styles.calloutTitle}>{pin.caption || "Anı"}</Text>
+                  <Text style={styles.calloutDate}>
+                    {new Date(pin.happened_at).toLocaleDateString()}
+                  </Text>
+                </View>
+              </Callout>
+            </Marker>
+          ))}
+        </MapView>
+      )}
       {loading ? (
         <View style={styles.loadingOverlay}>
-          <Text style={styles.mutedText}>Yukleniyor...</Text>
+          <ActivityIndicator size="small" color={colors.primary} />
         </View>
       ) : null}
-      <View style={styles.pinCount}>
-        <Text style={styles.pinCountText}>{pins.length} ani</Text>
-      </View>
+      {!loading && !error && pins.length > 0 ? (
+        <View style={styles.pinCount}>
+          <Ionicons name="location" size={14} color={colors.text} />
+          <Text style={styles.pinCountText}>{pins.length} anı</Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -154,6 +187,9 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderWidth: 1,
     borderColor: colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
   },
   pinCountText: { color: colors.text, fontWeight: "700", fontSize: 13 },
   // Loading overlay
@@ -166,13 +202,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
-  // Error
-  errorBanner: {
-    backgroundColor: "#fef2f2",
-    padding: 10,
-    alignItems: "center",
+  // Error banner on map
+  errorBannerContainer: {
+    padding: 16,
   },
-  errorText: { color: colors.primary, fontWeight: "600" },
+  // Empty overlay on map
+  emptyOverlay: {
+    flex: 1,
+    justifyContent: "center",
+  },
   mutedText: { color: colors.muted },
   // Fallback
   fallback: {

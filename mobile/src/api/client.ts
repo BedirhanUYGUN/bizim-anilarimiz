@@ -26,20 +26,75 @@ import type {
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 export const DEMO_USER_ID = "demo-alice";
 let accessToken = process.env.EXPO_PUBLIC_SUPABASE_ACCESS_TOKEN ?? null;
+let onUnauthorized: (() => void) | null = null;
+
+const REQUEST_TIMEOUT_MS = 15_000;
+
+// 1A — Custom error class
+export class ApiError extends Error {
+  status: number;
+  detail: string;
+
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function parseErrorDetail(response: Response): Promise<string> {
+  try {
+    const json = await response.json();
+    if (typeof json.detail === "string") return json.detail;
+    if (Array.isArray(json.detail)) {
+      return json.detail
+        .map((e: { msg?: string; loc?: string[] }) => e.msg ?? JSON.stringify(e))
+        .join("; ");
+    }
+    return json.message ?? response.statusText ?? "İstek başarısız oldu.";
+  } catch {
+    try {
+      const text = await response.text();
+      return text || response.statusText || "İstek başarısız oldu.";
+    } catch {
+      return response.statusText || "İstek başarısız oldu.";
+    }
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : { "X-User-Id": DEMO_USER_ID }),
-      ...(init?.headers ?? {}),
-    },
-  });
+  // 1B — Timeout with AbortController
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : { "X-User-Id": DEMO_USER_ID }),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new ApiError(0, "Bağlantı zaman aşımına uğradı.");
+    }
+    throw new ApiError(0, "Ağ bağlantısı kurulamadı. İnternet bağlantınızı kontrol edin.");
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (!response.ok) {
-    const message = await response.text();
-    throw new Error(message || "Request failed");
+    // 1C — 401/403 auto-logout
+    if ((response.status === 401 || response.status === 403) && onUnauthorized) {
+      onUnauthorized();
+    }
+    const detail = await parseErrorDetail(response);
+    throw new ApiError(response.status, detail);
   }
 
   return response.json() as Promise<T>;
@@ -48,6 +103,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   setAccessToken(token: string | null) {
     accessToken = token;
+  },
+  setOnUnauthorized(cb: (() => void) | null) {
+    onUnauthorized = cb;
   },
   bootstrapSession(payload?: {
     access_token?: string | null;

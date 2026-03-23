@@ -23,6 +23,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     let mounted = true;
 
+    // 1C — Register auto-logout on 401/403
+    api.setOnUnauthorized(() => signOut());
+
     supabase.auth.getSession().then(({ data, error: sessionError }) => {
       if (!mounted) return;
       if (!supabaseEnabled) {
@@ -43,19 +46,24 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
     return () => {
       mounted = false;
+      api.setOnUnauthorized(null);
       subscription.subscription.unsubscribe();
     };
   }, []);
 
   async function syncBackendSession(nextSession: Session) {
-    await api.bootstrapSession({
-      access_token: nextSession.access_token,
-      user_id: nextSession.user.id,
-      email: nextSession.user.email ?? undefined,
-      full_name:
-        (nextSession.user.user_metadata?.full_name as string | undefined) ??
-        (nextSession.user.user_metadata?.name as string | undefined),
-    });
+    try {
+      await api.bootstrapSession({
+        access_token: nextSession.access_token,
+        user_id: nextSession.user.id,
+        email: nextSession.user.email ?? undefined,
+        full_name:
+          (nextSession.user.user_metadata?.full_name as string | undefined) ??
+          (nextSession.user.user_metadata?.name as string | undefined),
+      });
+    } catch (err) {
+      console.warn("syncBackendSession failed:", err);
+    }
   }
 
   async function requestOtp(email: string) {
@@ -80,11 +88,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
       throw new Error("Supabase mobile env degerleri eksik.");
     }
     setError(null);
-    const { data, error: verifyError } = await supabase.auth.verifyOtp({
-      email,
-      token,
-      type: "email",
-    });
+    // New users get a "signup" token, existing users get an "email" token.
+    // Try "email" first, fall back to "signup" if it fails.
+    let result = await supabase.auth.verifyOtp({ email, token, type: "email" });
+    if (result.error) {
+      result = await supabase.auth.verifyOtp({ email, token, type: "signup" });
+    }
+    const { data, error: verifyError } = result;
     if (verifyError) {
       setError(verifyError.message);
       throw verifyError;

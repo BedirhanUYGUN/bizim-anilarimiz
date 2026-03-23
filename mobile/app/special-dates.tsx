@@ -1,15 +1,19 @@
-import { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../src/api/client";
+import { api, ApiError } from "../src/api/client";
+import { EmptyState } from "../src/components/EmptyState";
+import { ErrorBanner } from "../src/components/ErrorBanner";
 import { colors } from "../src/constants/theme";
+import { isValidDateString } from "../src/utils/validation";
 import type { SpecialDate } from "../src/types/api";
 
 const CATEGORY_PRESETS = ["anniversary", "birthday", "special"] as const;
 const CATEGORY_LABELS: Record<string, string> = {
-  anniversary: "Yildonumu",
-  birthday: "Dogum Gunu",
-  special: "Ozel",
+  anniversary: "Yıldönümü",
+  birthday: "Doğum Günü",
+  special: "Özel",
 };
 
 function daysUntil(dateStr: string): number {
@@ -32,6 +36,14 @@ function categoryColor(category: string): string {
   }
 }
 
+function categoryIcon(category: string): keyof typeof Ionicons.glyphMap {
+  switch (category) {
+    case "anniversary": return "heart";
+    case "birthday": return "gift";
+    default: return "star";
+  }
+}
+
 export default function SpecialDatesScreen() {
   const [dates, setDates] = useState<SpecialDate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -44,27 +56,33 @@ export default function SpecialDatesScreen() {
   const [category, setCategory] = useState("special");
   const [customCategory, setCustomCategory] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
 
-  useEffect(() => {
-    loadDates();
-  }, []);
-
-  async function loadDates() {
+  const loadDates = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
       const data = await api.listSpecialDates();
       setDates(data);
-    } catch {
-      setError("Ozel gunler yuklenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Özel günler yüklenemedi.");
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    loadDates();
+  }, [loadDates]);
 
   async function handleCreate() {
+    setFormError("");
     const finalCategory = category === "__custom" ? customCategory.trim() : category;
-    if (!title.trim() || !eventDate.trim() || !finalCategory) return;
+
+    if (!title.trim()) { setFormError("Başlık gerekli."); return; }
+    if (!eventDate.trim()) { setFormError("Tarih gerekli."); return; }
+    if (!isValidDateString(eventDate.trim())) { setFormError("Geçersiz tarih formatı. YYYY-MM-DD kullanın."); return; }
+    if (!finalCategory) { setFormError("Kategori seçimi gerekli."); return; }
 
     try {
       setSubmitting(true);
@@ -79,8 +97,8 @@ export default function SpecialDatesScreen() {
       setCategory("special");
       setCustomCategory("");
       setShowCreateForm(false);
-    } catch {
-      setError("Ozel gun eklenemedi.");
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.detail : "Özel gün eklenemedi.");
     } finally {
       setSubmitting(false);
     }
@@ -89,23 +107,33 @@ export default function SpecialDatesScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <Text style={styles.mutedText}>Yukleniyor...</Text>
+        <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
   }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.heading}>Ozel Gunler</Text>
+      <View style={styles.headerRow}>
+        <Ionicons name="calendar" size={28} color={colors.primary} />
+        <Text style={styles.heading}>Özel Günler</Text>
+      </View>
 
-      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+      {error ? <ErrorBanner message={error} onRetry={loadDates} /> : null}
 
-      {dates.length === 0 && !showCreateForm ? (
-        <Text style={styles.mutedText}>Henuz ozel gun eklenmemis.</Text>
+      {dates.length === 0 && !showCreateForm && !error ? (
+        <EmptyState
+          icon="calendar-outline"
+          title="Henüz özel gün yok"
+          description="İlk özel gününüzü ekleyin!"
+          actionLabel="Özel Gün Ekle"
+          onAction={() => setShowCreateForm(true)}
+        />
       ) : (
         dates.map((d) => (
           <View key={d.id} style={[styles.dateCard, { borderLeftColor: categoryColor(d.category) }]}>
             <View style={styles.dateHeader}>
+              <Ionicons name={categoryIcon(d.category)} size={16} color={categoryColor(d.category)} />
               <Text style={styles.dateTitle}>{d.title}</Text>
               <View style={[styles.badge, { backgroundColor: categoryColor(d.category) }]}>
                 <Text style={styles.badgeText}>
@@ -114,17 +142,17 @@ export default function SpecialDatesScreen() {
               </View>
             </View>
             <Text style={styles.mutedText}>{d.event_date}</Text>
-            <Text style={styles.countdown}>{daysUntil(d.event_date)} gun kaldi</Text>
+            <Text style={styles.countdown}>{daysUntil(d.event_date)} gün kaldı</Text>
           </View>
         ))
       )}
 
       {showCreateForm ? (
         <View style={styles.formCard}>
-          <Text style={styles.formTitle}>Yeni Ozel Gun</Text>
+          <Text style={styles.formTitle}>Yeni Özel Gün</Text>
           <TextInput
             style={styles.input}
-            placeholder="Baslik *"
+            placeholder="Başlık *"
             placeholderTextColor={colors.muted}
             value={title}
             onChangeText={setTitle}
@@ -144,6 +172,7 @@ export default function SpecialDatesScreen() {
                 style={[styles.categoryPill, category === c && styles.categoryPillActive]}
                 onPress={() => { setCategory(c); setCustomCategory(""); }}
               >
+                <Ionicons name={categoryIcon(c)} size={14} color={category === c ? "#fff" : colors.text} />
                 <Text style={[styles.categoryPillText, category === c && styles.categoryPillTextActive]}>
                   {CATEGORY_LABELS[c]}
                 </Text>
@@ -153,8 +182,9 @@ export default function SpecialDatesScreen() {
               style={[styles.categoryPill, category === "__custom" && styles.categoryPillActive]}
               onPress={() => setCategory("__custom")}
             >
+              <Ionicons name="ellipsis-horizontal" size={14} color={category === "__custom" ? "#fff" : colors.text} />
               <Text style={[styles.categoryPillText, category === "__custom" && styles.categoryPillTextActive]}>
-                Diger
+                Diğer
               </Text>
             </Pressable>
           </View>
@@ -162,16 +192,18 @@ export default function SpecialDatesScreen() {
           {category === "__custom" ? (
             <TextInput
               style={styles.input}
-              placeholder="Kategori adi"
+              placeholder="Kategori adı"
               placeholderTextColor={colors.muted}
               value={customCategory}
               onChangeText={setCustomCategory}
             />
           ) : null}
 
+          {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
+
           <View style={styles.actionRow}>
-            <Pressable style={styles.cancelButton} onPress={() => setShowCreateForm(false)}>
-              <Text style={styles.cancelLabel}>Iptal</Text>
+            <Pressable style={styles.cancelButton} onPress={() => { setShowCreateForm(false); setFormError(""); }}>
+              <Text style={styles.cancelLabel}>İptal</Text>
             </Pressable>
             <Pressable
               style={[styles.submitButton, submitting && styles.disabled]}
@@ -184,7 +216,8 @@ export default function SpecialDatesScreen() {
         </View>
       ) : (
         <Pressable style={styles.addButton} onPress={() => setShowCreateForm(true)}>
-          <Text style={styles.addButtonLabel}>+ Ozel Gun Ekle</Text>
+          <Ionicons name="add-circle-outline" size={20} color="#fff" />
+          <Text style={styles.addButtonLabel}>Özel Gün Ekle</Text>
         </Pressable>
       )}
     </ScrollView>
@@ -196,6 +229,7 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 14 },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },
+  headerRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   mutedText: { color: colors.muted, lineHeight: 22 },
   errorText: { color: colors.primary, fontWeight: "600" },
   dateCard: {
@@ -207,7 +241,7 @@ const styles = StyleSheet.create({
     borderLeftWidth: 4,
     gap: 6,
   },
-  dateHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  dateHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
   dateTitle: { color: colors.text, fontSize: 16, fontWeight: "700", flex: 1 },
   badge: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 4 },
   badgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
@@ -239,6 +273,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: "#fff",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   categoryPillActive: { backgroundColor: colors.primary, borderColor: colors.primary },
   categoryPillText: { color: colors.text, fontWeight: "600", fontSize: 13 },
@@ -267,6 +304,9 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingVertical: 14,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
   },
   addButtonLabel: { color: "#fff", fontWeight: "700", fontSize: 15 },
 });

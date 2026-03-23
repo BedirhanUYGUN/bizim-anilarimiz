@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { colors } from "../constants/theme";
+import { isValidDateString } from "../utils/validation";
 
 type Props = {
   initialValues?: {
@@ -25,9 +26,15 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
   const [type, setType] = useState<"place" | "activity">(initialValues?.type ?? "place");
   const [description, setDescription] = useState(initialValues?.description ?? "");
   const [targetDate, setTargetDate] = useState(initialValues?.target_date ?? "");
+  const [formError, setFormError] = useState("");
 
   function handleSubmit() {
-    if (!title.trim()) return;
+    setFormError("");
+    if (!title.trim()) { setFormError("Başlık gerekli."); return; }
+    if (targetDate.trim() && !isValidDateString(targetDate.trim())) {
+      setFormError("Geçersiz tarih formatı. YYYY-MM-DD kullanın.");
+      return;
+    }
     onSubmit({
       title: title.trim(),
       type,
@@ -40,7 +47,7 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
     <View style={styles.form}>
       <TextInput
         style={styles.input}
-        placeholder="Baslik *"
+        placeholder="Başlık *"
         placeholderTextColor={colors.muted}
         value={title}
         onChangeText={setTitle}
@@ -52,7 +59,7 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
           onPress={() => setType("place")}
         >
           <Text style={[styles.typePillText, type === "place" && styles.typePillTextActive]}>
-            Mekan
+            Mekân
           </Text>
         </Pressable>
         <Pressable
@@ -67,7 +74,7 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
 
       <TextInput
         style={[styles.input, styles.textarea]}
-        placeholder="Aciklama (opsiyonel)"
+        placeholder="Açıklama (opsiyonel)"
         placeholderTextColor={colors.muted}
         value={description}
         onChangeText={setDescription}
@@ -82,9 +89,11 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
         onChangeText={setTargetDate}
       />
 
+      {formError ? <Text style={styles.formError}>{formError}</Text> : null}
+
       <View style={styles.actionRow}>
         <Pressable style={styles.cancelButton} onPress={onCancel}>
-          <Text style={styles.cancelLabel}>Iptal</Text>
+          <Text style={styles.cancelLabel}>İptal</Text>
         </Pressable>
         <Pressable style={styles.submitButton} onPress={handleSubmit}>
           <Text style={styles.submitLabel}>{submitLabel}</Text>
@@ -163,5 +172,10 @@ const styles = StyleSheet.create({
   submitLabel: {
     color: "#fff",
     fontWeight: "700",
+  },
+  formError: {
+    color: colors.primary,
+    fontWeight: "600",
+    fontSize: 13,
   },
 });

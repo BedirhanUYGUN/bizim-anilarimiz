@@ -2,10 +2,12 @@ import { useState } from "react";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../src/api/client";
+import { api, ApiError } from "../src/api/client";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
+import { isValidLatitude, isValidLongitude } from "../src/utils/validation";
 
 type SelectedAsset = {
   uri: string;
@@ -22,22 +24,24 @@ const ALLOWED_IMAGE_TYPES = new Set([
 const ALLOWED_VIDEO_TYPES = new Set(["video/mp4", "video/quicktime"]);
 const MAX_IMAGE_SIZE = 20 * 1024 * 1024; // 20 MB
 const MAX_VIDEO_SIZE = 100 * 1024 * 1024; // 100 MB
+const UPLOAD_TIMEOUT_MS = 60_000;
 
 export default function CreateMemoryScreen() {
   const [text, setText] = useState("");
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
-  const [status, setStatus] = useState("Notunu yaz, foto/video ekle ve kaydet.");
+  const [status, setStatus] = useState("Notunu yaz, fotoğraf/video ekle ve kaydet.");
 
   // F2.1 — Media state
   const [selectedAssets, setSelectedAssets] = useState<SelectedAsset[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState("");
+  const [validationError, setValidationError] = useState("");
 
   async function handlePickMedia() {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      setStatus("Galeri erisim izni gerekli.");
+      setStatus("Galeri erişim izni gerekli.");
       return;
     }
 
@@ -67,7 +71,7 @@ export default function CreateMemoryScreen() {
       if (asset.fileSize && asset.fileSize > maxSize) {
         const sizeMB = Math.round(asset.fileSize / (1024 * 1024));
         const limitMB = maxSize / (1024 * 1024);
-        rejected.push(`${asset.fileName ?? "dosya"}: cok buyuk (${sizeMB}MB, limit ${limitMB}MB)`);
+        rejected.push(`${asset.fileName ?? "dosya"}: çok büyük (${sizeMB}MB, limit ${limitMB}MB)`);
         continue;
       }
 
@@ -93,32 +97,68 @@ export default function CreateMemoryScreen() {
     setSelectedAssets((prev) => prev.filter((_, i) => i !== index));
   }
 
+  function validateInputs(): boolean {
+    setValidationError("");
+
+    if (latitude.trim()) {
+      const lat = Number(latitude);
+      if (isNaN(lat) || !isValidLatitude(lat)) {
+        setValidationError("Enlem -90 ile 90 arasında olmalı.");
+        return false;
+      }
+    }
+    if (longitude.trim()) {
+      const lon = Number(longitude);
+      if (isNaN(lon) || !isValidLongitude(lon)) {
+        setValidationError("Boylam -180 ile 180 arasında olmalı.");
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   async function handleCreateMemory() {
+    if (!validateInputs()) return;
+
     try {
       setUploading(true);
-      setStatus("Hazirlaniyor...");
+      setStatus("Hazırlanıyor...");
 
       // Upload each asset via presigned URL
       const mediaEntries: Array<{ storage_path: string; media_type: "photo" | "video" }> = [];
 
       for (let i = 0; i < selectedAssets.length; i++) {
         const asset = selectedAssets[i];
-        setUploadProgress(`${i + 1}/${selectedAssets.length} yukleniyor...`);
+        setUploadProgress(`${i + 1}/${selectedAssets.length} yükleniyor...`);
 
-        // 1. Get presigned URL (with F2.4 content_length)
+        // 1. Get presigned URL
         const presign = await api.createUploadPresign({
           file_name: asset.fileName,
           content_type: asset.mimeType,
           folder: "memories",
         });
 
-        // 2. Upload file to presigned URL
+        // 2. Upload file to presigned URL with timeout
         const blob = await fetch(asset.uri).then((r) => r.blob());
-        await fetch(presign.upload_url, {
-          method: "PUT",
-          headers: { "Content-Type": asset.mimeType },
-          body: blob,
-        });
+        const uploadController = new AbortController();
+        const uploadTimeout = setTimeout(() => uploadController.abort(), UPLOAD_TIMEOUT_MS);
+
+        try {
+          await fetch(presign.upload_url, {
+            method: "PUT",
+            headers: { "Content-Type": asset.mimeType },
+            body: blob,
+            signal: uploadController.signal,
+          });
+        } catch (uploadErr: unknown) {
+          if (uploadErr instanceof DOMException && uploadErr.name === "AbortError") {
+            throw new Error(`Dosya yüklenemedi (${i + 1}/${selectedAssets.length}): zaman aşımı.`);
+          }
+          throw new Error(`Dosya yüklenemedi (${i + 1}/${selectedAssets.length}): ağ hatası.`);
+        } finally {
+          clearTimeout(uploadTimeout);
+        }
 
         mediaEntries.push({
           storage_path: presign.storage_path,
@@ -127,7 +167,7 @@ export default function CreateMemoryScreen() {
       }
 
       setUploadProgress("");
-      setStatus("Ani olusturuluyor...");
+      setStatus("Anı oluşturuluyor...");
 
       // 3. Create memory with uploaded media paths
       await api.createMemory({
@@ -137,10 +177,14 @@ export default function CreateMemoryScreen() {
         media: mediaEntries,
       });
 
-      setStatus("Ani olusturuldu.");
+      setStatus("Anı oluşturuldu.");
       router.replace("/(tabs)/feed");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Ani olusturulamadi.");
+      if (error instanceof ApiError) {
+        setStatus(error.detail);
+      } else {
+        setStatus(error instanceof Error ? error.message : "Anı oluşturulamadı.");
+      }
     } finally {
       setUploading(false);
       setUploadProgress("");
@@ -149,11 +193,16 @@ export default function CreateMemoryScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.scrollContent}>
-      <SectionCard title="Ani Olustur">
+      <Pressable onPress={() => router.back()} style={styles.backButton}>
+        <Ionicons name="chevron-back" size={20} color={colors.primary} />
+        <Text style={styles.backLabel}>Geri</Text>
+      </Pressable>
+
+      <SectionCard title="Anı Oluştur">
         <TextInput
           multiline
           onChangeText={setText}
-          placeholder="Bugunden bir not birak..."
+          placeholder="Bugünden bir not bırak..."
           placeholderTextColor={colors.muted}
           style={[styles.input, styles.textarea]}
           value={text}
@@ -161,7 +210,7 @@ export default function CreateMemoryScreen() {
         <TextInput
           keyboardType="decimal-pad"
           onChangeText={setLatitude}
-          placeholder="Latitude (opsiyonel)"
+          placeholder="Enlem (opsiyonel)"
           placeholderTextColor={colors.muted}
           style={styles.input}
           value={latitude}
@@ -169,19 +218,22 @@ export default function CreateMemoryScreen() {
         <TextInput
           keyboardType="decimal-pad"
           onChangeText={setLongitude}
-          placeholder="Longitude (opsiyonel)"
+          placeholder="Boylam (opsiyonel)"
           placeholderTextColor={colors.muted}
           style={styles.input}
           value={longitude}
         />
 
+        {validationError ? <Text style={styles.validationError}>{validationError}</Text> : null}
+
         {/* Media picker */}
         <Pressable onPress={handlePickMedia} style={styles.pickButton} disabled={uploading}>
-          <Text style={styles.pickLabel}>Foto / Video Ekle</Text>
+          <Ionicons name="images-outline" size={20} color={colors.primary} />
+          <Text style={styles.pickLabel}>Fotoğraf / Video Ekle</Text>
         </Pressable>
 
         {/* F2.4 — Size limit info */}
-        <Text style={styles.limitInfo}>Foto: max 20MB | Video: max 100MB</Text>
+        <Text style={styles.limitInfo}>Fotoğraf: max 20MB | Video: max 100MB</Text>
 
         {/* Thumbnail strip */}
         {selectedAssets.length > 0 ? (
@@ -193,11 +245,11 @@ export default function CreateMemoryScreen() {
                   style={styles.thumbRemove}
                   onPress={() => removeAsset(index)}
                 >
-                  <Text style={styles.thumbRemoveText}>X</Text>
+                  <Ionicons name="close" size={14} color="#fff" />
                 </Pressable>
                 {asset.type === "video" ? (
                   <View style={styles.videoBadge}>
-                    <Text style={styles.videoBadgeText}>Video</Text>
+                    <Ionicons name="videocam" size={10} color="#fff" />
                   </View>
                 ) : null}
               </View>
@@ -212,8 +264,9 @@ export default function CreateMemoryScreen() {
           style={[styles.button, uploading && styles.disabled]}
           disabled={uploading}
         >
+          <Ionicons name={uploading ? "cloud-upload-outline" : "save-outline"} size={18} color="#fff" />
           <Text style={styles.buttonLabel}>
-            {uploading ? "Yukleniyor..." : "Aniyi Kaydet"}
+            {uploading ? "Yükleniyor..." : "Anıyı Kaydet"}
           </Text>
         </Pressable>
         <Text style={styles.status}>{status}</Text>
@@ -229,8 +282,19 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: 24,
-    justifyContent: "center",
     flexGrow: 1,
+    gap: 12,
+  },
+  backButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 8,
+    gap: 4,
+  },
+  backLabel: {
+    color: colors.primary,
+    fontWeight: "700",
+    fontSize: 15,
   },
   input: {
     borderWidth: 1,
@@ -250,6 +314,9 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingVertical: 14,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
   },
   buttonLabel: {
     color: "#fff",
@@ -261,6 +328,11 @@ const styles = StyleSheet.create({
   status: {
     color: colors.text,
   },
+  validationError: {
+    color: colors.primary,
+    fontWeight: "600",
+    fontSize: 13,
+  },
   // Media picker
   pickButton: {
     borderWidth: 1,
@@ -269,6 +341,9 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingVertical: 14,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
   },
   pickLabel: {
     color: colors.primary,
@@ -303,11 +378,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  thumbRemoveText: {
-    color: "#fff",
-    fontSize: 11,
-    fontWeight: "700",
-  },
   videoBadge: {
     position: "absolute",
     bottom: 4,
@@ -316,11 +386,6 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
-  },
-  videoBadgeText: {
-    color: "#fff",
-    fontSize: 9,
-    fontWeight: "700",
   },
   progressText: {
     color: colors.secondary,

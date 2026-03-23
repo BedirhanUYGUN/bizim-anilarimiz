@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../../src/api/client";
+import { api, ApiError } from "../../src/api/client";
+import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { SectionCard } from "../../src/components/SectionCard";
 import { colors } from "../../src/constants/theme";
 import type { Dashboard, DailyQuestion, DailyQuestionResults } from "../../src/types/api";
@@ -18,6 +20,9 @@ function countdownBorderColor(category: string): string {
 export default function DashboardScreen() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [question, setQuestion] = useState<DailyQuestion | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [questionError, setQuestionError] = useState<string | null>(null);
 
   // F3.1 — Daily Question answer state
   const [answer, setAnswer] = useState("");
@@ -29,10 +34,36 @@ export default function DashboardScreen() {
   const [nudgeSending, setNudgeSending] = useState(false);
   const [nudgeMessage, setNudgeMessage] = useState("");
 
-  useEffect(() => {
-    api.getDashboard().then(setDashboard).catch(() => setDashboard(null));
-    api.getDailyQuestion().then(setQuestion).catch(() => setQuestion(null));
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setDashboardError(null);
+    setQuestionError(null);
+
+    const [dashResult, questionResult] = await Promise.allSettled([
+      api.getDashboard(),
+      api.getDailyQuestion(),
+    ]);
+
+    if (dashResult.status === "fulfilled") {
+      setDashboard(dashResult.value);
+    } else {
+      const err = dashResult.reason;
+      setDashboardError(err instanceof ApiError ? err.detail : "Dashboard yüklenemedi.");
+    }
+
+    if (questionResult.status === "fulfilled") {
+      setQuestion(questionResult.value);
+    } else {
+      const err = questionResult.reason;
+      setQuestionError(err instanceof ApiError ? err.detail : "Günün sorusu yüklenemedi.");
+    }
+
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   // Fetch results when both partners answered
   useEffect(() => {
@@ -49,8 +80,8 @@ export default function DashboardScreen() {
       await api.answerDailyQuestion(question.instance_id, answer.trim());
       setQuestion({ ...question, answered_by_me: true });
       setAnswer("");
-    } catch {
-      setAnswerError("Cevap gonderilemedi.");
+    } catch (err) {
+      setAnswerError(err instanceof ApiError ? err.detail : "Cevap gönderilemedi.");
     } finally {
       setSubmitting(false);
     }
@@ -62,16 +93,20 @@ export default function DashboardScreen() {
       setNudgeMessage("");
       const nudge = await api.sendNudge();
       setNudgeMessage(nudge.body);
-    } catch {
-      setNudgeMessage("Gonderilemedi.");
+    } catch (err) {
+      setNudgeMessage(err instanceof ApiError ? err.detail : "Gönderilemedi.");
     } finally {
       setNudgeSending(false);
     }
   }
 
   function renderDailyQuestion() {
+    if (questionError) {
+      return <Text style={styles.errorText}>{questionError}</Text>;
+    }
+
     if (!question) {
-      return <Text style={styles.text}>Bugunun sorusu henuz uretilemedi.</Text>;
+      return <Text style={styles.text}>Bugünün sorusu henüz üretilemedi.</Text>;
     }
 
     // REVEAL — both answered
@@ -98,7 +133,7 @@ export default function DashboardScreen() {
       return (
         <>
           <Text style={styles.question}>{question.prompt}</Text>
-          <Text style={styles.waitingText}>Partnerin cevaplamasi bekleniyor...</Text>
+          <Text style={styles.waitingText}>Partnerinin cevaplaması bekleniyor...</Text>
         </>
       );
     }
@@ -109,7 +144,7 @@ export default function DashboardScreen() {
         <Text style={styles.question}>{question.prompt}</Text>
         <TextInput
           style={styles.answerInput}
-          placeholder="Cevabini yaz..."
+          placeholder="Cevabını yaz..."
           placeholderTextColor={colors.muted}
           value={answer}
           onChangeText={setAnswer}
@@ -121,9 +156,18 @@ export default function DashboardScreen() {
           onPress={handleSubmitAnswer}
           disabled={submitting}
         >
-          <Text style={styles.submitLabel}>{submitting ? "Gonderiliyor..." : "Cevapla"}</Text>
+          <Ionicons name="send" size={16} color="#fff" />
+          <Text style={styles.submitLabel}>{submitting ? "Gönderiliyor..." : "Cevapla"}</Text>
         </Pressable>
       </>
+    );
+  }
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
     );
   }
 
@@ -131,62 +175,81 @@ export default function DashboardScreen() {
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       {/* Profile link */}
       <Pressable onPress={() => router.push("/profile")} style={styles.profileLink}>
+        <Ionicons name="person-circle-outline" size={18} color={colors.primary} />
         <Text style={styles.profileLinkLabel}>Profil</Text>
       </Pressable>
 
-      <SectionCard title="Iliski Sayaci">
-        <Text style={styles.bigNumber}>
-          {dashboard?.relationship_counter
-            ? `${dashboard.relationship_counter.days} gun`
-            : "Tarih ayarlanmadi"}
-        </Text>
-        <Text style={styles.text}>Yildonumu ve ozel gunler bu panelden geri sayim kartlari uretir.</Text>
-      </SectionCard>
+      {dashboardError ? (
+        <ErrorBanner message={dashboardError} onRetry={loadData} />
+      ) : (
+        <>
+          <SectionCard title="İlişki Sayacı">
+            {dashboard?.relationship_counter ? (
+              <Text style={styles.bigNumber}>{dashboard.relationship_counter.days} gün</Text>
+            ) : (
+              <>
+                <Text style={styles.bigNumber}>—</Text>
+                <Pressable onPress={() => router.push("/profile")} style={styles.linkButton}>
+                  <Ionicons name="settings-outline" size={16} color={colors.primary} />
+                  <Text style={styles.linkLabel}>Profil sayfasından ilişki tarihini ayarlayın</Text>
+                </Pressable>
+              </>
+            )}
+            <Text style={styles.text}>Yıldönümü ve özel günler bu panelden geri sayım kartları üretir.</Text>
+          </SectionCard>
 
-      <SectionCard title="Gunun Sorusu">
-        {renderDailyQuestion()}
-      </SectionCard>
+          <SectionCard title="Günün Sorusu">
+            {renderDailyQuestion()}
+          </SectionCard>
 
-      {/* Nudge */}
-      <SectionCard title="Seni Dusunuyorum">
-        <Text style={styles.text}>Partnerine kucuk bir hatirlatma gonder.</Text>
-        <Pressable
-          style={[styles.nudgeButton, nudgeSending && styles.disabled]}
-          onPress={handleSendNudge}
-          disabled={nudgeSending}
-        >
-          <Text style={styles.nudgeLabel}>
-            {nudgeSending ? "Gonderiliyor..." : "Seni Dusunuyorum"}
-          </Text>
-        </Pressable>
-        {nudgeMessage ? <Text style={styles.nudgeMessage}>{nudgeMessage}</Text> : null}
-      </SectionCard>
-
-      <SectionCard title="Ozel Gunler">
-        {dashboard?.next_countdowns?.length ? (
-          dashboard.next_countdowns.map((item) => (
-            <View
-              key={`${item.title}-${item.event_date}`}
-              style={[styles.countdownRow, { borderLeftColor: countdownBorderColor(item.category), borderLeftWidth: 3 }]}
+          {/* Nudge */}
+          <SectionCard title="Seni Düşünüyorum">
+            <Text style={styles.text}>Partnerine küçük bir hatırlatma gönder.</Text>
+            <Pressable
+              style={[styles.nudgeButton, nudgeSending && styles.disabled]}
+              onPress={handleSendNudge}
+              disabled={nudgeSending}
             >
-              <Text style={styles.countdownTitle}>{item.title}</Text>
-              <Text style={styles.countdownValue}>{item.days_until} gun</Text>
-            </View>
-          ))
-        ) : (
-          <Text style={styles.text}>Henuz ozel gun eklenmemis.</Text>
-        )}
-        <Pressable onPress={() => router.push("/special-dates")} style={styles.linkButton}>
-          <Text style={styles.linkLabel}>Ozel Gunleri Yonet</Text>
-        </Pressable>
-      </SectionCard>
+              <Ionicons name="heart" size={18} color={colors.text} />
+              <Text style={styles.nudgeLabel}>
+                {nudgeSending ? "Gönderiliyor..." : "Seni Düşünüyorum"}
+              </Text>
+            </Pressable>
+            {nudgeMessage ? <Text style={styles.nudgeMessage}>{nudgeMessage}</Text> : null}
+          </SectionCard>
 
-      <SectionCard title="Zaman Kapsulleri">
-        <Text style={styles.text}>Gelecege mesaj birak, zamani gelince ac.</Text>
-        <Pressable onPress={() => router.push("/capsules")} style={styles.linkButton}>
-          <Text style={styles.linkLabel}>Kapsulleri Gor</Text>
-        </Pressable>
-      </SectionCard>
+          <SectionCard title="Özel Günler">
+            {dashboard?.next_countdowns?.length ? (
+              dashboard.next_countdowns.map((item) => (
+                <View
+                  key={`${item.title}-${item.event_date}`}
+                  style={[styles.countdownRow, { borderLeftColor: countdownBorderColor(item.category), borderLeftWidth: 3 }]}
+                >
+                  <Text style={styles.countdownTitle}>{item.title}</Text>
+                  <Text style={styles.countdownValue}>{item.days_until} gün</Text>
+                </View>
+              ))
+            ) : (
+              <View style={styles.emptyCountdown}>
+                <Ionicons name="calendar-outline" size={20} color={colors.muted} />
+                <Text style={styles.text}>Henüz özel gün eklenmemiş.</Text>
+              </View>
+            )}
+            <Pressable onPress={() => router.push("/special-dates")} style={styles.linkButton}>
+              <Ionicons name="calendar-outline" size={16} color={colors.primary} />
+              <Text style={styles.linkLabel}>Özel Günleri Yönet</Text>
+            </Pressable>
+          </SectionCard>
+
+          <SectionCard title="Zaman Kapsülleri">
+            <Text style={styles.text}>Geleceğe mesaj bırak, zamanı gelince aç.</Text>
+            <Pressable onPress={() => router.push("/capsules")} style={styles.linkButton}>
+              <Ionicons name="lock-closed-outline" size={16} color={colors.primary} />
+              <Text style={styles.linkLabel}>Kapsülleri Gör</Text>
+            </Pressable>
+          </SectionCard>
+        </>
+      )}
     </ScrollView>
   );
 }
@@ -200,6 +263,12 @@ const styles = StyleSheet.create({
     padding: 20,
     gap: 16,
   },
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: colors.background,
+  },
   // Profile link
   profileLink: {
     alignSelf: "flex-end",
@@ -208,6 +277,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   profileLinkLabel: {
     color: colors.primary,
@@ -229,6 +301,10 @@ const styles = StyleSheet.create({
     color: colors.muted,
     lineHeight: 22,
   },
+  errorText: {
+    color: colors.primary,
+    fontWeight: "600",
+  },
   // F3.1 — Answer UI
   answerInput: {
     borderWidth: 1,
@@ -247,6 +323,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingVertical: 12,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
   },
   submitLabel: {
     color: "#fff",
@@ -254,10 +333,6 @@ const styles = StyleSheet.create({
   },
   disabled: {
     opacity: 0.6,
-  },
-  errorText: {
-    color: colors.primary,
-    fontWeight: "600",
   },
   waitingText: {
     color: colors.accent,
@@ -294,6 +369,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingVertical: 12,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
   },
   nudgeLabel: {
     color: colors.text,
@@ -323,10 +401,18 @@ const styles = StyleSheet.create({
     color: colors.secondary,
     fontWeight: "700",
   },
+  emptyCountdown: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
   // Shared link button
   linkButton: {
     paddingVertical: 10,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 6,
   },
   linkLabel: {
     color: colors.primary,

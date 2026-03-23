@@ -1,8 +1,12 @@
-import { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../src/api/client";
+import { api, ApiError } from "../src/api/client";
+import { EmptyState } from "../src/components/EmptyState";
+import { ErrorBanner } from "../src/components/ErrorBanner";
 import { colors } from "../src/constants/theme";
+import { isFutureDate, isValidDateString } from "../src/utils/validation";
 import type { FutureCapsule } from "../src/types/api";
 
 function daysUntilOpen(openAt: string): number {
@@ -34,26 +38,33 @@ export default function CapsulesScreen() {
   const [message, setMessage] = useState("");
   const [openAt, setOpenAt] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
 
-  useEffect(() => {
-    loadCapsules();
-  }, []);
-
-  async function loadCapsules() {
+  const loadCapsules = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
       const data = await api.listCapsules();
       setCapsules(sortCapsules(data));
-    } catch {
-      setError("Kapsüller yuklenemedi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Kapsüller yüklenemedi.");
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    loadCapsules();
+  }, [loadCapsules]);
 
   async function handleCreate() {
-    if (!title.trim() || message.length < 8 || !openAt.trim()) return;
+    setFormError("");
+
+    if (!title.trim()) { setFormError("Başlık gerekli."); return; }
+    if (message.length < 8) { setFormError("Mesaj en az 8 karakter olmalı."); return; }
+    if (!openAt.trim()) { setFormError("Açılış tarihi gerekli."); return; }
+    if (!isValidDateString(openAt.trim())) { setFormError("Geçersiz tarih formatı. YYYY-MM-DD kullanın."); return; }
+    if (!isFutureDate(openAt.trim())) { setFormError("Açılış tarihi gelecekte olmalı."); return; }
 
     try {
       setSubmitting(true);
@@ -67,8 +78,8 @@ export default function CapsulesScreen() {
       setMessage("");
       setOpenAt("");
       setShowCreateForm(false);
-    } catch {
-      setError("Kapsul olusturulamadi.");
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.detail : "Kapsül oluşturulamadı.");
     } finally {
       setSubmitting(false);
     }
@@ -77,12 +88,13 @@ export default function CapsulesScreen() {
   async function handleUnlock(id: string) {
     try {
       setUnlocking(id);
+      setError("");
       const unlocked = await api.unlockCapsule(id);
       setCapsules((prev) =>
         sortCapsules(prev.map((c) => (c.id === id ? unlocked : c)))
       );
-    } catch {
-      setError("Kapsul acilamadi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Kapsül açılamadı.");
     } finally {
       setUnlocking(null);
     }
@@ -91,19 +103,28 @@ export default function CapsulesScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <Text style={styles.mutedText}>Yukleniyor...</Text>
+        <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
   }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.heading}>Zaman Kapsulleri</Text>
+      <View style={styles.headerRow}>
+        <Ionicons name="time" size={28} color={colors.primary} />
+        <Text style={styles.heading}>Zaman Kapsülleri</Text>
+      </View>
 
-      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+      {error ? <ErrorBanner message={error} onRetry={loadCapsules} /> : null}
 
-      {capsules.length === 0 && !showCreateForm ? (
-        <Text style={styles.mutedText}>Henuz kapsul olusturulmamis.</Text>
+      {capsules.length === 0 && !showCreateForm && !error ? (
+        <EmptyState
+          icon="time-outline"
+          title="Henüz kapsül yok"
+          description="Geleceğe bir mesaj bırakın!"
+          actionLabel="Kapsül Oluştur"
+          onAction={() => setShowCreateForm(true)}
+        />
       ) : (
         capsules.map((c) => (
           <View
@@ -115,18 +136,23 @@ export default function CapsulesScreen() {
             ]}
           >
             <View style={styles.capsuleHeader}>
+              <Ionicons
+                name={c.status === "opened" ? "lock-open" : c.status === "available" ? "gift" : "lock-closed"}
+                size={18}
+                color={c.status === "available" ? colors.accent : colors.muted}
+              />
               <Text style={styles.capsuleTitle}>{c.title}</Text>
               {c.status === "locked" && (
-                <Text style={styles.lockedBadge}>[Kilitli]</Text>
+                <Text style={styles.lockedBadge}>Kilitli</Text>
               )}
               {c.status === "available" && (
-                <Text style={styles.availableBadge}>Acilmaya hazir!</Text>
+                <Text style={styles.availableBadge}>Açılmaya hazır!</Text>
               )}
             </View>
 
             {c.status === "locked" && (
               <Text style={styles.mutedText}>
-                {daysUntilOpen(c.open_at)} gun kaldi — {c.open_at.split("T")[0]}
+                {daysUntilOpen(c.open_at)} gün kaldı — {c.open_at.split("T")[0]}
               </Text>
             )}
 
@@ -136,8 +162,9 @@ export default function CapsulesScreen() {
                 onPress={() => handleUnlock(c.id)}
                 disabled={unlocking === c.id}
               >
+                <Ionicons name="lock-open" size={18} color="#fff" />
                 <Text style={styles.unlockLabel}>
-                  {unlocking === c.id ? "Aciliyor..." : "Kapsulu Ac"}
+                  {unlocking === c.id ? "Açılıyor..." : "Kapsülü Aç"}
                 </Text>
               </Pressable>
             )}
@@ -153,10 +180,10 @@ export default function CapsulesScreen() {
 
       {showCreateForm ? (
         <View style={styles.formCard}>
-          <Text style={styles.formTitle}>Yeni Kapsul</Text>
+          <Text style={styles.formTitle}>Yeni Kapsül</Text>
           <TextInput
             style={styles.input}
-            placeholder="Baslik *"
+            placeholder="Başlık *"
             placeholderTextColor={colors.muted}
             value={title}
             onChangeText={setTitle}
@@ -171,28 +198,31 @@ export default function CapsulesScreen() {
           />
           <TextInput
             style={styles.input}
-            placeholder="Acilis tarihi (YYYY-MM-DD) *"
+            placeholder="Açılış tarihi (YYYY-MM-DD) *"
             placeholderTextColor={colors.muted}
             value={openAt}
             onChangeText={setOpenAt}
           />
 
+          {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
+
           <View style={styles.actionRow}>
-            <Pressable style={styles.cancelButton} onPress={() => setShowCreateForm(false)}>
-              <Text style={styles.cancelLabel}>Iptal</Text>
+            <Pressable style={styles.cancelButton} onPress={() => { setShowCreateForm(false); setFormError(""); }}>
+              <Text style={styles.cancelLabel}>İptal</Text>
             </Pressable>
             <Pressable
               style={[styles.submitButton, submitting && styles.disabled]}
               onPress={handleCreate}
               disabled={submitting}
             >
-              <Text style={styles.submitLabel}>{submitting ? "Olusturuluyor..." : "Olustur"}</Text>
+              <Text style={styles.submitLabel}>{submitting ? "Oluşturuluyor..." : "Oluştur"}</Text>
             </Pressable>
           </View>
         </View>
       ) : (
         <Pressable style={styles.addButton} onPress={() => setShowCreateForm(true)}>
-          <Text style={styles.addButtonLabel}>+ Kapsul Olustur</Text>
+          <Ionicons name="add-circle-outline" size={20} color="#fff" />
+          <Text style={styles.addButtonLabel}>Kapsül Oluştur</Text>
         </Pressable>
       )}
     </ScrollView>
@@ -204,6 +234,7 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 14 },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },
+  headerRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   mutedText: { color: colors.muted, lineHeight: 22 },
   errorText: { color: colors.primary, fontWeight: "600" },
   capsuleCard: {
@@ -221,8 +252,8 @@ const styles = StyleSheet.create({
   },
   capsuleHeader: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
+    gap: 8,
   },
   capsuleTitle: { color: colors.text, fontSize: 16, fontWeight: "700", flex: 1 },
   lockedBadge: { color: colors.muted, fontWeight: "600", fontSize: 12 },
@@ -232,6 +263,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingVertical: 12,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
   },
   unlockLabel: { color: "#fff", fontWeight: "700" },
   payloadBox: {
@@ -284,6 +318,9 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingVertical: 14,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
   },
   addButtonLabel: { color: "#fff", fontWeight: "700", fontSize: 15 },
 });
