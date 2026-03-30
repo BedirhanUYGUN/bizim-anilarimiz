@@ -45,6 +45,8 @@ export default function BucketScreen() {
     type: "place" | "activity";
     description?: string | null;
     target_date?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
   }) {
     try {
       setError("");
@@ -61,6 +63,8 @@ export default function BucketScreen() {
     type: "place" | "activity";
     description?: string | null;
     target_date?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
   }) {
     if (!editingItem) return;
     try {
@@ -69,6 +73,8 @@ export default function BucketScreen() {
         title: data.title,
         description: data.description,
         target_date: data.target_date,
+        latitude: data.latitude,
+        longitude: data.longitude,
       });
       setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
       setEditingItem(null);
@@ -85,6 +91,21 @@ export default function BucketScreen() {
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Arşivlenemedi.");
     }
+  }
+
+  async function handleDelete(id: string) {
+    try {
+      setError("");
+      await api.deleteBucketItem(id);
+      setItems((prev) => prev.filter((i) => i.id !== id));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Silinemedi.");
+    }
+  }
+
+  function formatDateDMY(dateStr: string): string {
+    const [year, month, day] = dateStr.split("-");
+    return `${day}.${month}.${year}`;
   }
 
   // F3.3 — Start completion flow
@@ -174,7 +195,13 @@ export default function BucketScreen() {
                 {item.target_date ? (
                   <Text style={styles.targetDate}>
                     <Ionicons name="calendar-outline" size={12} color={colors.muted} />{" "}
-                    {item.target_date}
+                    {formatDateDMY(item.target_date)}
+                  </Text>
+                ) : null}
+                {item.latitude != null && item.longitude != null ? (
+                  <Text style={styles.targetDate}>
+                    <Ionicons name="location-outline" size={12} color={colors.muted} />{" "}
+                    {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
                   </Text>
                 ) : null}
                 <View style={[
@@ -202,6 +229,13 @@ export default function BucketScreen() {
                   >
                     <Ionicons name="archive-outline" size={14} color={colors.muted} />
                     <Text style={styles.archiveLabel}>Arşivle</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.deleteButton}
+                    onPress={(e) => { e.stopPropagation?.(); handleDelete(item.id); }}
+                  >
+                    <Ionicons name="trash-outline" size={14} color={colors.primary} />
+                    <Text style={styles.deleteLabel}>Sil</Text>
                   </Pressable>
                 </View>
               ) : null}
@@ -373,6 +407,17 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   archiveLabel: { color: colors.muted, fontSize: 12, fontWeight: "600" },
+  deleteButton: {
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  deleteLabel: { color: colors.primary, fontSize: 12, fontWeight: "700" },
   toggleArchived: { color: colors.secondary, fontWeight: "700", textAlign: "center", paddingVertical: 8 },
   // Overlay
   overlay: {

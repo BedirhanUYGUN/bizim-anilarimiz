@@ -1,8 +1,15 @@
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import DateTimePicker from "@react-native-community/datetimepicker";
+import { Ionicons } from "@expo/vector-icons";
 
 import { colors } from "../constants/theme";
-import { isValidDateString } from "../utils/validation";
+import { LocationPicker } from "./LocationPicker";
+
+type Coordinate = {
+  latitude: number;
+  longitude: number;
+};
 
 type Props = {
   initialValues?: {
@@ -10,37 +17,82 @@ type Props = {
     type?: "place" | "activity";
     description?: string | null;
     target_date?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
   };
   onSubmit: (data: {
     title: string;
     type: "place" | "activity";
     description?: string | null;
     target_date?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
   }) => void;
   onCancel: () => void;
   submitLabel: string;
 };
 
+function parseDate(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const d = new Date(value + "T00:00:00");
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function formatDateDMY(d: Date): string {
+  const day = String(d.getDate()).padStart(2, "0");
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const year = d.getFullYear();
+  return `${day}.${month}.${year}`;
+}
+
+function toISODate(d: Date): string {
+  const day = String(d.getDate()).padStart(2, "0");
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const year = d.getFullYear();
+  return `${year}-${month}-${day}`;
+}
+
 export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel }: Props) {
   const [title, setTitle] = useState(initialValues?.title ?? "");
   const [type, setType] = useState<"place" | "activity">(initialValues?.type ?? "place");
   const [description, setDescription] = useState(initialValues?.description ?? "");
-  const [targetDate, setTargetDate] = useState(initialValues?.target_date ?? "");
+  const [targetDate, setTargetDate] = useState<Date | null>(parseDate(initialValues?.target_date));
+  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [location, setLocation] = useState<Coordinate | null>(
+    initialValues?.latitude != null && initialValues?.longitude != null
+      ? { latitude: initialValues.latitude, longitude: initialValues.longitude }
+      : null,
+  );
   const [formError, setFormError] = useState("");
 
   function handleSubmit() {
     setFormError("");
-    if (!title.trim()) { setFormError("Başlık gerekli."); return; }
-    if (targetDate.trim() && !isValidDateString(targetDate.trim())) {
-      setFormError("Geçersiz tarih formatı. YYYY-MM-DD kullanın.");
+    if (!title.trim()) {
+      setFormError("Başlık gerekli.");
       return;
     }
     onSubmit({
       title: title.trim(),
       type,
       description: description.trim() || null,
-      target_date: targetDate.trim() || null,
+      target_date: targetDate ? toISODate(targetDate) : null,
+      latitude: location?.latitude ?? null,
+      longitude: location?.longitude ?? null,
     });
+  }
+
+  function handleDateChange(_event: any, selected?: Date) {
+    if (Platform.OS === "android") {
+      setShowDatePicker(false);
+    }
+    if (selected) {
+      setTargetDate(selected);
+    }
+  }
+
+  function handleClearDate() {
+    setTargetDate(null);
+    setShowDatePicker(false);
   }
 
   return (
@@ -81,13 +133,43 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
         multiline
       />
 
-      <TextInput
-        style={styles.input}
-        placeholder="Hedef tarih (YYYY-MM-DD)"
-        placeholderTextColor={colors.muted}
-        value={targetDate}
-        onChangeText={setTargetDate}
-      />
+      {/* Date picker */}
+      <View style={styles.dateRow}>
+        <Pressable
+          style={styles.dateButton}
+          onPress={() => setShowDatePicker(true)}
+        >
+          <Ionicons name="calendar-outline" size={18} color={colors.primary} />
+          <Text style={targetDate ? styles.dateText : styles.datePlaceholder}>
+            {targetDate ? formatDateDMY(targetDate) : "Hedef tarih seç (opsiyonel)"}
+          </Text>
+        </Pressable>
+        {targetDate ? (
+          <Pressable onPress={handleClearDate} style={styles.dateClear}>
+            <Ionicons name="close-circle" size={22} color={colors.muted} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {showDatePicker ? (
+        <View style={styles.pickerContainer}>
+          <DateTimePicker
+            value={targetDate ?? new Date()}
+            mode="date"
+            display={Platform.OS === "ios" ? "inline" : "default"}
+            onChange={handleDateChange}
+            minimumDate={new Date()}
+          />
+          {Platform.OS === "ios" ? (
+            <Pressable onPress={() => setShowDatePicker(false)} style={styles.pickerDone}>
+              <Text style={styles.pickerDoneText}>Tamam</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Location picker */}
+      <LocationPicker value={location} onChange={setLocation} />
 
       {formError ? <Text style={styles.formError}>{formError}</Text> : null}
 
@@ -145,6 +227,55 @@ const styles = StyleSheet.create({
   typePillTextActive: {
     color: "#fff",
   },
+  // Date picker
+  dateRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  dateButton: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: "#fff",
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  dateText: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  datePlaceholder: {
+    color: colors.muted,
+    fontSize: 15,
+  },
+  dateClear: {
+    padding: 4,
+  },
+  pickerContainer: {
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: "hidden",
+  },
+  pickerDone: {
+    alignItems: "center",
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  pickerDoneText: {
+    color: colors.primary,
+    fontWeight: "700",
+    fontSize: 15,
+  },
+  // Actions
   actionRow: {
     flexDirection: "row",
     gap: 10,

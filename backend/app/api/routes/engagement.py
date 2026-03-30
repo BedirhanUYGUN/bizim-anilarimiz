@@ -82,6 +82,16 @@ async def update_bucket_item(
     )
 
 
+@router.delete("/bucket-list/{item_id}", response_model=MessageResponse)
+async def delete_bucket_item(
+    item_id: str,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> MessageResponse:
+    store.delete_bucket_item(user_id, item_id)
+    return MessageResponse(message="Bucket item deleted.")
+
+
 @router.post("/bucket-list/{item_id}/complete", response_model=BucketListItemResponse)
 async def complete_bucket_item(
     item_id: str,

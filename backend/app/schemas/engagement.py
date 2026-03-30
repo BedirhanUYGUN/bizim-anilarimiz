@@ -40,6 +40,8 @@ class BucketListItemCreateRequest(APIModel):
     title: str = Field(..., min_length=1, max_length=160)
     description: str | None = Field(default=None, max_length=2000)
     target_date: date | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
 
 
 class BucketListItemUpdateRequest(APIModel):
@@ -47,6 +49,8 @@ class BucketListItemUpdateRequest(APIModel):
     description: str | None = Field(default=None, max_length=2000)
     target_date: date | None = None
     status: BucketItemStatus | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
 
 
 class BucketListCompleteRequest(APIModel):
@@ -60,6 +64,8 @@ class BucketListItemResponse(APIModel):
     title: str
     description: str | None = None
     target_date: date | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     status: BucketItemStatus
     created_by: str
     proof_memory_id: str | None = None

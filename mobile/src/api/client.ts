@@ -75,12 +75,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
-        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : { "X-User-Id": DEMO_USER_ID }),
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        "X-User-Id": DEMO_USER_ID,
         ...(init?.headers ?? {}),
       },
     });
   } catch (err: unknown) {
-    if (err instanceof DOMException && err.name === "AbortError") {
+    if (err instanceof Error && err.name === "AbortError") {
       throw new ApiError(0, "Bağlantı zaman aşımına uğradı.");
     }
     throw new ApiError(0, "Ağ bağlantısı kurulamadı. İnternet bağlantınızı kontrol edin.");
@@ -199,6 +200,11 @@ export const api = {
     return request<BucketItem>(`/bucket-list/${id}/complete`, {
       method: "POST",
       body: JSON.stringify({ proof_memory_id: proofMemoryId }),
+    });
+  },
+  deleteBucketItem(id: string) {
+    return request<{ message: string }>(`/bucket-list/${id}`, {
+      method: "DELETE",
     });
   },
 

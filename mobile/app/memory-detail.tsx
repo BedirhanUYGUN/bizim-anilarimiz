@@ -7,7 +7,16 @@ import { api, ApiError } from "../src/api/client";
 import { ErrorBanner } from "../src/components/ErrorBanner";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
+import { getPublicUrl } from "../src/lib/storage";
 import type { Memory, MemoryComment } from "../src/types/api";
+
+let MapView: React.ComponentType<any> | null = null;
+let RNMarker: React.ComponentType<any> | null = null;
+try {
+  const maps = require("react-native-maps");
+  MapView = maps.default;
+  RNMarker = maps.Marker;
+} catch {}
 
 export default function MemoryDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -90,10 +99,37 @@ export default function MemoryDetailScreen() {
         {memory.text ? <Text style={styles.memoryText}>{memory.text}</Text> : null}
 
         {memory.latitude != null && memory.longitude != null ? (
-          <Text style={styles.location}>
-            <Ionicons name="location" size={13} color={colors.secondary} />{" "}
-            Konum: {memory.latitude.toFixed(4)}, {memory.longitude.toFixed(4)}
-          </Text>
+          <View style={styles.locationSection}>
+            {MapView && RNMarker ? (
+              <MapView
+                style={styles.miniMap}
+                initialRegion={{
+                  latitude: memory.latitude,
+                  longitude: memory.longitude,
+                  latitudeDelta: 0.01,
+                  longitudeDelta: 0.01,
+                }}
+                scrollEnabled={false}
+                zoomEnabled={false}
+                rotateEnabled={false}
+                pitchEnabled={false}
+              >
+                <RNMarker
+                  coordinate={{ latitude: memory.latitude, longitude: memory.longitude }}
+                  pinColor={colors.primary}
+                />
+              </MapView>
+            ) : null}
+            <Pressable
+              style={styles.mapButton}
+              onPress={() =>
+                router.push(`/(tabs)/map?focusLat=${memory.latitude}&focusLng=${memory.longitude}`)
+              }
+            >
+              <Ionicons name="map" size={16} color={colors.primary} />
+              <Text style={styles.mapButtonLabel}>Haritada Gor</Text>
+            </Pressable>
+          </View>
         ) : null}
       </SectionCard>
 
@@ -105,7 +141,7 @@ export default function MemoryDetailScreen() {
               <View key={m.id} style={styles.mediaItem}>
                 {m.media_type === "photo" ? (
                   <Image
-                    source={{ uri: m.storage_path }}
+                    source={{ uri: getPublicUrl(m.storage_path) }}
                     style={styles.mediaImage}
                     resizeMode="cover"
                   />
@@ -170,7 +206,17 @@ const styles = StyleSheet.create({
   backLabel: { color: colors.primary, fontWeight: "700", fontSize: 15 },
   date: { color: colors.muted, fontSize: 13 },
   memoryText: { color: colors.text, fontSize: 17, lineHeight: 26 },
-  location: { color: colors.secondary, fontSize: 13, fontWeight: "600" },
+  locationSection: { borderRadius: 16, overflow: "hidden", borderWidth: 1, borderColor: colors.border },
+  miniMap: { height: 140 },
+  mapButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+    backgroundColor: colors.surface,
+  },
+  mapButtonLabel: { color: colors.primary, fontWeight: "700", fontSize: 14 },
   // Media
   mediaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   mediaItem: { width: "48%", aspectRatio: 1, borderRadius: 14, overflow: "hidden" },

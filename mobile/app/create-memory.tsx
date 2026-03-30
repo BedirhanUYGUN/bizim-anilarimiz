@@ -5,9 +5,9 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
+import { LocationPicker } from "../src/components/LocationPicker";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
-import { isValidLatitude, isValidLongitude } from "../src/utils/validation";
 
 type SelectedAsset = {
   uri: string;
@@ -26,17 +26,20 @@ const MAX_IMAGE_SIZE = 20 * 1024 * 1024; // 20 MB
 const MAX_VIDEO_SIZE = 100 * 1024 * 1024; // 100 MB
 const UPLOAD_TIMEOUT_MS = 60_000;
 
+type Coordinate = {
+  latitude: number;
+  longitude: number;
+};
+
 export default function CreateMemoryScreen() {
   const [text, setText] = useState("");
-  const [latitude, setLatitude] = useState("");
-  const [longitude, setLongitude] = useState("");
+  const [location, setLocation] = useState<Coordinate | null>(null);
   const [status, setStatus] = useState("Notunu yaz, fotoğraf/video ekle ve kaydet.");
 
   // F2.1 — Media state
   const [selectedAssets, setSelectedAssets] = useState<SelectedAsset[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState("");
-  const [validationError, setValidationError] = useState("");
 
   async function handlePickMedia() {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -97,30 +100,7 @@ export default function CreateMemoryScreen() {
     setSelectedAssets((prev) => prev.filter((_, i) => i !== index));
   }
 
-  function validateInputs(): boolean {
-    setValidationError("");
-
-    if (latitude.trim()) {
-      const lat = Number(latitude);
-      if (isNaN(lat) || !isValidLatitude(lat)) {
-        setValidationError("Enlem -90 ile 90 arasında olmalı.");
-        return false;
-      }
-    }
-    if (longitude.trim()) {
-      const lon = Number(longitude);
-      if (isNaN(lon) || !isValidLongitude(lon)) {
-        setValidationError("Boylam -180 ile 180 arasında olmalı.");
-        return false;
-      }
-    }
-
-    return true;
-  }
-
   async function handleCreateMemory() {
-    if (!validateInputs()) return;
-
     try {
       setUploading(true);
       setStatus("Hazırlanıyor...");
@@ -152,7 +132,7 @@ export default function CreateMemoryScreen() {
             signal: uploadController.signal,
           });
         } catch (uploadErr: unknown) {
-          if (uploadErr instanceof DOMException && uploadErr.name === "AbortError") {
+          if (uploadErr instanceof Error && uploadErr.name === "AbortError") {
             throw new Error(`Dosya yüklenemedi (${i + 1}/${selectedAssets.length}): zaman aşımı.`);
           }
           throw new Error(`Dosya yüklenemedi (${i + 1}/${selectedAssets.length}): ağ hatası.`);
@@ -172,8 +152,8 @@ export default function CreateMemoryScreen() {
       // 3. Create memory with uploaded media paths
       await api.createMemory({
         text: text.trim() || undefined,
-        latitude: latitude ? Number(latitude) : undefined,
-        longitude: longitude ? Number(longitude) : undefined,
+        latitude: location?.latitude,
+        longitude: location?.longitude,
         media: mediaEntries,
       });
 
@@ -207,24 +187,7 @@ export default function CreateMemoryScreen() {
           style={[styles.input, styles.textarea]}
           value={text}
         />
-        <TextInput
-          keyboardType="decimal-pad"
-          onChangeText={setLatitude}
-          placeholder="Enlem (opsiyonel)"
-          placeholderTextColor={colors.muted}
-          style={styles.input}
-          value={latitude}
-        />
-        <TextInput
-          keyboardType="decimal-pad"
-          onChangeText={setLongitude}
-          placeholder="Boylam (opsiyonel)"
-          placeholderTextColor={colors.muted}
-          style={styles.input}
-          value={longitude}
-        />
-
-        {validationError ? <Text style={styles.validationError}>{validationError}</Text> : null}
+        <LocationPicker value={location} onChange={setLocation} />
 
         {/* Media picker */}
         <Pressable onPress={handlePickMedia} style={styles.pickButton} disabled={uploading}>
@@ -327,11 +290,6 @@ const styles = StyleSheet.create({
   },
   status: {
     color: colors.text,
-  },
-  validationError: {
-    color: colors.primary,
-    fontWeight: "600",
-    fontSize: 13,
   },
   // Media picker
   pickButton: {

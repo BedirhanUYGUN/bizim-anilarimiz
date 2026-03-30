@@ -79,6 +79,8 @@ export type BucketItem = {
   title: string;
   description?: string | null;
   target_date?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   status: "planned" | "completed" | "archived";
   proof_memory_id?: string | null;
   completed_at?: string | null;
@@ -101,6 +103,8 @@ export type BucketItemCreate = {
   title: string;
   description?: string | null;
   target_date?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
 };
 
 export type BucketItemUpdate = {
@@ -108,6 +112,8 @@ export type BucketItemUpdate = {
   description?: string | null;
   target_date?: string | null;
   status?: "planned" | "archived";
+  latitude?: number | null;
+  longitude?: number | null;
 };
 
 // F4.2

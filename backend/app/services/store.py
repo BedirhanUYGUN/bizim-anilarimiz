@@ -78,6 +78,8 @@ class StoreProtocol(Protocol):
 
     def complete_bucket_item(self, user_id: str, item_id: str, proof_memory_id: str) -> dict[str, Any]: ...
 
+    def delete_bucket_item(self, user_id: str, item_id: str) -> None: ...
+
     def list_special_dates(self, user_id: str) -> list[dict[str, Any]]: ...
 
     def create_special_date(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
@@ -405,6 +407,8 @@ class InMemoryStore:
             "title": payload["title"],
             "description": payload.get("description"),
             "target_date": payload.get("target_date"),
+            "latitude": payload.get("latitude"),
+            "longitude": payload.get("longitude"),
             "status": "planned",
             "created_by": user_id,
             "proof_memory_id": None,
@@ -438,6 +442,14 @@ class InMemoryStore:
         item["completed_at"] = utcnow()
         item["updated_at"] = utcnow()
         return item
+
+    def delete_bucket_item(self, user_id: str, item_id: str) -> None:
+        item = self.bucket_items.get(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Bucket item not found.")
+        if item["couple_id"] != self.get_active_couple_id(user_id):
+            raise HTTPException(status_code=403, detail="You cannot delete this bucket item.")
+        del self.bucket_items[item_id]
 
     def list_special_dates(self, user_id: str) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)

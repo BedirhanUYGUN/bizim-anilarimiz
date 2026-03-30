@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as Location from "expo-location";
 
 import { api, ApiError } from "../../src/api/client";
 import { EmptyState } from "../../src/components/EmptyState";
@@ -30,9 +31,13 @@ const ISTANBUL_REGION = {
 };
 
 export default function MapScreen() {
+  const { focusLat, focusLng } = useLocalSearchParams<{ focusLat?: string; focusLng?: string }>();
   const [pins, setPins] = useState<MemoryMapPoint[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
+  const mapRef = useRef<any>(null);
+  const focusApplied = useRef(false);
 
   const loadPins = useCallback(async () => {
     try {
@@ -51,22 +56,58 @@ export default function MapScreen() {
     loadPins();
   }, [loadPins]);
 
-  // Calculate region from pins or use default
+  // Request user location as fallback
+  useEffect(() => {
+    if (focusLat && focusLng) return;
+    (async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status === "granted") {
+        const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        setUserLocation({ latitude: loc.coords.latitude, longitude: loc.coords.longitude });
+      }
+    })();
+  }, [focusLat, focusLng]);
+
+  // Calculate region: focus params > pins > user location > Istanbul
   function getRegion() {
-    if (pins.length === 0) return ISTANBUL_REGION;
-    const lats = pins.map((p) => p.latitude);
-    const lngs = pins.map((p) => p.longitude);
-    const minLat = Math.min(...lats);
-    const maxLat = Math.max(...lats);
-    const minLng = Math.min(...lngs);
-    const maxLng = Math.max(...lngs);
-    return {
-      latitude: (minLat + maxLat) / 2,
-      longitude: (minLng + maxLng) / 2,
-      latitudeDelta: Math.max((maxLat - minLat) * 1.3, 0.02),
-      longitudeDelta: Math.max((maxLng - minLng) * 1.3, 0.02),
-    };
+    if (focusLat && focusLng) {
+      return {
+        latitude: parseFloat(focusLat),
+        longitude: parseFloat(focusLng),
+        latitudeDelta: 0.01,
+        longitudeDelta: 0.01,
+      };
+    }
+    if (pins.length > 0) {
+      const lats = pins.map((p) => p.latitude);
+      const lngs = pins.map((p) => p.longitude);
+      const minLat = Math.min(...lats);
+      const maxLat = Math.max(...lats);
+      const minLng = Math.min(...lngs);
+      const maxLng = Math.max(...lngs);
+      return {
+        latitude: (minLat + maxLat) / 2,
+        longitude: (minLng + maxLng) / 2,
+        latitudeDelta: Math.max((maxLat - minLat) * 1.3, 0.02),
+        longitudeDelta: Math.max((maxLng - minLng) * 1.3, 0.02),
+      };
+    }
+    if (userLocation) {
+      return { ...userLocation, latitudeDelta: 0.05, longitudeDelta: 0.05 };
+    }
+    return ISTANBUL_REGION;
   }
+
+  // Animate to correct region when data loads
+  useEffect(() => {
+    if (!mapRef.current || loading) return;
+    if (focusLat && focusLng && !focusApplied.current) {
+      focusApplied.current = true;
+      mapRef.current.animateToRegion(getRegion(), 500);
+    } else if (!focusLat && pins.length > 0) {
+      mapRef.current.animateToRegion(getRegion(), 500);
+    }
+  }, [pins, loading, focusLat, focusLng]);
 
   // Fallback when react-native-maps is not installed
   if (!MapView || !Marker || !Callout) {
@@ -131,6 +172,7 @@ export default function MapScreen() {
         </View>
       ) : (
         <MapView
+          ref={mapRef}
           style={styles.map}
           initialRegion={getRegion()}
           showsUserLocation
@@ -142,12 +184,13 @@ export default function MapScreen() {
               coordinate={{ latitude: pin.latitude, longitude: pin.longitude }}
               pinColor={colors.primary}
             >
-              <Callout>
+              <Callout onPress={() => router.push(`/memory-detail?id=${pin.memory_id}`)}>
                 <View style={styles.callout}>
-                  <Text style={styles.calloutTitle}>{pin.caption || "Anı"}</Text>
+                  <Text style={styles.calloutTitle}>{pin.caption || "Ani"}</Text>
                   <Text style={styles.calloutDate}>
                     {new Date(pin.happened_at).toLocaleDateString()}
                   </Text>
+                  <Text style={styles.calloutAction}>Detay &gt;</Text>
                 </View>
               </Callout>
             </Marker>
@@ -176,6 +219,7 @@ const styles = StyleSheet.create({
   callout: { padding: 8, minWidth: 120 },
   calloutTitle: { color: colors.text, fontWeight: "700", fontSize: 14 },
   calloutDate: { color: colors.muted, fontSize: 12, marginTop: 2 },
+  calloutAction: { color: colors.primary, fontWeight: "700", fontSize: 12, marginTop: 4 },
   // Pin count badge
   pinCount: {
     position: "absolute",
