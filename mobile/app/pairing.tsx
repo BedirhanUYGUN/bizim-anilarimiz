@@ -1,32 +1,58 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, router } from "expo-router";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
-import { api } from "../src/api/client";
+import { api, ApiError } from "../src/api/client";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
 import type { Couple } from "../src/types/api";
 
+const QUOTES = [
+  "Birlikte geçirilen her an, bir hazine.",
+  "Sevgi, paylaştıkça büyür.",
+  "En güzel anılar, seninle olanlar.",
+  "Aşk iki kişinin aynı yöne bakmasıdır.",
+  "Seninle her gün yeni bir başlangıç.",
+  "Kalpler arasındaki mesafe sıfır.",
+];
+
+function getQuote(): string {
+  const index = new Date().getDate() % QUOTES.length;
+  return QUOTES[index];
+}
+
 export default function PairingScreen() {
   const { signOut, session } = useAuth();
   const [couple, setCouple] = useState<Couple | null>(null);
+  const [loading, setLoading] = useState(true);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [redeemCode, setRedeemCode] = useState("");
   const [status, setStatus] = useState("Davet kodu oluşturup partnerine gönderebilirsin.");
 
-  useEffect(() => {
-    api
-      .getCouple()
-      .then((response) => {
-        setCouple(response);
-        setStatus("Çift eşleşmesi aktif.");
-      })
-      .catch(() => {
-        setCouple(null);
-      });
+  const loadCouple = useCallback(async () => {
+    try {
+      setLoading(true);
+      const response = await api.getCouple();
+      setCouple(response);
+    } catch {
+      setCouple(null);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadCouple();
+  }, [loadCouple]);
 
   useEffect(() => {
     if (!session) {
@@ -40,7 +66,7 @@ export default function PairingScreen() {
       setInviteCode(result.code);
       setStatus(`Kod 48 saat geçerli. Son kullanma: ${new Date(result.expires_at).toLocaleString()}`);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Davet kodu oluşturulamadı.");
+      setStatus(error instanceof ApiError ? error.detail : "Davet kodu oluşturulamadı.");
     }
   }
 
@@ -51,7 +77,7 @@ export default function PairingScreen() {
       setStatus("Eşleşme tamamlandı.");
       setRedeemCode("");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Kod kullanılamadı.");
+      setStatus(error instanceof ApiError ? error.detail : "Kod kullanılamadı.");
     }
   }
 
@@ -60,54 +86,68 @@ export default function PairingScreen() {
     router.replace("/auth");
   }
 
+  if (loading) {
+    return (
+      <View style={styles.screen}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+
+  if (couple) {
+    const partnerNames = couple.members
+      .map((m) => m.full_name ?? "Partner")
+      .join(" & ");
+
+    return (
+      <View style={styles.screen}>
+        <View style={styles.welcomeContainer}>
+          <Ionicons name="heart" size={72} color={colors.primary} />
+          <Text style={styles.welcomeTitle}>Hoş geldin!</Text>
+          <Text style={styles.welcomeNames}>{partnerNames}</Text>
+          <Text style={styles.welcomeQuote}>{getQuote()}</Text>
+        </View>
+
+        <Link href="/(tabs)/feed" asChild>
+          <Pressable style={styles.button}>
+            <Ionicons name="home-outline" size={18} color="#fff" />
+            <Text style={styles.buttonLabel}>Anılarınıza Geçin</Text>
+          </Pressable>
+        </Link>
+
+        <Pressable style={styles.ghostButton} onPress={handleSignOut}>
+          <Ionicons name="log-out-outline" size={18} color={colors.muted} />
+          <Text style={styles.ghostLabel}>Oturumu Kapat</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.screen}>
       <SectionCard title="Çift Eşleşme">
         <Text style={styles.body}>
-          Davet kodu oluşturup partnerine gönder. Sonraki aşamada derin link veya QR
-          eklenebilir.
+          Davet kodu oluşturup partnerine gönder ya da partnerinden aldığın kodu gir.
         </Text>
-        {couple ? (
-          <View style={styles.memberBox}>
-            <Ionicons name="people" size={20} color={colors.secondary} />
-            <Text style={styles.memberTitle}>Aktif eşleşme</Text>
-            {couple.members.map((member) => (
-              <Text key={member.id} style={styles.memberRow}>
-                {member.full_name ?? member.id}
-              </Text>
-            ))}
-          </View>
-        ) : null}
         <Pressable style={styles.button} onPress={handleCreateInvite}>
           <Ionicons name="gift-outline" size={18} color="#fff" />
           <Text style={styles.buttonLabel}>Davet Kodu Üret</Text>
         </Pressable>
         {inviteCode ? <Text style={styles.code}>{inviteCode}</Text> : null}
-        {!couple ? (
-          <>
-            <TextInput
-              autoCapitalize="characters"
-              onChangeText={setRedeemCode}
-              placeholder="Partner kodu"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              value={redeemCode}
-            />
-            <Pressable style={styles.secondaryButton} onPress={handleRedeemInvite}>
-              <Ionicons name="key-outline" size={18} color={colors.secondary} />
-              <Text style={styles.secondaryLabel}>Kodu Kullan</Text>
-            </Pressable>
-          </>
-        ) : null}
+        <TextInput
+          autoCapitalize="characters"
+          onChangeText={setRedeemCode}
+          placeholder="Partner kodu"
+          placeholderTextColor={colors.muted}
+          style={styles.input}
+          value={redeemCode}
+        />
+        <Pressable style={styles.secondaryButton} onPress={handleRedeemInvite}>
+          <Ionicons name="key-outline" size={18} color={colors.secondary} />
+          <Text style={styles.secondaryLabel}>Kodu Kullan</Text>
+        </Pressable>
         <Text style={styles.status}>{status}</Text>
       </SectionCard>
-
-      <Link href="/(tabs)/feed" asChild>
-        <Pressable style={styles.secondaryButton}>
-          <Ionicons name="home-outline" size={18} color={colors.secondary} />
-          <Text style={styles.secondaryLabel}>Akışa Geç</Text>
-        </Pressable>
-      </Link>
 
       <Pressable style={styles.ghostButton} onPress={handleSignOut}>
         <Ionicons name="log-out-outline" size={18} color={colors.muted} />
@@ -124,6 +164,31 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: colors.background,
     gap: 18,
+  },
+  welcomeContainer: {
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 32,
+  },
+  welcomeTitle: {
+    fontSize: 28,
+    fontWeight: "800",
+    color: colors.text,
+    marginTop: 8,
+  },
+  welcomeNames: {
+    fontSize: 18,
+    fontWeight: "600",
+    color: colors.secondary,
+  },
+  welcomeQuote: {
+    fontSize: 15,
+    fontStyle: "italic",
+    color: colors.muted,
+    textAlign: "center",
+    lineHeight: 22,
+    marginTop: 8,
+    paddingHorizontal: 16,
   },
   body: {
     color: colors.muted,
@@ -176,21 +241,6 @@ const styles = StyleSheet.create({
   secondaryLabel: {
     color: colors.secondary,
     fontWeight: "700",
-  },
-  memberBox: {
-    backgroundColor: "#fff",
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 16,
-    padding: 14,
-    gap: 6,
-  },
-  memberTitle: {
-    color: colors.secondary,
-    fontWeight: "700",
-  },
-  memberRow: {
-    color: colors.text,
   },
   ghostButton: {
     alignItems: "center",

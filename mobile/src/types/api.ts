@@ -55,7 +55,6 @@ export type Couple = {
   id: string;
   status: "pending" | "active" | "archived";
   relationship_start_date?: string | null;
-  anniversary_date?: string | null;
   members: Array<{
     id: string;
     full_name?: string | null;
@@ -128,6 +127,12 @@ export type SpecialDate = {
 export type SpecialDateCreate = {
   title: string;
   event_date: string;
+  category?: string;
+};
+
+export type SpecialDateUpdate = {
+  title?: string;
+  event_date?: string;
   category?: string;
 };
 
@@ -204,7 +209,6 @@ export type NudgeResponse = {
 // Couple Update
 export type CoupleUpdate = {
   relationship_start_date?: string | null;
-  anniversary_date?: string | null;
 };
 
 // Device Token (F3.4)

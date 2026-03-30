@@ -658,7 +658,7 @@ def test_nudge_creates_notification(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     nudge = store.create_nudge("alice")
     assert nudge["type"] == "think_of_you"
-    assert nudge["title"] == "Seni dusunuyorum"
+    assert nudge["title"] == "Seni düşünüyorum"
     assert "Alice" in nudge["body"]
 
 

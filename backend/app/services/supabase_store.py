@@ -653,6 +653,17 @@ class SupabaseStore:
         updated = self._get_one("bucket_list_items", filters={"id": f"eq.{item_id}"})
         return self._normalize_bucket_item(updated, completion)
 
+    def delete_bucket_item(self, user_id: str, item_id: str) -> None:
+        item = self._get_one("bucket_list_items", filters={"id": f"eq.{item_id}"})
+        if item["couple_id"] != self.get_active_couple_id(user_id):
+            raise HTTPException(status_code=403, detail="You cannot delete this bucket item.")
+        self._request(
+            "DELETE",
+            self._table_url("bucket_list_items"),
+            headers=self._service_headers(),
+            params={"id": f"eq.{item_id}"},
+        )
+
     def list_special_dates(self, user_id: str) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
@@ -667,6 +678,25 @@ class SupabaseStore:
         if not couple_id:
             raise HTTPException(status_code=400, detail="Pair with someone before adding special dates.")
         return self._insert_one("special_dates", {"couple_id": couple_id, **payload})
+
+    def update_special_date(self, user_id: str, date_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        couple_id = self.get_active_couple_id(user_id)
+        sd = self._get_one("special_dates", filters={"id": f"eq.{date_id}"})
+        if sd["couple_id"] != couple_id:
+            raise HTTPException(status_code=404, detail="Special date not found.")
+        return self._patch_one("special_dates", filters={"id": f"eq.{date_id}"}, payload=payload)
+
+    def delete_special_date(self, user_id: str, date_id: str) -> None:
+        couple_id = self.get_active_couple_id(user_id)
+        sd = self._get_one("special_dates", filters={"id": f"eq.{date_id}"})
+        if sd["couple_id"] != couple_id:
+            raise HTTPException(status_code=404, detail="Special date not found.")
+        self._request(
+            "DELETE",
+            self._table_url("special_dates"),
+            headers=self._service_headers(),
+            params={"id": f"eq.{date_id}"},
+        )
 
     def _normalize_capsule(self, capsule: dict[str, Any], *, include_payload: bool) -> dict[str, Any]:
         status = capsule["status"]
@@ -731,8 +761,8 @@ class SupabaseStore:
                 "couple_id": couple["id"],
                 "recipient_profile_id": partner_ids[0],
                 "type": "think_of_you",
-                "title": "Seni dusunuyorum",
-                "body": f"{(sender.get('full_name') if sender else None) or 'Partnerin'} seni dusunuyor.",
+                "title": "Seni düşünüyorum",
+                "body": f"{(sender.get('full_name') if sender else None) or 'Partnerin'} seni düşünüyor.",
                 "dedupe_key": f"nudge:{uuid4()}",
             },
         )

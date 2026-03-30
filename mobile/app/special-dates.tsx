@@ -16,16 +16,11 @@ const CATEGORY_LABELS: Record<string, string> = {
   special: "Özel",
 };
 
-function daysUntil(dateStr: string): number {
+function daysSince(dateStr: string): number {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const target = new Date(dateStr + "T00:00:00");
-  // For recurring dates, calculate next occurrence
-  const thisYear = new Date(today.getFullYear(), target.getMonth(), target.getDate());
-  const nextOccurrence = thisYear >= today
-    ? thisYear
-    : new Date(today.getFullYear() + 1, target.getMonth(), target.getDate());
-  return Math.ceil((nextOccurrence.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  return Math.floor((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
 }
 
 function categoryColor(category: string): string {
@@ -50,13 +45,16 @@ export default function SpecialDatesScreen() {
   const [error, setError] = useState("");
   const [showCreateForm, setShowCreateForm] = useState(false);
 
-  // Form fields
+  // Form fields (shared for create + edit)
   const [title, setTitle] = useState("");
   const [eventDate, setEventDate] = useState("");
   const [category, setCategory] = useState("special");
   const [customCategory, setCustomCategory] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
+
+  // Edit state
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   const loadDates = useCallback(async () => {
     try {
@@ -75,7 +73,33 @@ export default function SpecialDatesScreen() {
     loadDates();
   }, [loadDates]);
 
-  async function handleCreate() {
+  function resetForm() {
+    setTitle("");
+    setEventDate("");
+    setCategory("special");
+    setCustomCategory("");
+    setFormError("");
+    setEditingId(null);
+    setShowCreateForm(false);
+  }
+
+  function startEdit(sd: SpecialDate) {
+    setEditingId(sd.id);
+    setTitle(sd.title);
+    setEventDate(sd.event_date);
+    const isPreset = (CATEGORY_PRESETS as readonly string[]).includes(sd.category);
+    if (isPreset) {
+      setCategory(sd.category);
+      setCustomCategory("");
+    } else {
+      setCategory("__custom");
+      setCustomCategory(sd.category);
+    }
+    setFormError("");
+    setShowCreateForm(false);
+  }
+
+  async function handleSubmit() {
     setFormError("");
     const finalCategory = category === "__custom" ? customCategory.trim() : category;
 
@@ -86,21 +110,36 @@ export default function SpecialDatesScreen() {
 
     try {
       setSubmitting(true);
-      const created = await api.createSpecialDate({
-        title: title.trim(),
-        event_date: eventDate.trim(),
-        category: finalCategory,
-      });
-      setDates((prev) => [...prev, created]);
-      setTitle("");
-      setEventDate("");
-      setCategory("special");
-      setCustomCategory("");
-      setShowCreateForm(false);
+      if (editingId) {
+        const updated = await api.updateSpecialDate(editingId, {
+          title: title.trim(),
+          event_date: eventDate.trim(),
+          category: finalCategory,
+        });
+        setDates((prev) => prev.map((d) => (d.id === editingId ? updated : d)));
+      } else {
+        const created = await api.createSpecialDate({
+          title: title.trim(),
+          event_date: eventDate.trim(),
+          category: finalCategory,
+        });
+        setDates((prev) => [...prev, created]);
+      }
+      resetForm();
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.detail : "Özel gün eklenemedi.");
+      setFormError(err instanceof ApiError ? err.detail : "İşlem başarısız oldu.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleDelete(id: string) {
+    try {
+      await api.deleteSpecialDate(id);
+      setDates((prev) => prev.filter((d) => d.id !== id));
+      if (editingId === id) resetForm();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Özel gün silinemedi.");
     }
   }
 
@@ -112,6 +151,8 @@ export default function SpecialDatesScreen() {
     );
   }
 
+  const isFormVisible = showCreateForm || editingId !== null;
+
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <View style={styles.headerRow}>
@@ -121,7 +162,7 @@ export default function SpecialDatesScreen() {
 
       {error ? <ErrorBanner message={error} onRetry={loadDates} /> : null}
 
-      {dates.length === 0 && !showCreateForm && !error ? (
+      {dates.length === 0 && !isFormVisible && !error ? (
         <EmptyState
           icon="calendar-outline"
           title="Henüz özel gün yok"
@@ -142,14 +183,32 @@ export default function SpecialDatesScreen() {
               </View>
             </View>
             <Text style={styles.mutedText}>{d.event_date}</Text>
-            <Text style={styles.countdown}>{daysUntil(d.event_date)} gün kaldı</Text>
+            <View style={styles.counterRow}>
+              <Text style={styles.countdown}>{daysSince(d.event_date)} gündür</Text>
+              <View style={styles.dateActions}>
+                <Pressable
+                  style={styles.iconButton}
+                  onPress={() => startEdit(d)}
+                  hitSlop={8}
+                >
+                  <Ionicons name="create-outline" size={18} color={colors.primary} />
+                </Pressable>
+                <Pressable
+                  style={styles.iconButton}
+                  onPress={() => handleDelete(d.id)}
+                  hitSlop={8}
+                >
+                  <Ionicons name="trash-outline" size={18} color={colors.muted} />
+                </Pressable>
+              </View>
+            </View>
           </View>
         ))
       )}
 
-      {showCreateForm ? (
+      {isFormVisible ? (
         <View style={styles.formCard}>
-          <Text style={styles.formTitle}>Yeni Özel Gün</Text>
+          <Text style={styles.formTitle}>{editingId ? "Özel Günü Düzenle" : "Yeni Özel Gün"}</Text>
           <TextInput
             style={styles.input}
             placeholder="Başlık *"
@@ -202,20 +261,22 @@ export default function SpecialDatesScreen() {
           {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
 
           <View style={styles.actionRow}>
-            <Pressable style={styles.cancelButton} onPress={() => { setShowCreateForm(false); setFormError(""); }}>
+            <Pressable style={styles.cancelButton} onPress={resetForm}>
               <Text style={styles.cancelLabel}>İptal</Text>
             </Pressable>
             <Pressable
               style={[styles.submitButton, submitting && styles.disabled]}
-              onPress={handleCreate}
+              onPress={handleSubmit}
               disabled={submitting}
             >
-              <Text style={styles.submitLabel}>{submitting ? "Ekleniyor..." : "Ekle"}</Text>
+              <Text style={styles.submitLabel}>
+                {submitting ? (editingId ? "Kaydediliyor..." : "Ekleniyor...") : (editingId ? "Kaydet" : "Ekle")}
+              </Text>
             </Pressable>
           </View>
         </View>
       ) : (
-        <Pressable style={styles.addButton} onPress={() => setShowCreateForm(true)}>
+        <Pressable style={styles.addButton} onPress={() => { resetForm(); setShowCreateForm(true); }}>
           <Ionicons name="add-circle-outline" size={20} color="#fff" />
           <Text style={styles.addButtonLabel}>Özel Gün Ekle</Text>
         </Pressable>
@@ -245,7 +306,21 @@ const styles = StyleSheet.create({
   dateTitle: { color: colors.text, fontSize: 16, fontWeight: "700", flex: 1 },
   badge: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 4 },
   badgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
+  counterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
   countdown: { color: colors.secondary, fontWeight: "700", fontSize: 15 },
+  dateActions: {
+    flexDirection: "row",
+    gap: 12,
+  },
+  iconButton: {
+    padding: 6,
+    borderRadius: 8,
+    backgroundColor: colors.background,
+  },
   formCard: {
     backgroundColor: colors.surface,
     borderRadius: 18,

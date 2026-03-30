@@ -19,6 +19,7 @@ import type {
   ProfileUpdate,
   SpecialDate,
   SpecialDateCreate,
+  SpecialDateUpdate,
   UploadPresignRequest,
   UploadPresignResponse,
 } from "../types/api";
@@ -230,6 +231,17 @@ export const api = {
     return request<SpecialDate>("/special-dates", {
       method: "POST",
       body: JSON.stringify(data),
+    });
+  },
+  updateSpecialDate(id: string, data: SpecialDateUpdate) {
+    return request<SpecialDate>(`/special-dates/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    });
+  },
+  deleteSpecialDate(id: string) {
+    return request<{ message: string }>(`/special-dates/${id}`, {
+      method: "DELETE",
     });
   },
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
@@ -12,13 +12,11 @@ import type { MemoryMapPoint } from "../../src/types/api";
 
 let MapView: React.ComponentType<any> | null = null;
 let Marker: React.ComponentType<any> | null = null;
-let Callout: React.ComponentType<any> | null = null;
 
 try {
   const maps = require("react-native-maps");
   MapView = maps.default;
   Marker = maps.Marker;
-  Callout = maps.Callout;
 } catch {
   // react-native-maps not installed yet
 }
@@ -36,8 +34,29 @@ export default function MapScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [selectedPin, setSelectedPin] = useState<MemoryMapPoint | null>(null);
   const mapRef = useRef<any>(null);
   const focusApplied = useRef(false);
+  const slideAnim = useRef(new Animated.Value(200)).current;
+
+  const showBottomCard = useCallback((pin: MemoryMapPoint) => {
+    setSelectedPin(pin);
+    slideAnim.setValue(200);
+    Animated.spring(slideAnim, {
+      toValue: 0,
+      useNativeDriver: true,
+      tension: 80,
+      friction: 12,
+    }).start();
+  }, [slideAnim]);
+
+  const hideBottomCard = useCallback(() => {
+    Animated.timing(slideAnim, {
+      toValue: 200,
+      duration: 200,
+      useNativeDriver: true,
+    }).start(() => setSelectedPin(null));
+  }, [slideAnim]);
 
   const loadPins = useCallback(async () => {
     try {
@@ -110,7 +129,7 @@ export default function MapScreen() {
   }, [pins, loading, focusLat, focusLng]);
 
   // Fallback when react-native-maps is not installed
-  if (!MapView || !Marker || !Callout) {
+  if (!MapView || !Marker) {
     return (
       <View style={styles.screen}>
         <View style={styles.fallback}>
@@ -177,23 +196,15 @@ export default function MapScreen() {
           initialRegion={getRegion()}
           showsUserLocation
           showsMyLocationButton
+          onPress={() => { if (selectedPin) hideBottomCard(); }}
         >
           {pins.map((pin) => (
             <Marker
               key={pin.memory_id}
               coordinate={{ latitude: pin.latitude, longitude: pin.longitude }}
-              pinColor={colors.primary}
-            >
-              <Callout onPress={() => router.push(`/memory-detail?id=${pin.memory_id}`)}>
-                <View style={styles.callout}>
-                  <Text style={styles.calloutTitle}>{pin.caption || "Ani"}</Text>
-                  <Text style={styles.calloutDate}>
-                    {new Date(pin.happened_at).toLocaleDateString()}
-                  </Text>
-                  <Text style={styles.calloutAction}>Detay &gt;</Text>
-                </View>
-              </Callout>
-            </Marker>
+              pinColor={selectedPin?.memory_id === pin.memory_id ? colors.secondary : colors.primary}
+              onPress={() => showBottomCard(pin)}
+            />
           ))}
         </MapView>
       )}
@@ -208,6 +219,53 @@ export default function MapScreen() {
           <Text style={styles.pinCountText}>{pins.length} anı</Text>
         </View>
       ) : null}
+      {selectedPin ? (
+        <Animated.View
+          style={[styles.bottomCard, { transform: [{ translateY: slideAnim }] }]}
+        >
+          <View style={styles.bottomCardHandle} />
+          <View style={styles.bottomCardHeader}>
+            <View style={styles.bottomCardInfo}>
+              <Text style={styles.bottomCardTitle} numberOfLines={2}>
+                {selectedPin.caption || "Anı"}
+              </Text>
+              <View style={styles.bottomCardMeta}>
+                <Ionicons name="calendar-outline" size={14} color={colors.muted} />
+                <Text style={styles.bottomCardDate}>
+                  {new Date(selectedPin.happened_at).toLocaleDateString("tr-TR", {
+                    day: "numeric",
+                    month: "long",
+                    year: "numeric",
+                  })}
+                </Text>
+              </View>
+              <View style={styles.bottomCardMeta}>
+                <Ionicons name="location-outline" size={14} color={colors.muted} />
+                <Text style={styles.bottomCardCoord}>
+                  {selectedPin.latitude.toFixed(4)}, {selectedPin.longitude.toFixed(4)}
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              style={styles.bottomCardClose}
+              onPress={hideBottomCard}
+              hitSlop={12}
+            >
+              <Ionicons name="close" size={20} color={colors.muted} />
+            </Pressable>
+          </View>
+          <Pressable
+            style={styles.bottomCardButton}
+            onPress={() => {
+              hideBottomCard();
+              router.push(`/memory-detail?id=${selectedPin.memory_id}`);
+            }}
+          >
+            <Ionicons name="eye-outline" size={18} color="#fff" />
+            <Text style={styles.bottomCardButtonText}>Anıyı Görüntüle</Text>
+          </Pressable>
+        </Animated.View>
+      ) : null}
     </View>
   );
 }
@@ -215,11 +273,78 @@ export default function MapScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   map: { flex: 1 },
-  // Callout
-  callout: { padding: 8, minWidth: 120 },
-  calloutTitle: { color: colors.text, fontWeight: "700", fontSize: 14 },
-  calloutDate: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  calloutAction: { color: colors.primary, fontWeight: "700", fontSize: 12, marginTop: 4 },
+  // Bottom card
+  bottomCard: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 32,
+    gap: 14,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    elevation: 16,
+  },
+  bottomCardHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    alignSelf: "center",
+  },
+  bottomCardHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 12,
+  },
+  bottomCardInfo: {
+    flex: 1,
+    gap: 6,
+  },
+  bottomCardTitle: {
+    color: colors.text,
+    fontWeight: "700",
+    fontSize: 18,
+  },
+  bottomCardMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  bottomCardDate: {
+    color: colors.muted,
+    fontSize: 13,
+  },
+  bottomCardCoord: {
+    color: colors.muted,
+    fontSize: 12,
+  },
+  bottomCardClose: {
+    padding: 4,
+    borderRadius: 12,
+    backgroundColor: colors.background,
+  },
+  bottomCardButton: {
+    backgroundColor: colors.primary,
+    borderRadius: 16,
+    paddingVertical: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  bottomCardButtonText: {
+    color: "#fff",
+    fontWeight: "700",
+    fontSize: 15,
+  },
   // Pin count badge
   pinCount: {
     position: "absolute",

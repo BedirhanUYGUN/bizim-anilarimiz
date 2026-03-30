@@ -8,9 +8,32 @@ import { ErrorBanner } from "../src/components/ErrorBanner";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
 import { isValidDateString } from "../src/utils/validation";
-import type { Couple, Profile } from "../src/types/api";
+import type { Couple, Profile, SpecialDate } from "../src/types/api";
 
 const TZ_REGEX = /^[A-Za-z]+\/[A-Za-z_]+$/;
+
+function daysSince(dateStr: string): number {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const target = new Date(dateStr + "T00:00:00");
+  return Math.floor((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+function categoryIcon(category: string): keyof typeof Ionicons.glyphMap {
+  switch (category) {
+    case "anniversary": return "heart";
+    case "birthday": return "gift";
+    default: return "star";
+  }
+}
+
+function categoryColor(category: string): string {
+  switch (category) {
+    case "anniversary": return colors.primary;
+    case "birthday": return colors.accent;
+    default: return colors.secondary;
+  }
+}
 
 export default function ProfileScreen() {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -29,29 +52,31 @@ export default function ProfileScreen() {
   // Couple edit state
   const [editingCouple, setEditingCouple] = useState(false);
   const [relationshipStart, setRelationshipStart] = useState("");
-  const [anniversary, setAnniversary] = useState("");
   const [coupleFormError, setCoupleFormError] = useState("");
+
+  // Special dates
+  const [specialDates, setSpecialDates] = useState<SpecialDate[]>([]);
 
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
-      const [p, c] = await Promise.all([
+      const [p, c, sd] = await Promise.all([
         api.getMe(),
         api.getCouple().catch((err) => {
-          // 404 = no couple yet, expected
           if (err instanceof ApiError && err.status === 404) return null;
           throw err;
         }),
+        api.listSpecialDates().catch(() => [] as SpecialDate[]),
       ]);
       setProfile(p);
       setCouple(c);
+      setSpecialDates(sd);
       setFullName(p.full_name ?? "");
       setTimezone(p.timezone);
       setNotificationEnabled(p.notification_enabled);
       if (c) {
         setRelationshipStart(c.relationship_start_date ?? "");
-        setAnniversary(c.anniversary_date ?? "");
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Profil yüklenemedi.");
@@ -95,16 +120,11 @@ export default function ProfileScreen() {
       setCoupleFormError("Geçersiz başlangıç tarihi. YYYY-MM-DD kullanın.");
       return;
     }
-    if (anniversary.trim() && !isValidDateString(anniversary.trim())) {
-      setCoupleFormError("Geçersiz yıldönümü tarihi. YYYY-MM-DD kullanın.");
-      return;
-    }
 
     try {
       setSaving(true);
       const updated = await api.updateCouple({
         relationship_start_date: relationshipStart.trim() || null,
-        anniversary_date: anniversary.trim() || null,
       });
       setCouple(updated);
       setEditingCouple(false);
@@ -235,14 +255,6 @@ export default function ProfileScreen() {
                 placeholder="2024-01-15"
                 placeholderTextColor={colors.muted}
               />
-              <Text style={styles.label}>Yıldönümü (YYYY-MM-DD)</Text>
-              <TextInput
-                style={styles.input}
-                value={anniversary}
-                onChangeText={setAnniversary}
-                placeholder="2024-06-20"
-                placeholderTextColor={colors.muted}
-              />
               {coupleFormError ? <Text style={styles.formError}>{coupleFormError}</Text> : null}
               <View style={styles.actionRow}>
                 <Pressable style={styles.cancelButton} onPress={() => { setEditingCouple(false); setCoupleFormError(""); }}>
@@ -268,10 +280,6 @@ export default function ProfileScreen() {
                 <Text style={styles.infoLabel}>İlişki Başlangıcı</Text>
                 <Text style={styles.infoValue}>{couple.relationship_start_date || "Belirtilmemiş"}</Text>
               </View>
-              <View style={styles.infoRow}>
-                <Text style={styles.infoLabel}>Yıldönümü</Text>
-                <Text style={styles.infoValue}>{couple.anniversary_date || "Belirtilmemiş"}</Text>
-              </View>
               {couple.members.map((m) => (
                 <View key={m.id} style={styles.memberRow}>
                   <Ionicons name="person" size={16} color={colors.text} />
@@ -285,6 +293,40 @@ export default function ProfileScreen() {
               </Pressable>
             </>
           )}
+        </SectionCard>
+      ) : null}
+
+      {couple ? (
+        <SectionCard title="Özel Günler ve Sayaçlar">
+          {specialDates.length === 0 ? (
+            <Text style={styles.mutedText}>Henüz özel gün eklenmemiş.</Text>
+          ) : (
+            specialDates.map((sd) => {
+              const elapsed = daysSince(sd.event_date);
+              return (
+                <View
+                  key={sd.id}
+                  style={[styles.specialDateRow, { borderLeftColor: categoryColor(sd.category) }]}
+                >
+                  <View style={styles.specialDateInfo}>
+                    <View style={styles.specialDateHeader}>
+                      <Ionicons name={categoryIcon(sd.category)} size={16} color={categoryColor(sd.category)} />
+                      <Text style={styles.specialDateTitle}>{sd.title}</Text>
+                    </View>
+                    <Text style={styles.specialDateDate}>{sd.event_date}</Text>
+                  </View>
+                  <View style={styles.counterBadge}>
+                    <Text style={styles.counterNumber}>{elapsed}</Text>
+                    <Text style={styles.counterLabel}>gündür</Text>
+                  </View>
+                </View>
+              );
+            })
+          )}
+          <Pressable style={styles.addDateButton} onPress={() => router.push("/special-dates")}>
+            <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
+            <Text style={styles.addDateLabel}>Özel Gün Ekle / Yönet</Text>
+          </Pressable>
         </SectionCard>
       ) : null}
     </ScrollView>
@@ -378,4 +420,69 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   memberName: { color: colors.text, fontWeight: "600", flex: 1 },
+  // Special dates
+  specialDateRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderLeftWidth: 4,
+    gap: 12,
+  },
+  specialDateInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  specialDateHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  specialDateTitle: {
+    color: colors.text,
+    fontWeight: "700",
+    fontSize: 14,
+  },
+  specialDateDate: {
+    color: colors.muted,
+    fontSize: 12,
+    marginLeft: 22,
+  },
+  counterBadge: {
+    alignItems: "center",
+    backgroundColor: colors.background,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    minWidth: 56,
+  },
+  counterNumber: {
+    color: colors.secondary,
+    fontWeight: "800",
+    fontSize: 20,
+  },
+  counterLabel: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  addDateButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    borderStyle: "dashed",
+  },
+  addDateLabel: {
+    color: colors.primary,
+    fontWeight: "700",
+    fontSize: 14,
+  },
 });

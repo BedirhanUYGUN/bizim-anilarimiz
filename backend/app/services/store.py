@@ -84,6 +84,10 @@ class StoreProtocol(Protocol):
 
     def create_special_date(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
+    def update_special_date(self, user_id: str, date_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+    def delete_special_date(self, user_id: str, date_id: str) -> None: ...
+
     def create_future_capsule(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
     def list_future_capsules(self, user_id: str) -> list[dict[str, Any]]: ...
@@ -218,7 +222,6 @@ class InMemoryStore:
             "id": couple_id,
             "status": "active",
             "relationship_start_date": None,
-            "anniversary_date": None,
             "member_ids": [invite["created_by"], user_id],
             "created_at": now,
             "updated_at": now,
@@ -474,6 +477,23 @@ class InMemoryStore:
         self.special_dates[special_date["id"]] = special_date
         return special_date
 
+    def update_special_date(self, user_id: str, date_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        couple_id = self.get_active_couple_id(user_id)
+        sd = self.special_dates.get(date_id)
+        if not sd or sd["couple_id"] != couple_id:
+            raise HTTPException(status_code=404, detail="Special date not found.")
+        for key, value in payload.items():
+            if value is not None:
+                sd[key] = value
+        return sd
+
+    def delete_special_date(self, user_id: str, date_id: str) -> None:
+        couple_id = self.get_active_couple_id(user_id)
+        sd = self.special_dates.get(date_id)
+        if not sd or sd["couple_id"] != couple_id:
+            raise HTTPException(status_code=404, detail="Special date not found.")
+        del self.special_dates[date_id]
+
     def create_future_capsule(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
@@ -535,8 +555,8 @@ class InMemoryStore:
         notification = {
             "id": generate_id(),
             "type": "think_of_you",
-            "title": "Seni dusunuyorum",
-            "body": f"{sender_name} seni dusunuyor.",
+            "title": "Seni düşünüyorum",
+            "body": f"{sender_name} seni düşünüyor.",
             "created_at": utcnow(),
         }
         self.notifications.setdefault(couple_id, []).append(notification)

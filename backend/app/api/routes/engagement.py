@@ -19,6 +19,7 @@ from app.schemas.engagement import (
     NudgeResponse,
     SpecialDateCreateRequest,
     SpecialDateResponse,
+    SpecialDateUpdateRequest,
 )
 from app.services.store import StoreProtocol
 
@@ -127,6 +128,28 @@ async def create_special_date(
     store: StoreProtocol = Depends(get_data_store),
 ) -> SpecialDateResponse:
     return SpecialDateResponse.model_validate(store.create_special_date(user_id, payload.model_dump()))
+
+
+@router.patch("/special-dates/{date_id}", response_model=SpecialDateResponse)
+async def update_special_date(
+    date_id: str,
+    payload: SpecialDateUpdateRequest,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> SpecialDateResponse:
+    return SpecialDateResponse.model_validate(
+        store.update_special_date(user_id, date_id, payload.model_dump(exclude_unset=True))
+    )
+
+
+@router.delete("/special-dates/{date_id}", response_model=MessageResponse)
+async def delete_special_date(
+    date_id: str,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> MessageResponse:
+    store.delete_special_date(user_id, date_id)
+    return MessageResponse(message="Special date deleted.")
 
 
 @router.post("/future-capsules", response_model=FutureCapsuleResponse)

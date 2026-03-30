@@ -80,6 +80,12 @@ class SpecialDateCreateRequest(APIModel):
     category: str = Field(default="special", max_length=50)
 
 
+class SpecialDateUpdateRequest(APIModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    event_date: date | None = None
+    category: str | None = Field(default=None, max_length=50)
+
+
 class SpecialDateResponse(APIModel):
     id: str
     title: str

@@ -23,7 +23,6 @@ class CoupleResponse(APIModel):
     id: str
     status: CoupleStatus
     relationship_start_date: date | None = None
-    anniversary_date: date | None = None
     members: list[ProfileResponse]
     created_at: datetime
     updated_at: datetime
@@ -31,5 +30,4 @@ class CoupleResponse(APIModel):
 
 class CoupleUpdateRequest(APIModel):
     relationship_start_date: date | None = None
-    anniversary_date: date | None = None
 
