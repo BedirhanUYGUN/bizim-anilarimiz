@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, router } from "expo-router";
+import { router } from "expo-router";
 import {
   ActivityIndicator,
   Pressable,
@@ -15,20 +15,6 @@ import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
 import type { Couple } from "../src/types/api";
-
-const QUOTES = [
-  "Birlikte geçirilen her an, bir hazine.",
-  "Sevgi, paylaştıkça büyür.",
-  "En güzel anılar, seninle olanlar.",
-  "Aşk iki kişinin aynı yöne bakmasıdır.",
-  "Seninle her gün yeni bir başlangıç.",
-  "Kalpler arasındaki mesafe sıfır.",
-];
-
-function getQuote(): string {
-  const index = new Date().getDate() % QUOTES.length;
-  return QUOTES[index];
-}
 
 export default function PairingScreen() {
   const { signOut, session } = useAuth();
@@ -60,6 +46,12 @@ export default function PairingScreen() {
     }
   }, [session]);
 
+  useEffect(() => {
+    if (!loading && couple) {
+      router.replace("/(tabs)/feed");
+    }
+  }, [loading, couple]);
+
   async function handleCreateInvite() {
     try {
       const result = await api.createInvite();
@@ -90,35 +82,6 @@ export default function PairingScreen() {
     return (
       <View style={styles.screen}>
         <ActivityIndicator size="large" color={colors.primary} />
-      </View>
-    );
-  }
-
-  if (couple) {
-    const partnerNames = couple.members
-      .map((m) => m.full_name ?? "Partner")
-      .join(" & ");
-
-    return (
-      <View style={styles.screen}>
-        <View style={styles.welcomeContainer}>
-          <Ionicons name="heart" size={72} color={colors.primary} />
-          <Text style={styles.welcomeTitle}>Hoş geldin!</Text>
-          <Text style={styles.welcomeNames}>{partnerNames}</Text>
-          <Text style={styles.welcomeQuote}>{getQuote()}</Text>
-        </View>
-
-        <Link href="/(tabs)/feed" asChild>
-          <Pressable style={styles.button}>
-            <Ionicons name="home-outline" size={18} color="#fff" />
-            <Text style={styles.buttonLabel}>Anılarınıza Geçin</Text>
-          </Pressable>
-        </Link>
-
-        <Pressable style={styles.ghostButton} onPress={handleSignOut}>
-          <Ionicons name="log-out-outline" size={18} color={colors.muted} />
-          <Text style={styles.ghostLabel}>Oturumu Kapat</Text>
-        </Pressable>
       </View>
     );
   }
@@ -164,31 +127,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: colors.background,
     gap: 18,
-  },
-  welcomeContainer: {
-    alignItems: "center",
-    gap: 12,
-    paddingVertical: 32,
-  },
-  welcomeTitle: {
-    fontSize: 28,
-    fontWeight: "800",
-    color: colors.text,
-    marginTop: 8,
-  },
-  welcomeNames: {
-    fontSize: 18,
-    fontWeight: "600",
-    color: colors.secondary,
-  },
-  welcomeQuote: {
-    fontSize: 15,
-    fontStyle: "italic",
-    color: colors.muted,
-    textAlign: "center",
-    lineHeight: 22,
-    marginTop: 8,
-    paddingHorizontal: 16,
   },
   body: {
     color: colors.muted,
