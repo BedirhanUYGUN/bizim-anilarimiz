@@ -20,9 +20,20 @@ export default function PairingScreen() {
   const { signOut, session } = useAuth();
   const [couple, setCouple] = useState<Couple | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // Invite creation
+  const [inviteeEmail, setInviteeEmail] = useState("");
   const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const [inviteStatus, setInviteStatus] = useState("");
+
+  // Redeem
   const [redeemCode, setRedeemCode] = useState("");
-  const [status, setStatus] = useState("Davet kodu oluşturup partnerine gönderebilirsin.");
+
+  // Recovery
+  const [showRecover, setShowRecover] = useState(false);
+  const [recoverEmail, setRecoverEmail] = useState("");
+  const [recoveredCode, setRecoveredCode] = useState<string | null>(null);
+  const [recoverStatus, setRecoverStatus] = useState("");
 
   const loadCouple = useCallback(async () => {
     try {
@@ -53,23 +64,49 @@ export default function PairingScreen() {
   }, [loading, couple]);
 
   async function handleCreateInvite() {
+    const trimmed = inviteeEmail.trim();
+    if (!trimmed) {
+      setInviteStatus("Partnerinin e-posta adresini gir.");
+      return;
+    }
     try {
-      const result = await api.createInvite();
+      const result = await api.createInvite(trimmed);
       setInviteCode(result.code);
-      setStatus(`Kod 48 saat geçerli. Son kullanma: ${new Date(result.expires_at).toLocaleString()}`);
+      setInviteStatus(
+        `Kod 48 saat geçerli. Son kullanma: ${new Date(result.expires_at).toLocaleString()}`
+      );
     } catch (error) {
-      setStatus(error instanceof ApiError ? error.detail : "Davet kodu oluşturulamadı.");
+      setInviteStatus(error instanceof ApiError ? error.detail : "Davet kodu oluşturulamadı.");
     }
   }
 
   async function handleRedeemInvite() {
+    if (!redeemCode.trim()) return;
     try {
       const result = await api.redeemInvite(redeemCode.trim());
       setCouple(result);
-      setStatus("Eşleşme tamamlandı.");
-      setRedeemCode("");
     } catch (error) {
-      setStatus(error instanceof ApiError ? error.detail : "Kod kullanılamadı.");
+      setInviteStatus(error instanceof ApiError ? error.detail : "Kod kullanılamadı.");
+    }
+  }
+
+  async function handleRecoverInvite() {
+    const trimmed = recoverEmail.trim();
+    if (!trimmed) {
+      setRecoverStatus("E-posta adresini gir.");
+      return;
+    }
+    try {
+      const result = await api.recoverInvite(trimmed);
+      setRecoveredCode(result.code);
+      setRecoverStatus(
+        `Son kullanma: ${new Date(result.expires_at).toLocaleString()}`
+      );
+    } catch (error) {
+      setRecoverStatus(
+        error instanceof ApiError ? error.detail : "Bu e-posta için aktif davet bulunamadı."
+      );
+      setRecoveredCode(null);
     }
   }
 
@@ -88,29 +125,104 @@ export default function PairingScreen() {
 
   return (
     <View style={styles.screen}>
-      <SectionCard title="Çift Eşleşme">
-        <Text style={styles.body}>
-          Davet kodu oluşturup partnerine gönder ya da partnerinden aldığın kodu gir.
-        </Text>
-        <Pressable style={styles.button} onPress={handleCreateInvite}>
-          <Ionicons name="gift-outline" size={18} color="#fff" />
-          <Text style={styles.buttonLabel}>Davet Kodu Üret</Text>
-        </Pressable>
-        {inviteCode ? <Text style={styles.code}>{inviteCode}</Text> : null}
-        <TextInput
-          autoCapitalize="characters"
-          onChangeText={setRedeemCode}
-          placeholder="Partner kodu"
-          placeholderTextColor={colors.muted}
-          style={styles.input}
-          value={redeemCode}
-        />
-        <Pressable style={styles.secondaryButton} onPress={handleRedeemInvite}>
-          <Ionicons name="key-outline" size={18} color={colors.secondary} />
-          <Text style={styles.secondaryLabel}>Kodu Kullan</Text>
-        </Pressable>
-        <Text style={styles.status}>{status}</Text>
-      </SectionCard>
+      {!showRecover ? (
+        <>
+          <SectionCard title="Çift Eşleşme">
+            <Text style={styles.body}>
+              Partnerinin e-postasını girerek davet kodu oluştur veya sana verilen kodu gir.
+            </Text>
+
+            <TextInput
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="email-address"
+              onChangeText={setInviteeEmail}
+              placeholder="Partnerinin e-postası"
+              placeholderTextColor={colors.muted}
+              style={styles.input}
+              value={inviteeEmail}
+            />
+            <Pressable style={styles.button} onPress={handleCreateInvite}>
+              <Ionicons name="gift-outline" size={18} color="#fff" />
+              <Text style={styles.buttonLabel}>Davet Kodu Üret</Text>
+            </Pressable>
+
+            {inviteCode ? (
+              <View style={styles.codeContainer}>
+                <Text style={styles.codeLabel}>Davet Kodu:</Text>
+                <Text style={styles.code}>{inviteCode}</Text>
+                <Text style={styles.codeHint}>Bu kodu partnerine gönder.</Text>
+              </View>
+            ) : null}
+
+            <View style={styles.divider} />
+
+            <TextInput
+              autoCapitalize="characters"
+              onChangeText={setRedeemCode}
+              placeholder="Partner kodu"
+              placeholderTextColor={colors.muted}
+              style={styles.input}
+              value={redeemCode}
+            />
+            <Pressable style={styles.secondaryButton} onPress={handleRedeemInvite}>
+              <Ionicons name="key-outline" size={18} color={colors.secondary} />
+              <Text style={styles.secondaryLabel}>Kodu Kullan</Text>
+            </Pressable>
+
+            {inviteStatus ? <Text style={styles.status}>{inviteStatus}</Text> : null}
+          </SectionCard>
+
+          <Pressable style={styles.ghostButton} onPress={() => setShowRecover(true)}>
+            <Ionicons name="help-circle-outline" size={18} color={colors.muted} />
+            <Text style={styles.ghostLabel}>Kodumu Unuttum</Text>
+          </Pressable>
+        </>
+      ) : (
+        <>
+          <SectionCard title="Kodumu Unuttum">
+            <Text style={styles.body}>
+              Kayıt olduğun e-posta adresini gir, sana ait aktif davet kodunu bulalım.
+            </Text>
+
+            <TextInput
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="email-address"
+              onChangeText={setRecoverEmail}
+              placeholder="E-posta adresin"
+              placeholderTextColor={colors.muted}
+              style={styles.input}
+              value={recoverEmail}
+            />
+            <Pressable style={styles.button} onPress={handleRecoverInvite}>
+              <Ionicons name="search-outline" size={18} color="#fff" />
+              <Text style={styles.buttonLabel}>Kodumu Bul</Text>
+            </Pressable>
+
+            {recoveredCode ? (
+              <View style={styles.codeContainer}>
+                <Text style={styles.codeLabel}>Davet Kodun:</Text>
+                <Text style={styles.code}>{recoveredCode}</Text>
+              </View>
+            ) : null}
+
+            {recoverStatus ? <Text style={styles.status}>{recoverStatus}</Text> : null}
+          </SectionCard>
+
+          <Pressable
+            style={styles.ghostButton}
+            onPress={() => {
+              setShowRecover(false);
+              setRecoveredCode(null);
+              setRecoverStatus("");
+            }}
+          >
+            <Ionicons name="arrow-back-outline" size={18} color={colors.muted} />
+            <Text style={styles.ghostLabel}>Eşleşmeye Dön</Text>
+          </Pressable>
+        </>
+      )}
 
       <Pressable style={styles.ghostButton} onPress={handleSignOut}>
         <Ionicons name="log-out-outline" size={18} color={colors.muted} />
@@ -156,11 +268,30 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     color: colors.text,
   },
+  codeContainer: {
+    alignItems: "center",
+    gap: 4,
+    paddingVertical: 8,
+  },
+  codeLabel: {
+    fontSize: 13,
+    color: colors.muted,
+  },
   code: {
     color: colors.secondary,
     fontSize: 32,
     fontWeight: "800",
     letterSpacing: 4,
+  },
+  codeHint: {
+    fontSize: 13,
+    color: colors.muted,
+    fontStyle: "italic",
+  },
+  divider: {
+    height: 1,
+    backgroundColor: colors.border,
+    marginVertical: 4,
   },
   status: {
     color: colors.text,

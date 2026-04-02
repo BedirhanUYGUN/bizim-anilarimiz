@@ -139,8 +139,17 @@ export const api = {
   getCouple() {
     return request<Couple>("/couple");
   },
-  createInvite() {
-    return request<{ code: string; expires_at: string }>("/pair-invites", { method: "POST" });
+  createInvite(inviteeEmail: string) {
+    return request<{ code: string; invitee_email: string; expires_at: string }>("/pair-invites", {
+      method: "POST",
+      body: JSON.stringify({ invitee_email: inviteeEmail }),
+    });
+  },
+  recoverInvite(email: string) {
+    return request<{ code: string; expires_at: string }>("/pair-invites/recover", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
   },
   redeemInvite(code: string) {
     return request<Couple>("/pair-invites/redeem", {

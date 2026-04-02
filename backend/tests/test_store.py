@@ -32,7 +32,7 @@ def bootstrap_profiles(store: InMemoryStore) -> None:
 
 def bootstrap_couple(store: InMemoryStore) -> None:
     bootstrap_profiles(store)
-    invite = store.create_pair_invite("alice")
+    invite = store.create_pair_invite("alice", "bob@example.com")
     store.redeem_pair_invite("bob", invite["code"])
 
 
@@ -42,16 +42,22 @@ def bootstrap_couple(store: InMemoryStore) -> None:
 
 def test_pair_invite_flow_creates_active_couple(store: InMemoryStore) -> None:
     bootstrap_profiles(store)
-    invite = store.create_pair_invite("alice")
+    invite = store.create_pair_invite("alice", "bob@example.com")
     couple = store.redeem_pair_invite("bob", invite["code"])
 
     assert couple["status"] == "active"
     assert {member["id"] for member in couple["members"]} == {"alice", "bob"}
 
 
+def test_invite_stores_invitee_email(store: InMemoryStore) -> None:
+    bootstrap_profiles(store)
+    invite = store.create_pair_invite("alice", "bob@example.com")
+    assert invite["invitee_email"] == "bob@example.com"
+
+
 def test_cannot_redeem_own_invite(store: InMemoryStore) -> None:
     bootstrap_profiles(store)
-    invite = store.create_pair_invite("alice")
+    invite = store.create_pair_invite("alice", "bob@example.com")
     with pytest.raises(HTTPException) as exc_info:
         store.redeem_pair_invite("alice", invite["code"])
     assert exc_info.value.status_code == 400
@@ -60,7 +66,7 @@ def test_cannot_redeem_own_invite(store: InMemoryStore) -> None:
 def test_cannot_create_invite_when_already_coupled(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     with pytest.raises(HTTPException) as exc_info:
-        store.create_pair_invite("alice")
+        store.create_pair_invite("alice", "someone@example.com")
     assert exc_info.value.status_code == 400
 
 
@@ -68,6 +74,37 @@ def test_redeem_invalid_code_raises_404(store: InMemoryStore) -> None:
     bootstrap_profiles(store)
     with pytest.raises(HTTPException) as exc_info:
         store.redeem_pair_invite("bob", "NONEXISTENT")
+    assert exc_info.value.status_code == 404
+
+
+def test_recover_pair_invite_returns_code(store: InMemoryStore) -> None:
+    bootstrap_profiles(store)
+    invite = store.create_pair_invite("alice", "bob@example.com")
+    recovered = store.recover_pair_invite("bob@example.com")
+    assert recovered["code"] == invite["code"]
+    assert "expires_at" in recovered
+
+
+def test_recover_pair_invite_case_insensitive(store: InMemoryStore) -> None:
+    bootstrap_profiles(store)
+    store.create_pair_invite("alice", "Bob@Example.com")
+    recovered = store.recover_pair_invite("bob@example.com")
+    assert recovered["code"] is not None
+
+
+def test_recover_pair_invite_no_match_raises_404(store: InMemoryStore) -> None:
+    bootstrap_profiles(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.recover_pair_invite("nobody@example.com")
+    assert exc_info.value.status_code == 404
+
+
+def test_recover_pair_invite_ignores_used_invites(store: InMemoryStore) -> None:
+    bootstrap_profiles(store)
+    invite = store.create_pair_invite("alice", "bob@example.com")
+    store.redeem_pair_invite("bob", invite["code"])
+    with pytest.raises(HTTPException) as exc_info:
+        store.recover_pair_invite("bob@example.com")
     assert exc_info.value.status_code == 404
 
 
@@ -233,7 +270,7 @@ def test_memory_couple_isolation(store: InMemoryStore) -> None:
 
     store.ensure_profile("charlie", "charlie@example.com", "Charlie")
     store.ensure_profile("diana", "diana@example.com", "Diana")
-    invite2 = store.create_pair_invite("charlie")
+    invite2 = store.create_pair_invite("charlie", "diana@example.com")
     store.redeem_pair_invite("diana", invite2["code"])
 
     with pytest.raises(HTTPException) as exc_info:
@@ -316,7 +353,7 @@ def test_memories_map_couple_isolation(store: InMemoryStore) -> None:
 
     store.ensure_profile("charlie", "charlie@example.com", "Charlie")
     store.ensure_profile("diana", "diana@example.com", "Diana")
-    invite2 = store.create_pair_invite("charlie")
+    invite2 = store.create_pair_invite("charlie", "diana@example.com")
     store.redeem_pair_invite("diana", invite2["code"])
 
     pins = store.memories_map("charlie")
@@ -330,7 +367,7 @@ def test_memories_map_couple_isolation(store: InMemoryStore) -> None:
 def test_media_validation_rejects_unsupported_content_type(store: InMemoryStore) -> None:
     """F2.4 — Route-level validation; store just generates presign. Verify store works for valid calls."""
     bootstrap_profiles(store)
-    invite = store.create_pair_invite("alice")
+    invite = store.create_pair_invite("alice", "bob@example.com")
     store.redeem_pair_invite("bob", invite["code"])
     presign = store.create_upload_presign("alice", "photo.jpg", "memories")
 
@@ -494,7 +531,7 @@ def test_delete_bucket_item_couple_isolation(store: InMemoryStore) -> None:
 
     store.ensure_profile("charlie", "charlie@example.com", "Charlie")
     store.ensure_profile("diana", "diana@example.com", "Diana")
-    invite2 = store.create_pair_invite("charlie")
+    invite2 = store.create_pair_invite("charlie", "diana@example.com")
     store.redeem_pair_invite("diana", invite2["code"])
 
     with pytest.raises(HTTPException) as exc_info:
@@ -508,7 +545,7 @@ def test_bucket_item_couple_isolation(store: InMemoryStore) -> None:
 
     store.ensure_profile("charlie", "charlie@example.com", "Charlie")
     store.ensure_profile("diana", "diana@example.com", "Diana")
-    invite2 = store.create_pair_invite("charlie")
+    invite2 = store.create_pair_invite("charlie", "diana@example.com")
     store.redeem_pair_invite("diana", invite2["code"])
 
     with pytest.raises(HTTPException) as exc_info:
@@ -556,7 +593,7 @@ def test_special_dates_couple_isolation(store: InMemoryStore) -> None:
 
     store.ensure_profile("charlie", "charlie@example.com", "Charlie")
     store.ensure_profile("diana", "diana@example.com", "Diana")
-    invite2 = store.create_pair_invite("charlie")
+    invite2 = store.create_pair_invite("charlie", "diana@example.com")
     store.redeem_pair_invite("diana", invite2["code"])
 
     dates = store.list_special_dates("charlie")
@@ -642,7 +679,7 @@ def test_future_capsule_couple_isolation(store: InMemoryStore) -> None:
 
     store.ensure_profile("charlie", "charlie@example.com", "Charlie")
     store.ensure_profile("diana", "diana@example.com", "Diana")
-    invite2 = store.create_pair_invite("charlie")
+    invite2 = store.create_pair_invite("charlie", "diana@example.com")
     store.redeem_pair_invite("diana", invite2["code"])
 
     with pytest.raises(HTTPException) as exc_info:

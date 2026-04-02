@@ -8,15 +8,29 @@ from app.schemas.common import APIModel, CoupleStatus
 from app.schemas.profile import ProfileResponse
 
 
+class PairInviteCreateRequest(APIModel):
+    invitee_email: str = Field(..., min_length=3, max_length=320)
+
+
 class PairInviteResponse(APIModel):
     id: str
     code: str
+    invitee_email: str | None = None
     expires_at: datetime
     created_at: datetime
 
 
 class PairInviteRedeemRequest(APIModel):
     code: str = Field(..., min_length=6, max_length=12)
+
+
+class PairInviteRecoverRequest(APIModel):
+    email: str = Field(..., min_length=3, max_length=320)
+
+
+class PairInviteRecoverResponse(APIModel):
+    code: str
+    expires_at: datetime
 
 
 class CoupleResponse(APIModel):

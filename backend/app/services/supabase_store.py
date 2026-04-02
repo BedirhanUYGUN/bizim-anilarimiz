@@ -272,15 +272,36 @@ class SupabaseStore:
         profiles = self._get_profiles_by_ids([member["profile_id"] for member in members])
         return {**couple, "members": profiles}
 
-    def create_pair_invite(self, user_id: str) -> dict[str, Any]:
+    def create_pair_invite(self, user_id: str, invitee_email: str) -> dict[str, Any]:
         if self.get_active_couple_id(user_id):
             raise HTTPException(status_code=400, detail="User already belongs to an active couple.")
         invite = {
             "code": uuid4().hex[:6].upper(),
             "created_by_profile_id": user_id,
+            "invitee_email": invitee_email.lower().strip(),
             "expires_at": (utcnow() + timedelta(hours=self.settings.invite_ttl_hours)).isoformat(),
         }
         return self._insert_one("pair_invites", invite)
+
+    def recover_pair_invite(self, email: str) -> dict[str, Any]:
+        normalized = email.lower().strip()
+        invite = self._request(
+            "GET",
+            self._table_url("pair_invites"),
+            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
+            params={
+                "select": "code,expires_at",
+                "invitee_email": f"eq.{normalized}",
+                "accepted_by_profile_id": "is.null",
+                "expires_at": f"gte.{utcnow().isoformat()}",
+                "order": "created_at.desc",
+                "limit": "1",
+            },
+            allow_404=True,
+        )
+        if not invite:
+            raise HTTPException(status_code=404, detail="No active invite found for this email.")
+        return {"code": invite["code"], "expires_at": invite["expires_at"]}
 
     def redeem_pair_invite(self, user_id: str, code: str) -> dict[str, Any]:
         if self.get_active_couple_id(user_id):

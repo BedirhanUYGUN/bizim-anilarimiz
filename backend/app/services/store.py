@@ -46,9 +46,11 @@ class StoreProtocol(Protocol):
 
     def get_couple(self, user_id: str) -> dict[str, Any]: ...
 
-    def create_pair_invite(self, user_id: str) -> dict[str, Any]: ...
+    def create_pair_invite(self, user_id: str, invitee_email: str) -> dict[str, Any]: ...
 
     def redeem_pair_invite(self, user_id: str, code: str) -> dict[str, Any]: ...
+
+    def recover_pair_invite(self, email: str) -> dict[str, Any]: ...
 
     def update_couple(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -186,7 +188,7 @@ class InMemoryStore:
             "members": [self.get_profile(member_id) for member_id in couple["member_ids"]],
         }
 
-    def create_pair_invite(self, user_id: str) -> dict[str, Any]:
+    def create_pair_invite(self, user_id: str, invitee_email: str) -> dict[str, Any]:
         if self.get_active_couple_id(user_id):
             raise HTTPException(status_code=400, detail="User already belongs to an active couple.")
         now = utcnow()
@@ -194,12 +196,29 @@ class InMemoryStore:
             "id": generate_id(),
             "code": uuid4().hex[:6].upper(),
             "created_by": user_id,
+            "invitee_email": invitee_email.lower().strip(),
             "accepted_by": None,
             "created_at": now,
             "expires_at": now + timedelta(hours=get_settings().invite_ttl_hours),
         }
         self.invites[invite["id"]] = invite
         return invite
+
+    def recover_pair_invite(self, email: str) -> dict[str, Any]:
+        normalized = email.lower().strip()
+        invite = next(
+            (
+                entry
+                for entry in self.invites.values()
+                if entry.get("invitee_email") == normalized
+                and not entry["accepted_by"]
+                and entry["expires_at"] >= utcnow()
+            ),
+            None,
+        )
+        if not invite:
+            raise HTTPException(status_code=404, detail="No active invite found for this email.")
+        return {"code": invite["code"], "expires_at": invite["expires_at"]}
 
     def redeem_pair_invite(self, user_id: str, code: str) -> dict[str, Any]:
         if self.get_active_couple_id(user_id):

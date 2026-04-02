@@ -206,6 +206,20 @@ export type NudgeResponse = {
   created_at: string;
 };
 
+// Pair Invite
+export type PairInviteCreate = {
+  invitee_email: string;
+};
+
+export type PairInviteRecover = {
+  email: string;
+};
+
+export type PairInviteRecoverResponse = {
+  code: string;
+  expires_at: string;
+};
+
 // Couple Update
 export type CoupleUpdate = {
   relationship_start_date?: string | null;
