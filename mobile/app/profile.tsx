@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
+import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { ErrorBanner } from "../src/components/ErrorBanner";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
@@ -153,10 +154,10 @@ export default function ProfileScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Pressable onPress={() => router.back()} style={styles.backButton}>
+      <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
         <Ionicons name="chevron-back" size={20} color={colors.primary} />
         <Text style={styles.backLabel}>Geri</Text>
-      </Pressable>
+      </AnimatedPressable>
 
       <View style={styles.headerRow}>
         <Ionicons name="person-circle" size={40} color={colors.primary} />
@@ -186,7 +187,7 @@ export default function ProfileScreen() {
             />
             <View style={styles.toggleRow}>
               <Text style={styles.label}>Bildirimler</Text>
-              <Pressable
+              <AnimatedPressable
                 style={[styles.toggle, notificationEnabled && styles.toggleActive]}
                 onPress={() => setNotificationEnabled(!notificationEnabled)}
               >
@@ -198,21 +199,21 @@ export default function ProfileScreen() {
                 <Text style={styles.toggleText}>
                   {notificationEnabled ? "Açık" : "Kapalı"}
                 </Text>
-              </Pressable>
+              </AnimatedPressable>
             </View>
             {profileFormError ? <Text style={styles.formError}>{profileFormError}</Text> : null}
             <View style={styles.actionRow}>
-              <Pressable style={styles.cancelButton} onPress={() => { setEditing(false); setProfileFormError(""); }}>
+              <AnimatedPressable style={styles.cancelButton} onPress={() => { setEditing(false); setProfileFormError(""); }}>
                 <Text style={styles.cancelLabel}>İptal</Text>
-              </Pressable>
-              <Pressable
+              </AnimatedPressable>
+              <AnimatedPressable
                 style={[styles.saveButton, saving && styles.disabled]}
                 onPress={handleSaveProfile}
                 disabled={saving}
               >
                 <Ionicons name="save-outline" size={16} color="#fff" />
                 <Text style={styles.saveLabel}>{saving ? "Kaydediliyor..." : "Kaydet"}</Text>
-              </Pressable>
+              </AnimatedPressable>
             </View>
           </>
         ) : (
@@ -235,10 +236,10 @@ export default function ProfileScreen() {
                 {profile?.notification_enabled ? "Açık" : "Kapalı"}
               </Text>
             </View>
-            <Pressable style={styles.editButton} onPress={() => setEditing(true)}>
+            <AnimatedPressable style={styles.editButton} onPress={() => setEditing(true)}>
               <Ionicons name="create-outline" size={14} color={colors.primary} />
               <Text style={styles.editLabel}>Düzenle</Text>
-            </Pressable>
+            </AnimatedPressable>
           </>
         )}
       </SectionCard>
@@ -257,17 +258,17 @@ export default function ProfileScreen() {
               />
               {coupleFormError ? <Text style={styles.formError}>{coupleFormError}</Text> : null}
               <View style={styles.actionRow}>
-                <Pressable style={styles.cancelButton} onPress={() => { setEditingCouple(false); setCoupleFormError(""); }}>
+                <AnimatedPressable style={styles.cancelButton} onPress={() => { setEditingCouple(false); setCoupleFormError(""); }}>
                   <Text style={styles.cancelLabel}>İptal</Text>
-                </Pressable>
-                <Pressable
+                </AnimatedPressable>
+                <AnimatedPressable
                   style={[styles.saveButton, saving && styles.disabled]}
                   onPress={handleSaveCouple}
                   disabled={saving}
                 >
                   <Ionicons name="save-outline" size={16} color="#fff" />
                   <Text style={styles.saveLabel}>{saving ? "Kaydediliyor..." : "Kaydet"}</Text>
-                </Pressable>
+                </AnimatedPressable>
               </View>
             </>
           ) : (
@@ -287,10 +288,10 @@ export default function ProfileScreen() {
                   <Text style={styles.mutedText}>{m.timezone}</Text>
                 </View>
               ))}
-              <Pressable style={styles.editButton} onPress={() => setEditingCouple(true)}>
+              <AnimatedPressable style={styles.editButton} onPress={() => setEditingCouple(true)}>
                 <Ionicons name="create-outline" size={14} color={colors.primary} />
                 <Text style={styles.editLabel}>Düzenle</Text>
-              </Pressable>
+              </AnimatedPressable>
             </>
           )}
         </SectionCard>
@@ -323,10 +324,10 @@ export default function ProfileScreen() {
               );
             })
           )}
-          <Pressable style={styles.addDateButton} onPress={() => router.push("/special-dates")}>
+          <AnimatedPressable style={styles.addDateButton} onPress={() => router.push("/special-dates")}>
             <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
             <Text style={styles.addDateLabel}>Özel Gün Ekle / Yönet</Text>
-          </Pressable>
+          </AnimatedPressable>
         </SectionCard>
       ) : null}
     </ScrollView>

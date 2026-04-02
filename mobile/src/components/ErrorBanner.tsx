@@ -1,7 +1,8 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { colors } from "../constants/theme";
+import { AnimatedPressable } from "./AnimatedPressable";
 
 type Props = {
   message: string;
@@ -16,10 +17,10 @@ export function ErrorBanner({ message, onRetry }: Props) {
         <Text style={styles.message}>{message}</Text>
       </View>
       {onRetry ? (
-        <Pressable style={styles.retryButton} onPress={onRetry}>
+        <AnimatedPressable style={styles.retryButton} onPress={onRetry}>
           <Ionicons name="refresh" size={16} color="#fff" />
           <Text style={styles.retryLabel}>Tekrar Dene</Text>
-        </Pressable>
+        </AnimatedPressable>
       ) : null}
     </View>
   );

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
 import { EmptyState } from "../src/components/EmptyState";
 import { ErrorBanner } from "../src/components/ErrorBanner";
+import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { colors } from "../src/constants/theme";
 import { isValidDateString } from "../src/utils/validation";
 import type { SpecialDate } from "../src/types/api";
@@ -186,20 +187,20 @@ export default function SpecialDatesScreen() {
             <View style={styles.counterRow}>
               <Text style={styles.countdown}>{daysSince(d.event_date)} gündür</Text>
               <View style={styles.dateActions}>
-                <Pressable
+                <AnimatedPressable
                   style={styles.iconButton}
                   onPress={() => startEdit(d)}
                   hitSlop={8}
                 >
                   <Ionicons name="create-outline" size={18} color={colors.primary} />
-                </Pressable>
-                <Pressable
+                </AnimatedPressable>
+                <AnimatedPressable
                   style={styles.iconButton}
                   onPress={() => handleDelete(d.id)}
                   hitSlop={8}
                 >
                   <Ionicons name="trash-outline" size={18} color={colors.muted} />
-                </Pressable>
+                </AnimatedPressable>
               </View>
             </View>
           </View>
@@ -226,7 +227,7 @@ export default function SpecialDatesScreen() {
 
           <View style={styles.categoryRow}>
             {CATEGORY_PRESETS.map((c) => (
-              <Pressable
+              <AnimatedPressable
                 key={c}
                 style={[styles.categoryPill, category === c && styles.categoryPillActive]}
                 onPress={() => { setCategory(c); setCustomCategory(""); }}
@@ -235,9 +236,9 @@ export default function SpecialDatesScreen() {
                 <Text style={[styles.categoryPillText, category === c && styles.categoryPillTextActive]}>
                   {CATEGORY_LABELS[c]}
                 </Text>
-              </Pressable>
+              </AnimatedPressable>
             ))}
-            <Pressable
+            <AnimatedPressable
               style={[styles.categoryPill, category === "__custom" && styles.categoryPillActive]}
               onPress={() => setCategory("__custom")}
             >
@@ -245,7 +246,7 @@ export default function SpecialDatesScreen() {
               <Text style={[styles.categoryPillText, category === "__custom" && styles.categoryPillTextActive]}>
                 Diğer
               </Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
 
           {category === "__custom" ? (
@@ -261,10 +262,10 @@ export default function SpecialDatesScreen() {
           {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
 
           <View style={styles.actionRow}>
-            <Pressable style={styles.cancelButton} onPress={resetForm}>
+            <AnimatedPressable style={styles.cancelButton} onPress={resetForm}>
               <Text style={styles.cancelLabel}>İptal</Text>
-            </Pressable>
-            <Pressable
+            </AnimatedPressable>
+            <AnimatedPressable
               style={[styles.submitButton, submitting && styles.disabled]}
               onPress={handleSubmit}
               disabled={submitting}
@@ -272,14 +273,14 @@ export default function SpecialDatesScreen() {
               <Text style={styles.submitLabel}>
                 {submitting ? (editingId ? "Kaydediliyor..." : "Ekleniyor...") : (editingId ? "Kaydet" : "Ekle")}
               </Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         </View>
       ) : (
-        <Pressable style={styles.addButton} onPress={() => { resetForm(); setShowCreateForm(true); }}>
+        <AnimatedPressable style={styles.addButton} onPress={() => { resetForm(); setShowCreateForm(true); }}>
           <Ionicons name="add-circle-outline" size={20} color="#fff" />
           <Text style={styles.addButtonLabel}>Özel Gün Ekle</Text>
-        </Pressable>
+        </AnimatedPressable>
       )}
     </ScrollView>
   );

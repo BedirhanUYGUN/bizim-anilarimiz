@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Animated, StyleSheet, Text, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
 
 import { api, ApiError } from "../../src/api/client";
+import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { colors } from "../../src/constants/theme";
@@ -246,15 +247,15 @@ export default function MapScreen() {
                 </Text>
               </View>
             </View>
-            <Pressable
+            <AnimatedPressable
               style={styles.bottomCardClose}
               onPress={hideBottomCard}
               hitSlop={12}
             >
               <Ionicons name="close" size={20} color={colors.muted} />
-            </Pressable>
+            </AnimatedPressable>
           </View>
-          <Pressable
+          <AnimatedPressable
             style={styles.bottomCardButton}
             onPress={() => {
               hideBottomCard();
@@ -263,7 +264,7 @@ export default function MapScreen() {
           >
             <Ionicons name="eye-outline" size={18} color="#fff" />
             <Text style={styles.bottomCardButtonText}>Anıyı Görüntüle</Text>
-          </Pressable>
+          </AnimatedPressable>
         </Animated.View>
       ) : null}
     </View>

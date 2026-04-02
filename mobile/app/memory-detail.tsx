@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocalSearchParams, router } from "expo-router";
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
+import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { ErrorBanner } from "../src/components/ErrorBanner";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
@@ -76,20 +77,20 @@ export default function MemoryDetailScreen() {
     return (
       <View style={styles.center}>
         <ErrorBanner message={error || "Anı bulunamadı."} onRetry={loadMemory} />
-        <Pressable onPress={() => router.back()} style={styles.backButtonCenter}>
+        <AnimatedPressable onPress={() => router.back()} style={styles.backButtonCenter}>
           <Ionicons name="chevron-back" size={18} color={colors.primary} />
           <Text style={styles.backLabel}>Geri Dön</Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
     );
   }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Pressable onPress={() => router.back()} style={styles.backButton}>
+      <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
         <Ionicons name="chevron-back" size={20} color={colors.primary} />
         <Text style={styles.backLabel}>Geri</Text>
-      </Pressable>
+      </AnimatedPressable>
 
       <SectionCard title="Anı Detay">
         <Text style={styles.date}>
@@ -120,7 +121,7 @@ export default function MemoryDetailScreen() {
                 />
               </MapView>
             ) : null}
-            <Pressable
+            <AnimatedPressable
               style={styles.mapButton}
               onPress={() =>
                 router.push(`/(tabs)/map?focusLat=${memory.latitude}&focusLng=${memory.longitude}`)
@@ -128,7 +129,7 @@ export default function MemoryDetailScreen() {
             >
               <Ionicons name="map" size={16} color={colors.primary} />
               <Text style={styles.mapButtonLabel}>Haritada Gor</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         ) : null}
       </SectionCard>
@@ -183,13 +184,13 @@ export default function MemoryDetailScreen() {
             onChangeText={setCommentBody}
             multiline
           />
-          <Pressable
+          <AnimatedPressable
             style={[styles.commentSubmit, submitting && styles.disabled]}
             onPress={handleAddComment}
             disabled={submitting || !commentBody.trim()}
           >
             <Ionicons name="send" size={16} color="#fff" />
-          </Pressable>
+          </AnimatedPressable>
         </View>
       </SectionCard>
     </ScrollView>

@@ -1,7 +1,8 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { colors } from "../constants/theme";
+import { AnimatedPressable } from "./AnimatedPressable";
 
 type Props = {
   icon: keyof typeof Ionicons.glyphMap;
@@ -20,9 +21,9 @@ export function EmptyState({ icon, title, description, actionLabel, onAction }: 
       <Text style={styles.title}>{title}</Text>
       <Text style={styles.description}>{description}</Text>
       {actionLabel && onAction ? (
-        <Pressable style={styles.actionButton} onPress={onAction}>
+        <AnimatedPressable style={styles.actionButton} onPress={onAction}>
           <Text style={styles.actionLabel}>{actionLabel}</Text>
-        </Pressable>
+        </AnimatedPressable>
       ) : null}
     </View>
   );

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../../src/api/client";
+import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { BucketItemForm } from "../../src/components/BucketItemForm";
 import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
@@ -168,7 +169,7 @@ export default function BucketScreen() {
           />
         ) : (
           [...plannedItems, ...completedItems].map((item) => (
-            <Pressable
+            <AnimatedPressable
               key={item.id}
               style={styles.itemCard}
               onPress={() => item.status === "planned" ? setEditingItem(item) : null}
@@ -216,41 +217,41 @@ export default function BucketScreen() {
 
               {item.status === "planned" ? (
                 <View style={styles.itemActions}>
-                  <Pressable
+                  <AnimatedPressable
                     style={styles.completeButton}
                     onPress={(e) => { e.stopPropagation?.(); handleStartComplete(item); }}
                   >
                     <Ionicons name="checkmark-circle" size={14} color="#fff" />
                     <Text style={styles.completeLabel}>Tamamla</Text>
-                  </Pressable>
-                  <Pressable
+                  </AnimatedPressable>
+                  <AnimatedPressable
                     style={styles.archiveButton}
                     onPress={(e) => { e.stopPropagation?.(); handleArchive(item.id); }}
                   >
                     <Ionicons name="archive-outline" size={14} color={colors.muted} />
                     <Text style={styles.archiveLabel}>Arşivle</Text>
-                  </Pressable>
-                  <Pressable
+                  </AnimatedPressable>
+                  <AnimatedPressable
                     style={styles.deleteButton}
                     onPress={(e) => { e.stopPropagation?.(); handleDelete(item.id); }}
                   >
                     <Ionicons name="trash-outline" size={14} color={colors.primary} />
                     <Text style={styles.deleteLabel}>Sil</Text>
-                  </Pressable>
+                  </AnimatedPressable>
                 </View>
               ) : null}
-            </Pressable>
+            </AnimatedPressable>
           ))
         )}
 
         {archivedItems.length > 0 ? (
           <>
-            <Pressable onPress={() => setShowArchived(!showArchived)}>
+            <AnimatedPressable onPress={() => setShowArchived(!showArchived)}>
               <Text style={styles.toggleArchived}>
                 <Ionicons name={showArchived ? "eye-off-outline" : "archive-outline"} size={14} color={colors.secondary} />{" "}
                 {showArchived ? "Arşivi Gizle" : `Arşivlenmiş (${archivedItems.length})`}
               </Text>
-            </Pressable>
+            </AnimatedPressable>
             {showArchived
               ? archivedItems.map((item) => (
                   <View key={item.id} style={[styles.itemCard, styles.archivedCard]}>
@@ -305,7 +306,7 @@ export default function BucketScreen() {
             ) : (
               <ScrollView style={styles.proofList} nestedScrollEnabled>
                 {proofMemories.map((memory) => (
-                  <Pressable
+                  <AnimatedPressable
                     key={memory.id}
                     style={styles.proofItem}
                     onPress={() => handleComplete(memory.id)}
@@ -316,26 +317,26 @@ export default function BucketScreen() {
                     <Text style={styles.proofMeta}>
                       {new Date(memory.happened_at).toLocaleDateString()} — {memory.media.length} medya
                     </Text>
-                  </Pressable>
+                  </AnimatedPressable>
                 ))}
               </ScrollView>
             )}
 
-            <Pressable
+            <AnimatedPressable
               style={styles.cancelOverlay}
               onPress={() => { setCompletingItem(null); setProofMemories([]); setCompletingError(""); }}
             >
               <Text style={styles.cancelOverlayLabel}>İptal</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         </View>
       ) : null}
 
       {/* FAB */}
       {!showCreateForm && !editingItem && !completingItem ? (
-        <Pressable style={styles.fab} onPress={() => setShowCreateForm(true)}>
+        <AnimatedPressable style={styles.fab} onPress={() => setShowCreateForm(true)}>
           <Ionicons name="add" size={28} color="#fff" />
-        </Pressable>
+        </AnimatedPressable>
       ) : null}
     </View>
   );

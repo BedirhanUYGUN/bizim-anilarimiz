@@ -1,6 +1,7 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { colors } from "../constants/theme";
+import { AnimatedPressable } from "./AnimatedPressable";
 import type { Memory } from "../types/api";
 
 type Props = {
@@ -21,9 +22,9 @@ export function MemoryCard({ memory, onPress }: Props) {
 
   if (onPress) {
     return (
-      <Pressable style={styles.card} onPress={onPress}>
+      <AnimatedPressable style={styles.card} onPress={onPress}>
         {content}
-      </Pressable>
+      </AnimatedPressable>
     );
   }
 

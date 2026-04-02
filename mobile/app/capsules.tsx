@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
+import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { api, ApiError } from "../src/api/client";
 import { EmptyState } from "../src/components/EmptyState";
 import { ErrorBanner } from "../src/components/ErrorBanner";
@@ -157,7 +158,7 @@ export default function CapsulesScreen() {
             )}
 
             {c.status === "available" && (
-              <Pressable
+              <AnimatedPressable
                 style={[styles.unlockButton, unlocking === c.id && styles.disabled]}
                 onPress={() => handleUnlock(c.id)}
                 disabled={unlocking === c.id}
@@ -166,7 +167,7 @@ export default function CapsulesScreen() {
                 <Text style={styles.unlockLabel}>
                   {unlocking === c.id ? "Açılıyor..." : "Kapsülü Aç"}
                 </Text>
-              </Pressable>
+              </AnimatedPressable>
             )}
 
             {c.status === "opened" && c.unlocked_payload && (
@@ -207,23 +208,23 @@ export default function CapsulesScreen() {
           {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
 
           <View style={styles.actionRow}>
-            <Pressable style={styles.cancelButton} onPress={() => { setShowCreateForm(false); setFormError(""); }}>
+            <AnimatedPressable style={styles.cancelButton} onPress={() => { setShowCreateForm(false); setFormError(""); }}>
               <Text style={styles.cancelLabel}>İptal</Text>
-            </Pressable>
-            <Pressable
+            </AnimatedPressable>
+            <AnimatedPressable
               style={[styles.submitButton, submitting && styles.disabled]}
               onPress={handleCreate}
               disabled={submitting}
             >
               <Text style={styles.submitLabel}>{submitting ? "Oluşturuluyor..." : "Oluştur"}</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         </View>
       ) : (
-        <Pressable style={styles.addButton} onPress={() => setShowCreateForm(true)}>
+        <AnimatedPressable style={styles.addButton} onPress={() => setShowCreateForm(true)}>
           <Ionicons name="add-circle-outline" size={20} color="#fff" />
           <Text style={styles.addButtonLabel}>Kapsül Oluştur</Text>
-        </Pressable>
+        </AnimatedPressable>
       )}
     </ScrollView>
   );

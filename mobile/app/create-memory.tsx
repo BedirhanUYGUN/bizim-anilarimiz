@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
 import { LocationPicker } from "../src/components/LocationPicker";
 import { SectionCard } from "../src/components/SectionCard";
+import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { colors } from "../src/constants/theme";
 
 type SelectedAsset = {
@@ -173,10 +174,10 @@ export default function CreateMemoryScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.scrollContent}>
-      <Pressable onPress={() => router.back()} style={styles.backButton}>
+      <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
         <Ionicons name="chevron-back" size={20} color={colors.primary} />
         <Text style={styles.backLabel}>Geri</Text>
-      </Pressable>
+      </AnimatedPressable>
 
       <SectionCard title="Anı Oluştur">
         <TextInput
@@ -190,10 +191,10 @@ export default function CreateMemoryScreen() {
         <LocationPicker value={location} onChange={setLocation} />
 
         {/* Media picker */}
-        <Pressable onPress={handlePickMedia} style={styles.pickButton} disabled={uploading}>
+        <AnimatedPressable onPress={handlePickMedia} style={styles.pickButton} disabled={uploading}>
           <Ionicons name="images-outline" size={20} color={colors.primary} />
           <Text style={styles.pickLabel}>Fotoğraf / Video Ekle</Text>
-        </Pressable>
+        </AnimatedPressable>
 
         {/* F2.4 — Size limit info */}
         <Text style={styles.limitInfo}>Fotoğraf: max 20MB | Video: max 100MB</Text>
@@ -204,12 +205,12 @@ export default function CreateMemoryScreen() {
             {selectedAssets.map((asset, index) => (
               <View key={`${asset.uri}-${index}`} style={styles.thumbContainer}>
                 <Image source={{ uri: asset.uri }} style={styles.thumb} />
-                <Pressable
+                <AnimatedPressable
                   style={styles.thumbRemove}
                   onPress={() => removeAsset(index)}
                 >
                   <Ionicons name="close" size={14} color="#fff" />
-                </Pressable>
+                </AnimatedPressable>
                 {asset.type === "video" ? (
                   <View style={styles.videoBadge}>
                     <Ionicons name="videocam" size={10} color="#fff" />
@@ -222,7 +223,7 @@ export default function CreateMemoryScreen() {
 
         {uploadProgress ? <Text style={styles.progressText}>{uploadProgress}</Text> : null}
 
-        <Pressable
+        <AnimatedPressable
           onPress={handleCreateMemory}
           style={[styles.button, uploading && styles.disabled]}
           disabled={uploading}
@@ -231,7 +232,7 @@ export default function CreateMemoryScreen() {
           <Text style={styles.buttonLabel}>
             {uploading ? "Yükleniyor..." : "Anıyı Kaydet"}
           </Text>
-        </Pressable>
+        </AnimatedPressable>
         <Text style={styles.status}>{status}</Text>
       </SectionCard>
     </ScrollView>

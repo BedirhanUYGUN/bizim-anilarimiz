@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import {
   Modal,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -9,6 +8,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 
 import { colors } from "../constants/theme";
+import { AnimatedPressable } from "./AnimatedPressable";
 
 let MapView: React.ComponentType<any> | null = null;
 let Marker: React.ComponentType<any> | null = null;
@@ -105,34 +105,34 @@ export function LocationPicker({ value, onChange }: Props) {
               {value.latitude.toFixed(4)}, {value.longitude.toFixed(4)}
             </Text>
             <View style={styles.previewActions}>
-              <Pressable onPress={handleOpen} style={styles.previewButton}>
+              <AnimatedPressable onPress={handleOpen} style={styles.previewButton}>
                 <Ionicons name="create-outline" size={16} color={colors.primary} />
                 <Text style={styles.previewButtonLabel}>Değiştir</Text>
-              </Pressable>
-              <Pressable onPress={handleRemove} style={styles.previewButton}>
+              </AnimatedPressable>
+              <AnimatedPressable onPress={handleRemove} style={styles.previewButton}>
                 <Ionicons name="trash-outline" size={16} color={colors.primary} />
                 <Text style={styles.previewButtonLabel}>Kaldır</Text>
-              </Pressable>
+              </AnimatedPressable>
             </View>
           </View>
         </View>
       ) : (
-        <Pressable onPress={handleOpen} style={styles.addButton}>
+        <AnimatedPressable onPress={handleOpen} style={styles.addButton}>
           <Ionicons name="location-outline" size={20} color={colors.primary} />
           <Text style={styles.addLabel}>Konum Ekle</Text>
-        </Pressable>
+        </AnimatedPressable>
       )}
 
       <Modal visible={visible} animationType="slide" presentationStyle="pageSheet">
         <View style={styles.modalContainer}>
           <View style={styles.modalHeader}>
-            <Pressable onPress={() => setVisible(false)} style={styles.modalHeaderButton}>
+            <AnimatedPressable onPress={() => setVisible(false)} style={styles.modalHeaderButton}>
               <Text style={styles.cancelText}>İptal</Text>
-            </Pressable>
+            </AnimatedPressable>
             <Text style={styles.modalTitle}>Konum Seç</Text>
-            <Pressable onPress={handleConfirm} style={styles.modalHeaderButton}>
+            <AnimatedPressable onPress={handleConfirm} style={styles.modalHeaderButton}>
               <Text style={styles.confirmText}>Onayla</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
 
           <Text style={styles.hint}>Haritayı kaydırarak konumu ayarlayın</Text>

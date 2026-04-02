@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { router } from "expo-router";
 import {
   ActivityIndicator,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -11,6 +10,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
+import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
@@ -142,10 +142,10 @@ export default function PairingScreen() {
               style={styles.input}
               value={inviteeEmail}
             />
-            <Pressable style={styles.button} onPress={handleCreateInvite}>
+            <AnimatedPressable style={styles.button} onPress={handleCreateInvite}>
               <Ionicons name="gift-outline" size={18} color="#fff" />
               <Text style={styles.buttonLabel}>Davet Kodu Üret</Text>
-            </Pressable>
+            </AnimatedPressable>
 
             {inviteCode ? (
               <View style={styles.codeContainer}>
@@ -165,18 +165,18 @@ export default function PairingScreen() {
               style={styles.input}
               value={redeemCode}
             />
-            <Pressable style={styles.secondaryButton} onPress={handleRedeemInvite}>
+            <AnimatedPressable style={styles.secondaryButton} onPress={handleRedeemInvite}>
               <Ionicons name="key-outline" size={18} color={colors.secondary} />
               <Text style={styles.secondaryLabel}>Kodu Kullan</Text>
-            </Pressable>
+            </AnimatedPressable>
 
             {inviteStatus ? <Text style={styles.status}>{inviteStatus}</Text> : null}
           </SectionCard>
 
-          <Pressable style={styles.ghostButton} onPress={() => setShowRecover(true)}>
+          <AnimatedPressable style={styles.ghostButton} onPress={() => setShowRecover(true)}>
             <Ionicons name="help-circle-outline" size={18} color={colors.muted} />
             <Text style={styles.ghostLabel}>Kodumu Unuttum</Text>
-          </Pressable>
+          </AnimatedPressable>
         </>
       ) : (
         <>
@@ -195,10 +195,10 @@ export default function PairingScreen() {
               style={styles.input}
               value={recoverEmail}
             />
-            <Pressable style={styles.button} onPress={handleRecoverInvite}>
+            <AnimatedPressable style={styles.button} onPress={handleRecoverInvite}>
               <Ionicons name="search-outline" size={18} color="#fff" />
               <Text style={styles.buttonLabel}>Kodumu Bul</Text>
-            </Pressable>
+            </AnimatedPressable>
 
             {recoveredCode ? (
               <View style={styles.codeContainer}>
@@ -210,7 +210,7 @@ export default function PairingScreen() {
             {recoverStatus ? <Text style={styles.status}>{recoverStatus}</Text> : null}
           </SectionCard>
 
-          <Pressable
+          <AnimatedPressable
             style={styles.ghostButton}
             onPress={() => {
               setShowRecover(false);
@@ -220,14 +220,14 @@ export default function PairingScreen() {
           >
             <Ionicons name="arrow-back-outline" size={18} color={colors.muted} />
             <Text style={styles.ghostLabel}>Eşleşmeye Dön</Text>
-          </Pressable>
+          </AnimatedPressable>
         </>
       )}
 
-      <Pressable style={styles.ghostButton} onPress={handleSignOut}>
+      <AnimatedPressable style={styles.ghostButton} onPress={handleSignOut}>
         <Ionicons name="log-out-outline" size={18} color={colors.muted} />
         <Text style={styles.ghostLabel}>Oturumu Kapat</Text>
-      </Pressable>
+      </AnimatedPressable>
     </View>
   );
 }

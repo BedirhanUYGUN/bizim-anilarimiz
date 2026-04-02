@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, StyleSheet, Text, TextInput, View } from "react-native";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 
 import { colors } from "../constants/theme";
+import { AnimatedPressable } from "./AnimatedPressable";
 import { LocationPicker } from "./LocationPicker";
 
 type Coordinate = {
@@ -106,22 +107,22 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
       />
 
       <View style={styles.typeRow}>
-        <Pressable
+        <AnimatedPressable
           style={[styles.typePill, type === "place" && styles.typePillActive]}
           onPress={() => setType("place")}
         >
           <Text style={[styles.typePillText, type === "place" && styles.typePillTextActive]}>
             Mekân
           </Text>
-        </Pressable>
-        <Pressable
+        </AnimatedPressable>
+        <AnimatedPressable
           style={[styles.typePill, type === "activity" && styles.typePillActive]}
           onPress={() => setType("activity")}
         >
           <Text style={[styles.typePillText, type === "activity" && styles.typePillTextActive]}>
             Aktivite
           </Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
 
       <TextInput
@@ -135,7 +136,7 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
 
       {/* Date picker */}
       <View style={styles.dateRow}>
-        <Pressable
+        <AnimatedPressable
           style={styles.dateButton}
           onPress={() => setShowDatePicker(true)}
         >
@@ -143,11 +144,11 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
           <Text style={targetDate ? styles.dateText : styles.datePlaceholder}>
             {targetDate ? formatDateDMY(targetDate) : "Hedef tarih seç (opsiyonel)"}
           </Text>
-        </Pressable>
+        </AnimatedPressable>
         {targetDate ? (
-          <Pressable onPress={handleClearDate} style={styles.dateClear}>
+          <AnimatedPressable onPress={handleClearDate} style={styles.dateClear}>
             <Ionicons name="close-circle" size={22} color={colors.muted} />
-          </Pressable>
+          </AnimatedPressable>
         ) : null}
       </View>
 
@@ -161,9 +162,9 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
             minimumDate={new Date()}
           />
           {Platform.OS === "ios" ? (
-            <Pressable onPress={() => setShowDatePicker(false)} style={styles.pickerDone}>
+            <AnimatedPressable onPress={() => setShowDatePicker(false)} style={styles.pickerDone}>
               <Text style={styles.pickerDoneText}>Tamam</Text>
-            </Pressable>
+            </AnimatedPressable>
           ) : null}
         </View>
       ) : null}
@@ -174,12 +175,12 @@ export function BucketItemForm({ initialValues, onSubmit, onCancel, submitLabel 
       {formError ? <Text style={styles.formError}>{formError}</Text> : null}
 
       <View style={styles.actionRow}>
-        <Pressable style={styles.cancelButton} onPress={onCancel}>
+        <AnimatedPressable style={styles.cancelButton} onPress={onCancel}>
           <Text style={styles.cancelLabel}>İptal</Text>
-        </Pressable>
-        <Pressable style={styles.submitButton} onPress={handleSubmit}>
+        </AnimatedPressable>
+        <AnimatedPressable style={styles.submitButton} onPress={handleSubmit}>
           <Text style={styles.submitLabel}>{submitLabel}</Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
     </View>
   );

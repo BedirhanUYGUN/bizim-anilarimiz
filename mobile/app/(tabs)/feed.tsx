@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, router } from "expo-router";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../../src/api/client";
@@ -8,6 +8,7 @@ import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { MemoryCard } from "../../src/components/MemoryCard";
 import { SectionCard } from "../../src/components/SectionCard";
+import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { colors } from "../../src/constants/theme";
 import type { Memory } from "../../src/types/api";
 
@@ -40,10 +41,10 @@ export default function FeedScreen() {
           Fotoğraf, video, not ve yorum tek akışta toplanır.
         </Text>
         <Link href="/create-memory" asChild>
-          <Pressable style={styles.button}>
+          <AnimatedPressable style={styles.button}>
             <Ionicons name="add-circle-outline" size={20} color="#fff" />
             <Text style={styles.buttonLabel}>Yeni Anı Ekle</Text>
-          </Pressable>
+          </AnimatedPressable>
         </Link>
       </SectionCard>
 

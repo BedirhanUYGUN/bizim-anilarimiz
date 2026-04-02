@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../../src/api/client";
+import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { SectionCard } from "../../src/components/SectionCard";
 import { colors } from "../../src/constants/theme";
@@ -151,14 +152,14 @@ export default function DashboardScreen() {
           multiline
         />
         {answerError ? <Text style={styles.errorText}>{answerError}</Text> : null}
-        <Pressable
+        <AnimatedPressable
           style={[styles.submitButton, submitting && styles.disabled]}
           onPress={handleSubmitAnswer}
           disabled={submitting}
         >
           <Ionicons name="send" size={16} color="#fff" />
           <Text style={styles.submitLabel}>{submitting ? "Gönderiliyor..." : "Cevapla"}</Text>
-        </Pressable>
+        </AnimatedPressable>
       </>
     );
   }
@@ -174,10 +175,10 @@ export default function DashboardScreen() {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       {/* Profile link */}
-      <Pressable onPress={() => router.push("/profile")} style={styles.profileLink}>
+      <AnimatedPressable onPress={() => router.push("/profile")} style={styles.profileLink}>
         <Ionicons name="person-circle-outline" size={18} color={colors.primary} />
         <Text style={styles.profileLinkLabel}>Profil</Text>
-      </Pressable>
+      </AnimatedPressable>
 
       {dashboardError ? (
         <ErrorBanner message={dashboardError} onRetry={loadData} />
@@ -189,10 +190,10 @@ export default function DashboardScreen() {
             ) : (
               <>
                 <Text style={styles.bigNumber}>—</Text>
-                <Pressable onPress={() => router.push("/profile")} style={styles.linkButton}>
+                <AnimatedPressable onPress={() => router.push("/profile")} style={styles.linkButton}>
                   <Ionicons name="settings-outline" size={16} color={colors.primary} />
                   <Text style={styles.linkLabel}>Profil sayfasından ilişki tarihini ayarlayın</Text>
-                </Pressable>
+                </AnimatedPressable>
               </>
             )}
             <Text style={styles.text}>Yıldönümü ve özel günler bu panelden geri sayım kartları üretir.</Text>
@@ -205,7 +206,7 @@ export default function DashboardScreen() {
           {/* Nudge */}
           <SectionCard title="Seni Düşünüyorum">
             <Text style={styles.text}>Partnerine küçük bir hatırlatma gönder.</Text>
-            <Pressable
+            <AnimatedPressable
               style={[styles.nudgeButton, nudgeSending && styles.disabled]}
               onPress={handleSendNudge}
               disabled={nudgeSending}
@@ -214,7 +215,7 @@ export default function DashboardScreen() {
               <Text style={styles.nudgeLabel}>
                 {nudgeSending ? "Gönderiliyor..." : "Seni Düşünüyorum"}
               </Text>
-            </Pressable>
+            </AnimatedPressable>
             {nudgeMessage ? <Text style={styles.nudgeMessage}>{nudgeMessage}</Text> : null}
           </SectionCard>
 
@@ -235,18 +236,18 @@ export default function DashboardScreen() {
                 <Text style={styles.text}>Henüz özel gün eklenmemiş.</Text>
               </View>
             )}
-            <Pressable onPress={() => router.push("/special-dates")} style={styles.linkButton}>
+            <AnimatedPressable onPress={() => router.push("/special-dates")} style={styles.linkButton}>
               <Ionicons name="calendar-outline" size={16} color={colors.primary} />
               <Text style={styles.linkLabel}>Özel Günleri Yönet</Text>
-            </Pressable>
+            </AnimatedPressable>
           </SectionCard>
 
           <SectionCard title="Zaman Kapsülleri">
             <Text style={styles.text}>Geleceğe mesaj bırak, zamanı gelince aç.</Text>
-            <Pressable onPress={() => router.push("/capsules")} style={styles.linkButton}>
+            <AnimatedPressable onPress={() => router.push("/capsules")} style={styles.linkButton}>
               <Ionicons name="lock-closed-outline" size={16} color={colors.primary} />
               <Text style={styles.linkLabel}>Kapsülleri Gör</Text>
-            </Pressable>
+            </AnimatedPressable>
           </SectionCard>
         </>
       )}

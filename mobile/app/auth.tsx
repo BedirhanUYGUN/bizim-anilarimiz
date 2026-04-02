@@ -4,7 +4,6 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +12,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
+import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
@@ -97,10 +97,10 @@ export default function AuthScreen() {
             value={email}
           />
 
-          <Pressable onPress={handleRequestOtp} style={styles.primaryButton}>
+          <AnimatedPressable onPress={handleRequestOtp} style={styles.primaryButton}>
             <Ionicons name="mail-outline" size={18} color="#fff" style={styles.buttonIcon} />
             <Text style={styles.primaryLabel}>Giriş Kodu Gönder</Text>
-          </Pressable>
+          </AnimatedPressable>
 
           {otpRequested ? (
             <>
@@ -112,10 +112,10 @@ export default function AuthScreen() {
                 style={styles.input}
                 value={token}
               />
-              <Pressable onPress={handleVerifyOtp} style={styles.secondaryButton}>
+              <AnimatedPressable onPress={handleVerifyOtp} style={styles.secondaryButton}>
                 <Ionicons name="checkmark-circle-outline" size={18} color={colors.secondary} style={styles.buttonIcon} />
                 <Text style={styles.secondaryLabel}>Kodu Doğrula</Text>
-              </Pressable>
+              </AnimatedPressable>
             </>
           ) : null}
 
