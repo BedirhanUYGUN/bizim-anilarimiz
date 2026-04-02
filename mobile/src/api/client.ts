@@ -272,6 +272,11 @@ export const api = {
       body: JSON.stringify({ body }),
     });
   },
+  deleteMemoryMedia(memoryId: string, mediaId: string) {
+    return request<{ message: string }>(`/memories/${memoryId}/media/${mediaId}`, {
+      method: "DELETE",
+    });
+  },
 
   // Memory Map
   getMemoryMap() {

@@ -308,6 +308,40 @@ def test_add_multiple_comments(store: InMemoryStore) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 5b. Memory Media Delete
+# ---------------------------------------------------------------------------
+
+def test_delete_memory_media(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {
+        "text": "Media delete test",
+        "media": [
+            {"storage_path": "memories/abc/photo1.jpg", "media_type": "photo"},
+            {"storage_path": "memories/abc/photo2.jpg", "media_type": "photo"},
+        ],
+    })
+    assert len(memory["media"]) == 2
+    media_to_delete = memory["media"][0]["id"]
+    remaining_media_id = memory["media"][1]["id"]
+
+    result = store.delete_memory_media("alice", memory["id"], media_to_delete)
+    assert result["message"] == "Media deleted."
+
+    updated_memory = store.get_memory("alice", memory["id"])
+    assert len(updated_memory["media"]) == 1
+    assert updated_memory["media"][0]["id"] == remaining_media_id
+
+
+def test_delete_memory_media_not_found(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "No such media", "media": []})
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.delete_memory_media("alice", memory["id"], "nonexistent-media-id")
+    assert exc_info.value.status_code == 404
+
+
+# ---------------------------------------------------------------------------
 # 6. Memory Map
 # ---------------------------------------------------------------------------
 

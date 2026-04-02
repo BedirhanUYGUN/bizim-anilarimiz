@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocalSearchParams, router } from "expo-router";
-import { ActivityIndicator, Image, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Modal, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
@@ -8,8 +8,9 @@ import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { ErrorBanner } from "../src/components/ErrorBanner";
 import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
+import { useResolvedUri } from "../src/hooks/useResolvedUri";
 import { getPublicUrl } from "../src/lib/storage";
-import type { Memory, MemoryComment } from "../src/types/api";
+import type { Memory, MemoryComment, MemoryMedia } from "../src/types/api";
 
 let MapView: React.ComponentType<any> | null = null;
 let RNMarker: React.ComponentType<any> | null = null;
@@ -19,21 +20,94 @@ try {
   RNMarker = maps.Marker;
 } catch {}
 
+function MediaItem({ item, onPress, onDelete }: { item: MemoryMedia; onPress: () => void; onDelete: () => void }) {
+  const [imgLoading, setImgLoading] = useState(true);
+  const { uri: imageUri, onError: handleError } = useResolvedUri(item.storage_path);
+
+  const deleteButton = (
+    <AnimatedPressable style={styles.mediaDeleteBtn} onPress={onDelete}>
+      <Ionicons name="close" size={14} color="#fff" />
+    </AnimatedPressable>
+  );
+
+  if (item.media_type === "video") {
+    return (
+      <View style={styles.mediaItem}>
+        <View style={styles.videoPlaceholder}>
+          <Ionicons name="videocam" size={28} color="#fff" />
+          <Text style={styles.videoLabel}>Video</Text>
+        </View>
+        {deleteButton}
+      </View>
+    );
+  }
+
+  if (!imageUri) {
+    return (
+      <View style={styles.mediaItem}>
+        <View style={styles.imageFallback}>
+          <Ionicons name="image-outline" size={32} color={colors.muted} />
+          <Text style={styles.imageFallbackText}>Yüklenemedi</Text>
+        </View>
+        {deleteButton}
+      </View>
+    );
+  }
+
+  return (
+    <AnimatedPressable style={styles.mediaItem} onPress={onPress}>
+      {imgLoading ? (
+        <View style={styles.imageLoader}>
+          <ActivityIndicator size="small" color={colors.primary} />
+        </View>
+      ) : null}
+      <Image
+        source={{ uri: imageUri }}
+        style={styles.mediaImage}
+        resizeMode="cover"
+        onError={handleError}
+        onLoad={() => setImgLoading(false)}
+      />
+      {deleteButton}
+    </AnimatedPressable>
+  );
+}
+
 export default function MemoryDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [memory, setMemory] = useState<Memory | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  // Media viewer
+  const [viewerUri, setViewerUri] = useState<string | null>(null);
+
+  // Media delete state
+  const [mediaError, setMediaError] = useState<string | null>(null);
 
   // Comment state
   const [commentBody, setCommentBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [commentError, setCommentError] = useState("");
+  const [commentError, setCommentError] = useState<string | null>(null);
+
+  async function handleDeleteMedia(mediaId: string) {
+    if (!memory) return;
+    try {
+      setMediaError(null);
+      await api.deleteMemoryMedia(memory.id, mediaId);
+      setMemory({
+        ...memory,
+        media: memory.media.filter((m) => m.id !== mediaId),
+      });
+    } catch (err) {
+      setMediaError(err instanceof ApiError ? err.detail : "Medya silinemedi.");
+    }
+  }
 
   const loadMemory = useCallback(async () => {
     try {
       setLoading(true);
-      setError("");
+      setError(null);
       const data = await api.getMemory(id!);
       setMemory(data);
     } catch (err) {
@@ -51,7 +125,7 @@ export default function MemoryDetailScreen() {
     if (!memory || !commentBody.trim()) return;
     try {
       setSubmitting(true);
-      setCommentError("");
+      setCommentError(null);
       const comment = await api.addComment(memory.id, commentBody.trim());
       setMemory({
         ...memory,
@@ -128,7 +202,7 @@ export default function MemoryDetailScreen() {
               }
             >
               <Ionicons name="map" size={16} color={colors.primary} />
-              <Text style={styles.mapButtonLabel}>Haritada Gor</Text>
+              <Text style={styles.mapButtonLabel}>Haritada Gör</Text>
             </AnimatedPressable>
           </View>
         ) : null}
@@ -139,24 +213,40 @@ export default function MemoryDetailScreen() {
         <SectionCard title={`Medya (${memory.media.length})`}>
           <View style={styles.mediaGrid}>
             {memory.media.map((m) => (
-              <View key={m.id} style={styles.mediaItem}>
-                {m.media_type === "photo" ? (
-                  <Image
-                    source={{ uri: getPublicUrl(m.storage_path) }}
-                    style={styles.mediaImage}
-                    resizeMode="cover"
-                  />
-                ) : (
-                  <View style={styles.videoPlaceholder}>
-                    <Ionicons name="videocam" size={28} color="#fff" />
-                    <Text style={styles.videoLabel}>Video</Text>
-                  </View>
-                )}
-              </View>
+              <MediaItem
+                key={m.id}
+                item={m}
+                onPress={() => {
+                  const uri = getPublicUrl(m.storage_path);
+                  if (uri.startsWith("http")) setViewerUri(uri);
+                }}
+                onDelete={() => handleDeleteMedia(m.id)}
+              />
             ))}
           </View>
+          {mediaError ? <Text style={styles.commentErrorText}>{mediaError}</Text> : null}
         </SectionCard>
       ) : null}
+
+      {/* Full-screen image viewer */}
+      <Modal visible={!!viewerUri} transparent animationType="fade">
+        <View style={styles.viewerOverlay}>
+          <AnimatedPressable
+            style={styles.viewerClose}
+            onPress={() => setViewerUri(null)}
+          >
+            <Ionicons name="close" size={28} color="#fff" />
+          </AnimatedPressable>
+          {viewerUri ? (
+            <Image
+              source={{ uri: viewerUri }}
+              style={styles.viewerImage}
+              resizeMode="contain"
+              onError={() => setViewerUri(null)}
+            />
+          ) : null}
+        </View>
+      </Modal>
 
       {/* Comments */}
       <SectionCard title={`Yorumlar (${memory.comments.length})`}>
@@ -220,8 +310,40 @@ const styles = StyleSheet.create({
   mapButtonLabel: { color: colors.primary, fontWeight: "700", fontSize: 14 },
   // Media
   mediaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  mediaItem: { width: "48%", aspectRatio: 1, borderRadius: 14, overflow: "hidden" },
+  mediaItem: { width: "48%", aspectRatio: 1, borderRadius: 14, overflow: "hidden", position: "relative" },
+  mediaDeleteBtn: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 2,
+  },
   mediaImage: { width: "100%", height: "100%", backgroundColor: colors.border },
+  imageLoader: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: colors.border,
+    zIndex: 1,
+  },
+  imageFallback: {
+    width: "100%",
+    height: "100%",
+    backgroundColor: colors.errorLight,
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 6,
+  },
+  imageFallbackText: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: "600",
+  },
   videoPlaceholder: {
     width: "100%",
     height: "100%",
@@ -231,6 +353,29 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   videoLabel: { color: "#fff", fontWeight: "700" },
+  // Image viewer
+  viewerOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.92)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  viewerClose: {
+    position: "absolute",
+    top: 54,
+    right: 20,
+    zIndex: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "rgba(255,255,255,0.15)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  viewerImage: {
+    width: "92%",
+    height: "75%",
+  },
   // Comments
   commentCard: {
     backgroundColor: colors.background,

@@ -62,6 +62,8 @@ class StoreProtocol(Protocol):
 
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]: ...
 
+    def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]: ...
+
     def memories_map(self, user_id: str) -> list[dict[str, Any]]: ...
 
     def create_upload_presign(self, user_id: str, file_name: str, folder: str) -> dict[str, Any]: ...
@@ -326,6 +328,18 @@ class InMemoryStore:
         memory["comments"].append(comment)
         memory["updated_at"] = utcnow()
         return comment
+
+    def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]:
+        memory = self._ensure_memory_access(user_id, memory_id)
+        media_index = next(
+            (i for i, item in enumerate(memory["media"]) if item["id"] == media_id),
+            None,
+        )
+        if media_index is None:
+            raise HTTPException(status_code=404, detail="Media not found.")
+        memory["media"].pop(media_index)
+        memory["updated_at"] = utcnow()
+        return {"message": "Media deleted."}
 
     def memories_map(self, user_id: str) -> list[dict[str, Any]]:
         return [

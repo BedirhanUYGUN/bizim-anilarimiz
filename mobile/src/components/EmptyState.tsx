@@ -40,7 +40,7 @@ const styles = StyleSheet.create({
     width: 80,
     height: 80,
     borderRadius: 40,
-    backgroundColor: "#fef2f2",
+    backgroundColor: colors.errorLight,
     justifyContent: "center",
     alignItems: "center",
     marginBottom: 4,

@@ -28,7 +28,7 @@ export function ErrorBanner({ message, onRetry }: Props) {
 
 const styles = StyleSheet.create({
   banner: {
-    backgroundColor: "#fef2f2",
+    backgroundColor: colors.errorLight,
     borderRadius: 18,
     padding: 16,
     borderWidth: 1,

@@ -473,6 +473,16 @@ class SupabaseStore:
             "created_at": comment["created_at"],
         }
 
+    def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]:
+        self.get_memory(user_id, memory_id)
+        self._request(
+            "DELETE",
+            self._table_url("memory_media"),
+            headers=self._service_headers(),
+            params={"id": f"eq.{media_id}", "memory_id": f"eq.{memory_id}"},
+        )
+        return {"message": "Media deleted."}
+
     def memories_map(self, user_id: str) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:

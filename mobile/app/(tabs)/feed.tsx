@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, router } from "expo-router";
-import { ActivityIndicator, ScrollView, StyleSheet, Text } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../../src/api/client";
 import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
-import { MemoryCard } from "../../src/components/MemoryCard";
-import { SectionCard } from "../../src/components/SectionCard";
+import { TimelineCard, TIMELINE_CENTER_WIDTH } from "../../src/components/TimelineCard";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { colors } from "../../src/constants/theme";
 import type { Memory } from "../../src/types/api";
@@ -36,22 +35,14 @@ export default function FeedScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <SectionCard eyebrow="Zaman Tüneli" title="Anılarımız">
-        <Text style={styles.text}>
-          Fotoğraf, video, not ve yorum tek akışta toplanır.
-        </Text>
-        <Link href="/create-memory" asChild>
-          <AnimatedPressable style={styles.button}>
-            <Ionicons name="add-circle-outline" size={20} color="#fff" />
-            <Text style={styles.buttonLabel}>Yeni Anı Ekle</Text>
-          </AnimatedPressable>
-        </Link>
-      </SectionCard>
+      <Text style={styles.pageTitle}>Anılarımız {"\u2661"}</Text>
 
       {loading ? (
         <ActivityIndicator size="large" color={colors.primary} style={styles.loader} />
       ) : error ? (
-        <ErrorBanner message={error} onRetry={loadMemories} />
+        <View style={styles.padded}>
+          <ErrorBanner message={error} onRetry={loadMemories} />
+        </View>
       ) : memories.length === 0 ? (
         <EmptyState
           icon="camera-outline"
@@ -61,13 +52,34 @@ export default function FeedScreen() {
           onAction={() => router.push("/create-memory")}
         />
       ) : (
-        memories.map((memory) => (
-          <MemoryCard
-            key={memory.id}
-            memory={memory}
-            onPress={() => router.push(`/memory-detail?id=${memory.id}`)}
-          />
-        ))
+        <View style={styles.timeline}>
+          {memories.map((memory, index) => (
+            <TimelineCard
+              key={memory.id}
+              memory={memory}
+              side={index % 2 === 0 ? "left" : "right"}
+              isFirst={index === 0}
+              isLast={index === memories.length - 1}
+              delay={Math.min(index * 120, 720)}
+              onPress={() => router.push(`/memory-detail?id=${memory.id}`)}
+            />
+          ))}
+
+          {/* Timeline end — aligned with center column */}
+          <View style={styles.timelineEndRow}>
+            <View style={styles.endSide} />
+            <View style={styles.timelineEndCenter}>
+              <View style={styles.endLine} />
+              <Link href="/create-memory" asChild>
+                <AnimatedPressable style={styles.endDot}>
+                  <Ionicons name="add" size={16} color="#fff" />
+                </AnimatedPressable>
+              </Link>
+              <Text style={styles.endLabel}>Yeni anı ekle</Text>
+            </View>
+            <View style={styles.endSide} />
+          </View>
+        </View>
       )}
     </ScrollView>
   );
@@ -79,27 +91,57 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    padding: 20,
+    paddingVertical: 20,
     gap: 16,
   },
-  text: {
-    color: colors.muted,
-    lineHeight: 22,
-  },
-  button: {
-    backgroundColor: colors.primary,
-    borderRadius: 16,
-    paddingVertical: 14,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  buttonLabel: {
-    color: "#fff",
+  pageTitle: {
+    fontSize: 22,
     fontWeight: "700",
+    color: colors.text,
+    textAlign: "center",
+  },
+  padded: {
+    paddingHorizontal: 20,
   },
   loader: {
     marginTop: 24,
+  },
+  // Timeline
+  timeline: {
+    paddingHorizontal: 8,
+  },
+  // Timeline end — same flex structure as TimelineCard rows
+  timelineEndRow: {
+    flexDirection: "row",
+  },
+  endSide: {
+    flex: 1,
+  },
+  timelineEndCenter: {
+    width: TIMELINE_CENTER_WIDTH,
+    alignItems: "center",
+    paddingTop: 4,
+    paddingBottom: 16,
+  },
+  endLine: {
+    width: 2,
+    height: 20,
+    backgroundColor: colors.border,
+  },
+  endDot: {
+    width: TIMELINE_CENTER_WIDTH,
+    height: TIMELINE_CENTER_WIDTH,
+    borderRadius: TIMELINE_CENTER_WIDTH / 2,
+    backgroundColor: colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
+    marginVertical: 6,
+  },
+  endLabel: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: "600",
+    textAlign: "center",
+    width: 60,
   },
 });
