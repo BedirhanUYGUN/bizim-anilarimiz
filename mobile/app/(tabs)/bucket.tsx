@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
+import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../../src/api/client";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
+import { ConfettiHearts } from "../../src/components/animated/ConfettiHearts";
+import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
 import { BucketItemForm } from "../../src/components/BucketItemForm";
 import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
@@ -17,6 +20,9 @@ export default function BucketScreen() {
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [editingItem, setEditingItem] = useState<BucketItem | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+
+  // Confetti on completion
+  const [showConfetti, setShowConfetti] = useState(false);
 
   // F3.3 — Completion state
   const [completingItem, setCompletingItem] = useState<BucketItem | null>(null);
@@ -135,6 +141,7 @@ export default function BucketScreen() {
       setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
       setCompletingItem(null);
       setProofMemories([]);
+      setShowConfetti(true);
     } catch (err) {
       setCompletingError(err instanceof ApiError ? err.detail : "Tamamlanamadı. Kanıt fotoğrafı gerekli.");
     }
@@ -146,14 +153,19 @@ export default function BucketScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primary} />
+      <View style={styles.screen}>
+        <View style={styles.content}>
+          <SkeletonLoader variant="card" style={{ marginBottom: 12 }} />
+          <SkeletonLoader variant="card" style={{ marginBottom: 12 }} />
+          <SkeletonLoader variant="card" />
+        </View>
       </View>
     );
   }
 
   return (
     <View style={styles.screen}>
+      <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.heading}>Bucket List</Text>
 
@@ -168,9 +180,12 @@ export default function BucketScreen() {
             onAction={() => setShowCreateForm(true)}
           />
         ) : (
-          [...plannedItems, ...completedItems].map((item) => (
-            <AnimatedPressable
+          [...plannedItems, ...completedItems].map((item, index) => (
+            <Animated.View
               key={item.id}
+              entering={FadeInDown.delay(Math.min(index * 80, 480)).springify().damping(14)}
+            >
+            <AnimatedPressable
               style={styles.itemCard}
               onPress={() => item.status === "planned" ? setEditingItem(item) : null}
             >
@@ -241,6 +256,7 @@ export default function BucketScreen() {
                 </View>
               ) : null}
             </AnimatedPressable>
+            </Animated.View>
           ))
         )}
 
@@ -298,7 +314,7 @@ export default function BucketScreen() {
             {completingError ? <Text style={styles.errorText}>{completingError}</Text> : null}
 
             {loadingProofs ? (
-              <ActivityIndicator size="small" color={colors.primary} />
+              <SkeletonLoader variant="text" count={2} />
             ) : proofMemories.length === 0 ? (
               <Text style={styles.mutedText}>
                 Fotoğraflı anı bulunamadı. Önce bir anı oluştur.

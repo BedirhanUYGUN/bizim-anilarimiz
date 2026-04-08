@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { router } from "expo-router";
 import {
-  ActivityIndicator,
   StyleSheet,
   Text,
   TextInput,
@@ -10,8 +9,10 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
+import { FloatingHearts } from "../src/components/animated/FloatingHearts";
+import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
+import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
-import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
 import type { Couple } from "../src/types/api";
@@ -118,16 +119,19 @@ export default function PairingScreen() {
   if (loading) {
     return (
       <View style={styles.screen}>
-        <ActivityIndicator size="large" color={colors.primary} />
+        <FloatingHearts count={3} maxOpacity={0.08} />
+        <SkeletonLoader variant="card" />
       </View>
     );
   }
 
   return (
     <View style={styles.screen}>
+      <FloatingHearts count={3} maxOpacity={0.08} />
+
       {!showRecover ? (
         <>
-          <SectionCard title="Çift Eşleşme">
+          <GlassmorphicCard title="Çift Eşleşme">
             <Text style={styles.body}>
               Partnerinin e-postasını girerek davet kodu oluştur veya sana verilen kodu gir.
             </Text>
@@ -171,7 +175,7 @@ export default function PairingScreen() {
             </AnimatedPressable>
 
             {inviteStatus ? <Text style={styles.status}>{inviteStatus}</Text> : null}
-          </SectionCard>
+          </GlassmorphicCard>
 
           <AnimatedPressable style={styles.ghostButton} onPress={() => setShowRecover(true)}>
             <Ionicons name="help-circle-outline" size={18} color={colors.muted} />
@@ -180,7 +184,7 @@ export default function PairingScreen() {
         </>
       ) : (
         <>
-          <SectionCard title="Kodumu Unuttum">
+          <GlassmorphicCard title="Kodumu Unuttum">
             <Text style={styles.body}>
               Kayıt olduğun e-posta adresini gir, sana ait aktif davet kodunu bulalım.
             </Text>
@@ -208,7 +212,7 @@ export default function PairingScreen() {
             ) : null}
 
             {recoverStatus ? <Text style={styles.status}>{recoverStatus}</Text> : null}
-          </SectionCard>
+          </GlassmorphicCard>
 
           <AnimatedPressable
             style={styles.ghostButton}

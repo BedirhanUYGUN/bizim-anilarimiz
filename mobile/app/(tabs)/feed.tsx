@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, router } from "expo-router";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import Animated, { useSharedValue, useAnimatedScrollHandler } from "react-native-reanimated";
 
 import { api, ApiError } from "../../src/api/client";
 import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { TimelineCard, TIMELINE_CENTER_WIDTH } from "../../src/components/TimelineCard";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
+import { FloatingHearts } from "../../src/components/animated/FloatingHearts";
+import { ParallaxHeader } from "../../src/components/animated/ParallaxHeader";
+import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
 import { colors } from "../../src/constants/theme";
 import type { Memory } from "../../src/types/api";
 
@@ -15,6 +19,13 @@ export default function FeedScreen() {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const scrollY = useSharedValue(0);
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: (event) => {
+      scrollY.value = event.contentOffset.y;
+    },
+  });
 
   const loadMemories = useCallback(async () => {
     try {
@@ -34,11 +45,16 @@ export default function FeedScreen() {
   }, [loadMemories]);
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.pageTitle}>Anılarımız {"\u2661"}</Text>
+    <Animated.ScrollView style={styles.screen} contentContainerStyle={styles.content} onScroll={scrollHandler} scrollEventThrottle={16}>
+      <FloatingHearts count={4} maxOpacity={0.1} />
+      <ParallaxHeader title={"Anılarımız \u2661"} scrollY={scrollY} />
 
       {loading ? (
-        <ActivityIndicator size="large" color={colors.primary} style={styles.loader} />
+        <View style={styles.timeline}>
+          <SkeletonLoader variant="timeline-card" />
+          <SkeletonLoader variant="timeline-card" />
+          <SkeletonLoader variant="timeline-card" />
+        </View>
       ) : error ? (
         <View style={styles.padded}>
           <ErrorBanner message={error} onRetry={loadMemories} />
@@ -81,7 +97,7 @@ export default function FeedScreen() {
           </View>
         </View>
       )}
-    </ScrollView>
+    </Animated.ScrollView>
   );
 }
 
@@ -92,19 +108,11 @@ const styles = StyleSheet.create({
   },
   content: {
     paddingVertical: 20,
+    paddingBottom: 90,
     gap: 16,
-  },
-  pageTitle: {
-    fontSize: 22,
-    fontWeight: "700",
-    color: colors.text,
-    textAlign: "center",
   },
   padded: {
     paddingHorizontal: 20,
-  },
-  loader: {
-    marginTop: 24,
   },
   // Timeline
   timeline: {

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { api, ApiError } from "../src/api/client";
+import { ConfettiHearts } from "../src/components/animated/ConfettiHearts";
+import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
 import { EmptyState } from "../src/components/EmptyState";
 import { ErrorBanner } from "../src/components/ErrorBanner";
 import { colors } from "../src/constants/theme";
@@ -33,6 +36,7 @@ export default function CapsulesScreen() {
   const [error, setError] = useState("");
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [unlocking, setUnlocking] = useState<string | null>(null);
+  const [showConfetti, setShowConfetti] = useState(false);
 
   // Form fields
   const [title, setTitle] = useState("");
@@ -94,6 +98,7 @@ export default function CapsulesScreen() {
       setCapsules((prev) =>
         sortCapsules(prev.map((c) => (c.id === id ? unlocked : c)))
       );
+      setShowConfetti(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Kapsül açılamadı.");
     } finally {
@@ -104,13 +109,16 @@ export default function CapsulesScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primary} />
+        <SkeletonLoader variant="card" />
+        <SkeletonLoader variant="card" style={{ marginTop: 14 }} />
       </View>
     );
   }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
+
       <View style={styles.headerRow}>
         <Ionicons name="time" size={28} color={colors.primary} />
         <Text style={styles.heading}>Zaman Kapsülleri</Text>
@@ -127,55 +135,59 @@ export default function CapsulesScreen() {
           onAction={() => setShowCreateForm(true)}
         />
       ) : (
-        capsules.map((c) => (
-          <View
+        capsules.map((c, index) => (
+          <Animated.View
             key={c.id}
-            style={[
-              styles.capsuleCard,
-              c.status === "locked" && styles.capsuleLocked,
-              c.status === "available" && styles.capsuleAvailable,
-            ]}
+            entering={FadeInDown.delay(Math.min(index * 80, 480)).springify().damping(14)}
           >
-            <View style={styles.capsuleHeader}>
-              <Ionicons
-                name={c.status === "opened" ? "lock-open" : c.status === "available" ? "gift" : "lock-closed"}
-                size={18}
-                color={c.status === "available" ? colors.accent : colors.muted}
-              />
-              <Text style={styles.capsuleTitle}>{c.title}</Text>
-              {c.status === "locked" && (
-                <Text style={styles.lockedBadge}>Kilitli</Text>
-              )}
-              {c.status === "available" && (
-                <Text style={styles.availableBadge}>Açılmaya hazır!</Text>
-              )}
-            </View>
-
-            {c.status === "locked" && (
-              <Text style={styles.mutedText}>
-                {daysUntilOpen(c.open_at)} gün kaldı — {c.open_at.split("T")[0]}
-              </Text>
-            )}
-
-            {c.status === "available" && (
-              <AnimatedPressable
-                style={[styles.unlockButton, unlocking === c.id && styles.disabled]}
-                onPress={() => handleUnlock(c.id)}
-                disabled={unlocking === c.id}
-              >
-                <Ionicons name="lock-open" size={18} color="#fff" />
-                <Text style={styles.unlockLabel}>
-                  {unlocking === c.id ? "Açılıyor..." : "Kapsülü Aç"}
-                </Text>
-              </AnimatedPressable>
-            )}
-
-            {c.status === "opened" && c.unlocked_payload && (
-              <View style={styles.payloadBox}>
-                <Text style={styles.payloadText}>{c.unlocked_payload}</Text>
+            <View
+              style={[
+                styles.capsuleCard,
+                c.status === "locked" && styles.capsuleLocked,
+                c.status === "available" && styles.capsuleAvailable,
+              ]}
+            >
+              <View style={styles.capsuleHeader}>
+                <Ionicons
+                  name={c.status === "opened" ? "lock-open" : c.status === "available" ? "gift" : "lock-closed"}
+                  size={18}
+                  color={c.status === "available" ? colors.accent : colors.muted}
+                />
+                <Text style={styles.capsuleTitle}>{c.title}</Text>
+                {c.status === "locked" ? (
+                  <Text style={styles.lockedBadge}>Kilitli</Text>
+                ) : null}
+                {c.status === "available" ? (
+                  <Text style={styles.availableBadge}>Açılmaya hazır!</Text>
+                ) : null}
               </View>
-            )}
-          </View>
+
+              {c.status === "locked" ? (
+                <Text style={styles.mutedText}>
+                  {daysUntilOpen(c.open_at)} gün kaldı — {c.open_at.split("T")[0]}
+                </Text>
+              ) : null}
+
+              {c.status === "available" ? (
+                <AnimatedPressable
+                  style={[styles.unlockButton, unlocking === c.id && styles.disabled]}
+                  onPress={() => handleUnlock(c.id)}
+                  disabled={unlocking === c.id}
+                >
+                  <Ionicons name="lock-open" size={18} color="#fff" />
+                  <Text style={styles.unlockLabel}>
+                    {unlocking === c.id ? "Açılıyor..." : "Kapsülü Aç"}
+                  </Text>
+                </AnimatedPressable>
+              ) : null}
+
+              {c.status === "opened" && c.unlocked_payload ? (
+                <View style={styles.payloadBox}>
+                  <Text style={styles.payloadText}>{c.unlocked_payload}</Text>
+                </View>
+              ) : null}
+            </View>
+          </Animated.View>
         ))
       )}
 

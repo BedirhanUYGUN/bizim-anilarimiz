@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
+import { AnimatedCounter } from "../src/components/animated/AnimatedCounter";
+import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
 import { EmptyState } from "../src/components/EmptyState";
 import { ErrorBanner } from "../src/components/ErrorBanner";
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
@@ -147,7 +150,8 @@ export default function SpecialDatesScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primary} />
+        <SkeletonLoader variant="card" />
+        <SkeletonLoader variant="card" style={{ marginTop: 14 }} />
       </View>
     );
   }
@@ -172,38 +176,43 @@ export default function SpecialDatesScreen() {
           onAction={() => setShowCreateForm(true)}
         />
       ) : (
-        dates.map((d) => (
-          <View key={d.id} style={[styles.dateCard, { borderLeftColor: categoryColor(d.category) }]}>
-            <View style={styles.dateHeader}>
-              <Ionicons name={categoryIcon(d.category)} size={16} color={categoryColor(d.category)} />
-              <Text style={styles.dateTitle}>{d.title}</Text>
-              <View style={[styles.badge, { backgroundColor: categoryColor(d.category) }]}>
-                <Text style={styles.badgeText}>
-                  {CATEGORY_LABELS[d.category] ?? d.category}
-                </Text>
+        dates.map((d, index) => (
+          <Animated.View
+            key={d.id}
+            entering={FadeInDown.delay(Math.min(index * 80, 480)).springify().damping(14)}
+          >
+            <View style={[styles.dateCard, { borderLeftColor: categoryColor(d.category) }]}>
+              <View style={styles.dateHeader}>
+                <Ionicons name={categoryIcon(d.category)} size={16} color={categoryColor(d.category)} />
+                <Text style={styles.dateTitle}>{d.title}</Text>
+                <View style={[styles.badge, { backgroundColor: categoryColor(d.category) }]}>
+                  <Text style={styles.badgeText}>
+                    {CATEGORY_LABELS[d.category] ?? d.category}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.mutedText}>{d.event_date}</Text>
+              <View style={styles.counterRow}>
+                <AnimatedCounter value={daysSince(d.event_date)} suffix=" gündür" textStyle={styles.countdown} />
+                <View style={styles.dateActions}>
+                  <AnimatedPressable
+                    style={styles.iconButton}
+                    onPress={() => startEdit(d)}
+                    hitSlop={8}
+                  >
+                    <Ionicons name="create-outline" size={18} color={colors.primary} />
+                  </AnimatedPressable>
+                  <AnimatedPressable
+                    style={styles.iconButton}
+                    onPress={() => handleDelete(d.id)}
+                    hitSlop={8}
+                  >
+                    <Ionicons name="trash-outline" size={18} color={colors.muted} />
+                  </AnimatedPressable>
+                </View>
               </View>
             </View>
-            <Text style={styles.mutedText}>{d.event_date}</Text>
-            <View style={styles.counterRow}>
-              <Text style={styles.countdown}>{daysSince(d.event_date)} gündür</Text>
-              <View style={styles.dateActions}>
-                <AnimatedPressable
-                  style={styles.iconButton}
-                  onPress={() => startEdit(d)}
-                  hitSlop={8}
-                >
-                  <Ionicons name="create-outline" size={18} color={colors.primary} />
-                </AnimatedPressable>
-                <AnimatedPressable
-                  style={styles.iconButton}
-                  onPress={() => handleDelete(d.id)}
-                  hitSlop={8}
-                >
-                  <Ionicons name="trash-outline" size={18} color={colors.muted} />
-                </AnimatedPressable>
-              </View>
-            </View>
-          </View>
+          </Animated.View>
         ))
       )}
 

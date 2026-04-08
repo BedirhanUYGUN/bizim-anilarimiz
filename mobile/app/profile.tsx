@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
+import { AnimatedCounter } from "../src/components/animated/AnimatedCounter";
+import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { ErrorBanner } from "../src/components/ErrorBanner";
-import { SectionCard } from "../src/components/SectionCard";
+import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
 import { colors } from "../src/constants/theme";
 import { isValidDateString } from "../src/utils/validation";
 import type { Couple, Profile, SpecialDate } from "../src/types/api";
@@ -138,8 +140,10 @@ export default function ProfileScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primary} />
+      <View style={[styles.center, styles.content]}>
+        <SkeletonLoader variant="circle" height={64} />
+        <SkeletonLoader variant="card" style={{ marginTop: 16 }} />
+        <SkeletonLoader variant="card" style={{ marginTop: 12 }} />
       </View>
     );
   }
@@ -166,7 +170,7 @@ export default function ProfileScreen() {
 
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
-      <SectionCard title="Kişisel Bilgiler">
+      <GlassmorphicCard title="Kişisel Bilgiler">
         {editing ? (
           <>
             <Text style={styles.label}>İsim</Text>
@@ -242,10 +246,10 @@ export default function ProfileScreen() {
             </AnimatedPressable>
           </>
         )}
-      </SectionCard>
+      </GlassmorphicCard>
 
       {couple ? (
-        <SectionCard title="İlişki Bilgileri">
+        <GlassmorphicCard title="İlişki Bilgileri">
           {editingCouple ? (
             <>
               <Text style={styles.label}>İlişki Başlangıcı (YYYY-MM-DD)</Text>
@@ -294,11 +298,11 @@ export default function ProfileScreen() {
               </AnimatedPressable>
             </>
           )}
-        </SectionCard>
+        </GlassmorphicCard>
       ) : null}
 
       {couple ? (
-        <SectionCard title="Özel Günler ve Sayaçlar">
+        <GlassmorphicCard title="Özel Günler ve Sayaçlar">
           {specialDates.length === 0 ? (
             <Text style={styles.mutedText}>Henüz özel gün eklenmemiş.</Text>
           ) : (
@@ -317,7 +321,7 @@ export default function ProfileScreen() {
                     <Text style={styles.specialDateDate}>{sd.event_date}</Text>
                   </View>
                   <View style={styles.counterBadge}>
-                    <Text style={styles.counterNumber}>{elapsed}</Text>
+                    <AnimatedCounter value={elapsed} textStyle={styles.counterNumber} />
                     <Text style={styles.counterLabel}>gündür</Text>
                   </View>
                 </View>
@@ -328,7 +332,7 @@ export default function ProfileScreen() {
             <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
             <Text style={styles.addDateLabel}>Özel Gün Ekle / Yönet</Text>
           </AnimatedPressable>
-        </SectionCard>
+        </GlassmorphicCard>
       ) : null}
     </ScrollView>
   );

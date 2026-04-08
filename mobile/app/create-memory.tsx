@@ -5,8 +5,9 @@ import { Image, ScrollView, StyleSheet, Text, TextInput, View } from "react-nati
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
+import { ConfettiHearts } from "../src/components/animated/ConfettiHearts";
+import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
 import { LocationPicker } from "../src/components/LocationPicker";
-import { SectionCard } from "../src/components/SectionCard";
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { colors } from "../src/constants/theme";
 
@@ -41,6 +42,7 @@ export default function CreateMemoryScreen() {
   const [selectedAssets, setSelectedAssets] = useState<SelectedAsset[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState("");
+  const [showConfetti, setShowConfetti] = useState(false);
 
   async function handlePickMedia() {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -159,7 +161,8 @@ export default function CreateMemoryScreen() {
       });
 
       setStatus("Anı oluşturuldu.");
-      router.replace("/(tabs)/feed");
+      setShowConfetti(true);
+      setTimeout(() => router.back(), 800);
     } catch (error) {
       if (error instanceof ApiError) {
         setStatus(error.detail);
@@ -174,12 +177,14 @@ export default function CreateMemoryScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.scrollContent}>
+      <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
+
       <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
         <Ionicons name="chevron-back" size={20} color={colors.primary} />
         <Text style={styles.backLabel}>Geri</Text>
       </AnimatedPressable>
 
-      <SectionCard title="Anı Oluştur">
+      <GlassmorphicCard title="Anı Oluştur">
         <TextInput
           multiline
           onChangeText={setText}
@@ -234,7 +239,7 @@ export default function CreateMemoryScreen() {
           </Text>
         </AnimatedPressable>
         <Text style={styles.status}>{status}</Text>
-      </SectionCard>
+      </GlassmorphicCard>
     </ScrollView>
   );
 }

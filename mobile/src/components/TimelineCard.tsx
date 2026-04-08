@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef } from "react";
-import { Animated, Image, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo } from "react";
+import { Image, StyleSheet, Text, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
+import Animated, { useSharedValue, useAnimatedStyle, withDelay, withTiming, withSpring } from "react-native-reanimated";
 
-import { colors, gradients, overlay } from "../constants/theme";
+import { colors, gradients, overlay, shadows } from "../constants/theme";
 import { useResolvedUri } from "../hooks/useResolvedUri";
 import { AnimatedPressable } from "./AnimatedPressable";
+import { PulsingHeart } from "./animated/PulsingHeart";
 import type { Memory } from "../types/api";
 
 type Props = {
@@ -25,27 +27,18 @@ const CARD_RADIUS = 18;
 const FALLBACK_TEXT = "Medyalı anı";
 
 export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: Props) {
-  const fadeAnim = useRef(new Animated.Value(0)).current;
-  const slideAnim = useRef(new Animated.Value(side === "left" ? -20 : 20)).current;
+  const opacity = useSharedValue(0);
+  const translateX = useSharedValue(side === "left" ? -20 : 20);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      Animated.parallel([
-        Animated.timing(fadeAnim, {
-          toValue: 1,
-          duration: 450,
-          useNativeDriver: true,
-        }),
-        Animated.spring(slideAnim, {
-          toValue: 0,
-          useNativeDriver: true,
-          speed: 14,
-          bounciness: 4,
-        }),
-      ]).start();
-    }, delay);
-    return () => clearTimeout(timer);
-  }, [fadeAnim, slideAnim, delay]);
+    opacity.value = withDelay(delay, withTiming(1, { duration: 450 }));
+    translateX.value = withDelay(delay, withSpring(0, { damping: 15, stiffness: 120 }));
+  }, []);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    transform: [{ translateX: translateX.value }],
+  }));
 
   const firstPhoto = memory.media.find((m) => m.media_type === "photo");
   const storagePath = firstPhoto
@@ -115,7 +108,7 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
   );
 
   const animatedCard = (
-    <Animated.View style={{ opacity: fadeAnim, transform: [{ translateX: slideAnim }] }}>
+    <Animated.View style={animatedStyle}>
       {onPress ? (
         <AnimatedPressable onPress={onPress}>{cardContent}</AnimatedPressable>
       ) : (
@@ -132,7 +125,11 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
       <View style={styles.center}>
         <View style={[styles.lineSegment, isFirst && styles.lineTransparent]} />
         <View style={styles.dot}>
-          <Ionicons name="heart" size={10} color="#fff" />
+          {isFirst ? (
+            <PulsingHeart size={10} color="#fff" maxScale={1.2} />
+          ) : (
+            <Ionicons name="heart" size={10} color="#fff" />
+          )}
         </View>
         <View style={[styles.lineSegment, isLast && styles.lineTransparent]} />
       </View>
@@ -191,6 +188,7 @@ const styles = StyleSheet.create({
     borderRadius: CARD_RADIUS,
     overflow: "hidden",
     backgroundColor: colors.border,
+    ...shadows.card,
   },
   gradientOverlay: {
     position: "absolute",

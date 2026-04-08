@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
 
 import { api, ApiError } from "../../src/api/client";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
-import { SectionCard } from "../../src/components/SectionCard";
+import { GlassmorphicCard } from "../../src/components/animated/GlassmorphicCard";
+import { AnimatedCounter } from "../../src/components/animated/AnimatedCounter";
+import { PulsingHeart } from "../../src/components/animated/PulsingHeart";
+import { ConfettiHearts } from "../../src/components/animated/ConfettiHearts";
+import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
+import { FloatingHearts } from "../../src/components/animated/FloatingHearts";
 import { colors } from "../../src/constants/theme";
 import type { Dashboard, DailyQuestion, DailyQuestionResults } from "../../src/types/api";
 
@@ -34,6 +40,9 @@ export default function DashboardScreen() {
   // Nudge state
   const [nudgeSending, setNudgeSending] = useState(false);
   const [nudgeMessage, setNudgeMessage] = useState("");
+
+  // Confetti state
+  const [showConfetti, setShowConfetti] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -94,6 +103,8 @@ export default function DashboardScreen() {
       setNudgeMessage("");
       const nudge = await api.sendNudge();
       setNudgeMessage(nudge.body);
+      setShowConfetti(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (err) {
       setNudgeMessage(err instanceof ApiError ? err.detail : "Gönderilemedi.");
     } finally {
@@ -166,14 +177,18 @@ export default function DashboardScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primary} />
-      </View>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+        <SkeletonLoader variant="card" style={{ marginBottom: 8 }} />
+        <SkeletonLoader variant="card" style={{ marginBottom: 8 }} />
+        <SkeletonLoader variant="card" />
+      </ScrollView>
     );
   }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <FloatingHearts count={3} maxOpacity={0.08} />
+
       {/* Profile link */}
       <AnimatedPressable onPress={() => router.push("/profile")} style={styles.profileLink}>
         <Ionicons name="person-circle-outline" size={18} color={colors.primary} />
@@ -184,9 +199,12 @@ export default function DashboardScreen() {
         <ErrorBanner message={dashboardError} onRetry={loadData} />
       ) : (
         <>
-          <SectionCard title="İlişki Sayacı">
+          <GlassmorphicCard title="İlişki Sayacı" delay={0} variant="hero">
             {dashboard?.relationship_counter ? (
-              <Text style={styles.bigNumber}>{dashboard.relationship_counter.days} gün</Text>
+              <View style={styles.counterRow}>
+                <AnimatedCounter value={dashboard.relationship_counter.days} suffix=" gün" textStyle={styles.bigNumber} />
+                <PulsingHeart size={28} />
+              </View>
             ) : (
               <>
                 <Text style={styles.bigNumber}>—</Text>
@@ -197,14 +215,14 @@ export default function DashboardScreen() {
               </>
             )}
             <Text style={styles.text}>Yıldönümü ve özel günler bu panelden geri sayım kartları üretir.</Text>
-          </SectionCard>
+          </GlassmorphicCard>
 
-          <SectionCard title="Günün Sorusu">
+          <GlassmorphicCard title="Günün Sorusu" delay={80} variant="hero">
             {renderDailyQuestion()}
-          </SectionCard>
+          </GlassmorphicCard>
 
           {/* Nudge */}
-          <SectionCard title="Seni Düşünüyorum">
+          <GlassmorphicCard title="Seni Düşünüyorum" delay={160}>
             <Text style={styles.text}>Partnerine küçük bir hatırlatma gönder.</Text>
             <AnimatedPressable
               style={[styles.nudgeButton, nudgeSending && styles.disabled]}
@@ -217,9 +235,10 @@ export default function DashboardScreen() {
               </Text>
             </AnimatedPressable>
             {nudgeMessage ? <Text style={styles.nudgeMessage}>{nudgeMessage}</Text> : null}
-          </SectionCard>
+            <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
+          </GlassmorphicCard>
 
-          <SectionCard title="Özel Günler">
+          <GlassmorphicCard title="Özel Günler" delay={240}>
             {dashboard?.next_countdowns?.length ? (
               dashboard.next_countdowns.map((item) => (
                 <View
@@ -227,7 +246,7 @@ export default function DashboardScreen() {
                   style={[styles.countdownRow, { borderLeftColor: countdownBorderColor(item.category), borderLeftWidth: 3 }]}
                 >
                   <Text style={styles.countdownTitle}>{item.title}</Text>
-                  <Text style={styles.countdownValue}>{item.days_until} gün</Text>
+                  <AnimatedCounter value={item.days_until} suffix=" gün" textStyle={styles.countdownValue} />
                 </View>
               ))
             ) : (
@@ -240,15 +259,15 @@ export default function DashboardScreen() {
               <Ionicons name="calendar-outline" size={16} color={colors.primary} />
               <Text style={styles.linkLabel}>Özel Günleri Yönet</Text>
             </AnimatedPressable>
-          </SectionCard>
+          </GlassmorphicCard>
 
-          <SectionCard title="Zaman Kapsülleri">
+          <GlassmorphicCard title="Zaman Kapsülleri" delay={320}>
             <Text style={styles.text}>Geleceğe mesaj bırak, zamanı gelince aç.</Text>
             <AnimatedPressable onPress={() => router.push("/capsules")} style={styles.linkButton}>
               <Ionicons name="lock-closed-outline" size={16} color={colors.primary} />
               <Text style={styles.linkLabel}>Kapsülleri Gör</Text>
             </AnimatedPressable>
-          </SectionCard>
+          </GlassmorphicCard>
         </>
       )}
     </ScrollView>
@@ -262,6 +281,7 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
+    paddingBottom: 90,
     gap: 16,
   },
   center: {
@@ -291,6 +311,11 @@ const styles = StyleSheet.create({
     color: colors.primary,
     fontSize: 32,
     fontWeight: "800",
+  },
+  counterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
   },
   question: {
     color: colors.text,

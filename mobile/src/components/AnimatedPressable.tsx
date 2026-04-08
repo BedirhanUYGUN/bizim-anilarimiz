@@ -1,5 +1,10 @@
-import { forwardRef, useCallback, useRef } from "react";
-import { Animated, Pressable, type PressableProps, type View } from "react-native";
+import { forwardRef, useCallback } from "react";
+import { type GestureResponderEvent, Pressable, type PressableProps, type View } from "react-native";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
 
 type Props = PressableProps & {
@@ -21,37 +26,31 @@ export const AnimatedPressable = forwardRef<View, Props>(function AnimatedPressa
   },
   ref,
 ) {
-  const scale = useRef(new Animated.Value(1)).current;
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
 
   const handlePressIn = useCallback(
-    (e: any) => {
+    (e: GestureResponderEvent) => {
       if (disabled) return;
-      Animated.spring(scale, {
-        toValue: scaleValue,
-        useNativeDriver: true,
-        speed: 50,
-        bounciness: 4,
-      }).start();
+      scale.value = withSpring(scaleValue, { damping: 15, stiffness: 400 });
       onPressIn?.(e);
     },
     [scale, scaleValue, disabled, onPressIn],
   );
 
   const handlePressOut = useCallback(
-    (e: any) => {
-      Animated.spring(scale, {
-        toValue: 1,
-        useNativeDriver: true,
-        speed: 40,
-        bounciness: 6,
-      }).start();
+    (e: GestureResponderEvent) => {
+      scale.value = withSpring(1, { damping: 12, stiffness: 300 });
       onPressOut?.(e);
     },
     [scale, onPressOut],
   );
 
   const handlePress = useCallback(
-    (e: any) => {
+    (e: GestureResponderEvent) => {
       if (haptic) {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       }
@@ -61,7 +60,7 @@ export const AnimatedPressable = forwardRef<View, Props>(function AnimatedPressa
   );
 
   return (
-    <Animated.View ref={ref} style={{ transform: [{ scale }] }}>
+    <Animated.View ref={ref} style={animatedStyle}>
       <Pressable
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}

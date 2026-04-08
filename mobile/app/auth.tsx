@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { router } from "expo-router";
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -13,7 +12,10 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
-import { SectionCard } from "../src/components/SectionCard";
+import { FloatingHearts } from "../src/components/animated/FloatingHearts";
+import { PulsingHeart } from "../src/components/animated/PulsingHeart";
+import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
+import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
 import { isValidEmail } from "../src/utils/validation";
@@ -65,67 +67,70 @@ export default function AuthScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.screen}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-    >
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
+    <View style={styles.screen}>
+      <FloatingHearts count={4} maxOpacity={0.1} />
+      <KeyboardAvoidingView
+        style={styles.flex1}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
-        {/* Logo */}
-        <View style={styles.logoContainer}>
-          <View style={styles.logoCircle}>
-            <Ionicons name="heart" size={48} color={colors.primary} />
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Logo */}
+          <View style={styles.logoContainer}>
+            <View style={styles.logoCircle}>
+              <PulsingHeart size={48} />
+            </View>
+            <Text style={styles.logoText}>Bizim Anılarımız</Text>
           </View>
-          <Text style={styles.logoText}>Bizim Anılarımız</Text>
-        </View>
 
-        <SectionCard title="Giriş">
-          <Text style={styles.text}>
-            E-posta adresini gir, sana giriş kodu gönderelim.
-          </Text>
+          <GlassmorphicCard title="Giriş">
+            <Text style={styles.text}>
+              E-posta adresini gir, sana giriş kodu gönderelim.
+            </Text>
 
-          <TextInput
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="email-address"
-            onChangeText={setEmail}
-            placeholder="mail@ornek.com"
-            placeholderTextColor={colors.muted}
-            style={styles.input}
-            value={email}
-          />
+            <TextInput
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="email-address"
+              onChangeText={setEmail}
+              placeholder="mail@ornek.com"
+              placeholderTextColor={colors.muted}
+              style={styles.input}
+              value={email}
+            />
 
-          <AnimatedPressable onPress={handleRequestOtp} style={styles.primaryButton}>
-            <Ionicons name="mail-outline" size={18} color="#fff" style={styles.buttonIcon} />
-            <Text style={styles.primaryLabel}>Giriş Kodu Gönder</Text>
-          </AnimatedPressable>
+            <AnimatedPressable onPress={handleRequestOtp} style={styles.primaryButton}>
+              <Ionicons name="mail-outline" size={18} color="#fff" style={styles.buttonIcon} />
+              <Text style={styles.primaryLabel}>Giriş Kodu Gönder</Text>
+            </AnimatedPressable>
 
-          {otpRequested ? (
-            <>
-              <TextInput
-                keyboardType="number-pad"
-                onChangeText={setToken}
-                placeholder="Doğrulama kodu"
-                placeholderTextColor={colors.muted}
-                style={styles.input}
-                value={token}
-              />
-              <AnimatedPressable onPress={handleVerifyOtp} style={styles.secondaryButton}>
-                <Ionicons name="checkmark-circle-outline" size={18} color={colors.secondary} style={styles.buttonIcon} />
-                <Text style={styles.secondaryLabel}>Kodu Doğrula</Text>
-              </AnimatedPressable>
-            </>
-          ) : null}
+            {otpRequested ? (
+              <>
+                <TextInput
+                  keyboardType="number-pad"
+                  onChangeText={setToken}
+                  placeholder="Doğrulama kodu"
+                  placeholderTextColor={colors.muted}
+                  style={styles.input}
+                  value={token}
+                />
+                <AnimatedPressable onPress={handleVerifyOtp} style={styles.secondaryButton}>
+                  <Ionicons name="checkmark-circle-outline" size={18} color={colors.secondary} style={styles.buttonIcon} />
+                  <Text style={styles.secondaryLabel}>Kodu Doğrula</Text>
+                </AnimatedPressable>
+              </>
+            ) : null}
 
-          {loading ? <ActivityIndicator color={colors.primary} /> : null}
-          {validationError ? <Text style={styles.validationError}>{validationError}</Text> : null}
-          {error ? <Text style={styles.error}>{error}</Text> : null}
-          <Text style={styles.status}>{status}</Text>
-        </SectionCard>
-      </ScrollView>
-    </KeyboardAvoidingView>
+            {loading ? <SkeletonLoader variant="text" /> : null}
+            {validationError ? <Text style={styles.validationError}>{validationError}</Text> : null}
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+            <Text style={styles.status}>{status}</Text>
+          </GlassmorphicCard>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -133,6 +138,9 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  flex1: {
+    flex: 1,
   },
   scrollContent: {
     flexGrow: 1,

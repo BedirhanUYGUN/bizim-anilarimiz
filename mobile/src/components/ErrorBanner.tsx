@@ -1,4 +1,5 @@
 import { StyleSheet, Text, View } from "react-native";
+import Animated, { FadeIn } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 
 import { colors } from "../constants/theme";
@@ -11,7 +12,7 @@ type Props = {
 
 export function ErrorBanner({ message, onRetry }: Props) {
   return (
-    <View style={styles.banner}>
+    <Animated.View entering={FadeIn.duration(300)} style={styles.banner}>
       <View style={styles.row}>
         <Ionicons name="alert-circle" size={20} color={colors.primary} />
         <Text style={styles.message}>{message}</Text>
@@ -22,7 +23,7 @@ export function ErrorBanner({ message, onRetry }: Props) {
           <Text style={styles.retryLabel}>Tekrar Dene</Text>
         </AnimatedPressable>
       ) : null}
-    </View>
+    </Animated.View>
   );
 }
 
@@ -32,7 +33,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     padding: 16,
     borderWidth: 1,
-    borderColor: "#fecaca",
+    borderColor: colors.errorBorder,
     gap: 12,
   },
   row: {

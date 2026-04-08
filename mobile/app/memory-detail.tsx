@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { useLocalSearchParams, router } from "expo-router";
 import { ActivityIndicator, Image, Modal, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import Animated, { FadeInDown } from "react-native-reanimated";
 
 import { api, ApiError } from "../src/api/client";
+import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
+import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { ErrorBanner } from "../src/components/ErrorBanner";
-import { SectionCard } from "../src/components/SectionCard";
 import { colors } from "../src/constants/theme";
 import { useResolvedUri } from "../src/hooks/useResolvedUri";
 import { getPublicUrl } from "../src/lib/storage";
@@ -142,7 +144,8 @@ export default function MemoryDetailScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primary} />
+        <SkeletonLoader variant="card" />
+        <SkeletonLoader variant="card" style={{ marginTop: 12 }} />
       </View>
     );
   }
@@ -166,7 +169,7 @@ export default function MemoryDetailScreen() {
         <Text style={styles.backLabel}>Geri</Text>
       </AnimatedPressable>
 
-      <SectionCard title="Anı Detay">
+      <GlassmorphicCard title="Anı Detay">
         <Text style={styles.date}>
           <Ionicons name="time-outline" size={13} color={colors.muted} />{" "}
           {new Date(memory.happened_at).toLocaleString()}
@@ -206,26 +209,30 @@ export default function MemoryDetailScreen() {
             </AnimatedPressable>
           </View>
         ) : null}
-      </SectionCard>
+      </GlassmorphicCard>
 
       {/* Media */}
       {memory.media.length > 0 ? (
-        <SectionCard title={`Medya (${memory.media.length})`}>
+        <GlassmorphicCard title={`Medya (${memory.media.length})`}>
           <View style={styles.mediaGrid}>
-            {memory.media.map((m) => (
-              <MediaItem
+            {memory.media.map((m, index) => (
+              <Animated.View
                 key={m.id}
-                item={m}
-                onPress={() => {
-                  const uri = getPublicUrl(m.storage_path);
-                  if (uri.startsWith("http")) setViewerUri(uri);
-                }}
-                onDelete={() => handleDeleteMedia(m.id)}
-              />
+                entering={FadeInDown.delay(Math.min(index * 100, 500)).springify().damping(14)}
+              >
+                <MediaItem
+                  item={m}
+                  onPress={() => {
+                    const uri = getPublicUrl(m.storage_path);
+                    if (uri.startsWith("http")) setViewerUri(uri);
+                  }}
+                  onDelete={() => handleDeleteMedia(m.id)}
+                />
+              </Animated.View>
             ))}
           </View>
           {mediaError ? <Text style={styles.commentErrorText}>{mediaError}</Text> : null}
-        </SectionCard>
+        </GlassmorphicCard>
       ) : null}
 
       {/* Full-screen image viewer */}
@@ -249,7 +256,7 @@ export default function MemoryDetailScreen() {
       </Modal>
 
       {/* Comments */}
-      <SectionCard title={`Yorumlar (${memory.comments.length})`}>
+      <GlassmorphicCard title={`Yorumlar (${memory.comments.length})`}>
         {memory.comments.length === 0 ? (
           <Text style={styles.mutedText}>Henüz yorum yok.</Text>
         ) : (
@@ -282,7 +289,7 @@ export default function MemoryDetailScreen() {
             <Ionicons name="send" size={16} color="#fff" />
           </AnimatedPressable>
         </View>
-      </SectionCard>
+      </GlassmorphicCard>
     </ScrollView>
   );
 }
