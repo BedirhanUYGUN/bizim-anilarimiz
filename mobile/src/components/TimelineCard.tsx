@@ -2,12 +2,29 @@ import { useEffect, useMemo } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
-import Animated, { useSharedValue, useAnimatedStyle, withDelay, withTiming, withSpring } from "react-native-reanimated";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSequence,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 
-import { colors, gradients, overlay, shadows } from "../constants/theme";
+import {
+  colors,
+  fontFamily,
+  fontSize,
+  gradients,
+  overlay,
+  radius,
+  shadows,
+  spacing,
+  spineColors,
+  textColors,
+} from "../constants/theme";
 import { useResolvedUri } from "../hooks/useResolvedUri";
 import { AnimatedPressable } from "./AnimatedPressable";
-import { PulsingHeart } from "./animated/PulsingHeart";
 import type { Memory } from "../types/api";
 
 type Props = {
@@ -20,24 +37,37 @@ type Props = {
 };
 
 export const TIMELINE_CENTER_WIDTH = 32;
-const DOT_SIZE = 24;
-const LINE_WIDTH = 2;
-const CARD_HEIGHT = 180;
-const CARD_RADIUS = 18;
+const NODE_SIZE = 10;
 const FALLBACK_TEXT = "Medyalı anı";
 
 export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: Props) {
   const opacity = useSharedValue(0);
-  const translateX = useSharedValue(side === "left" ? -20 : 20);
+  const translateX = useSharedValue(side === "left" ? -12 : 12);
+  const nodeScale = useSharedValue(0);
 
   useEffect(() => {
     opacity.value = withDelay(delay, withTiming(1, { duration: 450 }));
     translateX.value = withDelay(delay, withSpring(0, { damping: 15, stiffness: 120 }));
+    nodeScale.value = withDelay(
+      delay + 180,
+      withSequence(
+        withSpring(1.3, { damping: 8, stiffness: 180 }),
+        withSpring(1, { damping: 12, stiffness: 140 }),
+      ),
+    );
   }, []);
 
-  const animatedStyle = useAnimatedStyle(() => ({
+  const animatedCardStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
     transform: [{ translateX: translateX.value }],
+  }));
+
+  const animatedNodeStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: nodeScale.value }],
+  }));
+
+  const animatedDateStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
   }));
 
   const firstPhoto = memory.media.find((m) => m.media_type === "photo");
@@ -47,25 +77,28 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
   const { uri: thumbnailUri, onError: handleImageError } = useResolvedUri(storagePath);
 
   const dateStr = useMemo(
-    () => new Date(memory.happened_at).toLocaleDateString("tr-TR", { day: "numeric", month: "short" }),
+    () =>
+      new Date(memory.happened_at).toLocaleDateString("tr-TR", {
+        day: "numeric",
+        month: "long",
+      }),
     [memory.happened_at],
   );
 
   const isLeft = side === "left";
 
-  const overlayMeta = (
-    <View style={styles.overlayMeta}>
-      <Text style={styles.overlayDate}>{dateStr}</Text>
+  const metaRow = (
+    <View style={styles.metaRow}>
       {memory.media.length > 0 ? (
         <View style={styles.metaItem}>
           <Ionicons name="images-outline" size={11} color={overlay.text} />
-          <Text style={styles.metaTextWhite}>{memory.media.length}</Text>
+          <Text style={styles.metaText}>{memory.media.length}</Text>
         </View>
       ) : null}
       {memory.comments.length > 0 ? (
         <View style={styles.metaItem}>
           <Ionicons name="chatbubble-outline" size={11} color={overlay.text} />
-          <Text style={styles.metaTextWhite}>{memory.comments.length}</Text>
+          <Text style={styles.metaText}>{memory.comments.length}</Text>
         </View>
       ) : null}
     </View>
@@ -81,14 +114,11 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
         resizeMode="cover"
         onError={handleImageError}
       />
-      <LinearGradient
-        colors={gradients.photoOverlay}
-        style={styles.gradientOverlay}
-      >
+      <LinearGradient colors={gradients.photoOverlay} style={styles.overlayGradient}>
         <Text style={styles.overlayText} numberOfLines={2}>
           {displayText}
         </Text>
-        {overlayMeta}
+        {metaRow}
       </LinearGradient>
     </View>
   ) : (
@@ -99,16 +129,16 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
       style={styles.card}
     >
       <View style={styles.noPhotoContent}>
-        <Text style={styles.overlayText} numberOfLines={2}>
+        <Text style={styles.overlayText} numberOfLines={3}>
           {displayText}
         </Text>
-        {overlayMeta}
+        {metaRow}
       </View>
     </LinearGradient>
   );
 
   const animatedCard = (
-    <Animated.View style={animatedStyle}>
+    <Animated.View style={[styles.cardWrapper, animatedCardStyle]}>
       {onPress ? (
         <AnimatedPressable onPress={onPress}>{cardContent}</AnimatedPressable>
       ) : (
@@ -117,25 +147,23 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
     </Animated.View>
   );
 
+  const animatedDate = (
+    <Animated.View style={animatedDateStyle}>
+      <Text style={[styles.dateText, isLeft ? styles.dateAlignLeft : styles.dateAlignRight]}>
+        {dateStr}
+      </Text>
+    </Animated.View>
+  );
+
   return (
     <View style={styles.row}>
-      <View style={[isLeft ? styles.cardSide : styles.emptySide, styles.leftSide]}>
-        {isLeft ? animatedCard : null}
+      <View style={styles.leftCol}>{isLeft ? animatedCard : animatedDate}</View>
+      <View style={styles.spine}>
+        <View style={[styles.line, isFirst && styles.lineHidden]} />
+        <Animated.View style={[styles.node, animatedNodeStyle]} />
+        <View style={[styles.line, isLast && styles.lineHidden]} />
       </View>
-      <View style={styles.center}>
-        <View style={[styles.lineSegment, isFirst && styles.lineTransparent]} />
-        <View style={styles.dot}>
-          {isFirst ? (
-            <PulsingHeart size={10} color="#fff" maxScale={1.2} />
-          ) : (
-            <Ionicons name="heart" size={10} color="#fff" />
-          )}
-        </View>
-        <View style={[styles.lineSegment, isLast && styles.lineTransparent]} />
-      </View>
-      <View style={[isLeft ? styles.emptySide : styles.cardSide, styles.rightSide]}>
-        {isLeft ? null : animatedCard}
-      </View>
+      <View style={styles.rightCol}>{isLeft ? animatedDate : animatedCard}</View>
     </View>
   );
 }
@@ -143,97 +171,101 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
 const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
-    minHeight: CARD_HEIGHT + 16,
+    marginBottom: spacing.lg,
   },
-  cardSide: {
-    flex: 2,
-    justifyContent: "center",
-  },
-  emptySide: {
+  leftCol: {
     flex: 1,
-    justifyContent: "center",
-  },
-  leftSide: {
     alignItems: "flex-end",
-    paddingRight: 10,
+    justifyContent: "center",
+    paddingHorizontal: spacing.sm,
   },
-  rightSide: {
+  rightCol: {
+    flex: 1,
     alignItems: "flex-start",
-    paddingLeft: 10,
+    justifyContent: "center",
+    paddingHorizontal: spacing.sm,
   },
-  center: {
+  spine: {
     width: TIMELINE_CENTER_WIDTH,
     alignItems: "center",
+    justifyContent: "center",
   },
-  lineSegment: {
+  line: {
     flex: 1,
-    width: LINE_WIDTH,
-    backgroundColor: colors.border,
+    width: 1,
+    backgroundColor: spineColors.line,
   },
-  lineTransparent: {
+  lineHidden: {
     backgroundColor: "transparent",
   },
-  dot: {
-    width: DOT_SIZE,
-    height: DOT_SIZE,
-    borderRadius: DOT_SIZE / 2,
-    backgroundColor: colors.primary,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 3,
-    borderColor: colors.background,
+  node: {
+    width: NODE_SIZE,
+    height: NODE_SIZE,
+    borderRadius: NODE_SIZE / 2,
+    backgroundColor: spineColors.node,
+    marginVertical: spacing.xs,
+  },
+  cardWrapper: {
+    width: "100%",
   },
   card: {
-    height: CARD_HEIGHT,
-    borderRadius: CARD_RADIUS,
+    aspectRatio: 3 / 4,
+    borderRadius: radius.md,
     overflow: "hidden",
     backgroundColor: colors.border,
-    ...shadows.card,
+    ...shadows.soft,
   },
-  gradientOverlay: {
+  overlayGradient: {
     position: "absolute",
     bottom: 0,
     left: 0,
     right: 0,
-    paddingHorizontal: 12,
-    paddingBottom: 10,
-    paddingTop: 30,
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.md,
+    paddingTop: spacing.xl,
     justifyContent: "flex-end",
-    gap: 4,
+    gap: spacing.xs,
   },
   noPhotoContent: {
     flex: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
+    padding: spacing.md,
     justifyContent: "flex-end",
-    gap: 4,
+    gap: spacing.xs,
   },
   overlayText: {
     color: "#fff",
-    fontSize: 14,
-    fontWeight: "700",
-    lineHeight: 19,
+    fontSize: fontSize.sm,
+    fontFamily: fontFamily.uiSemiBold,
+    lineHeight: Math.round(fontSize.sm * 1.4),
     textShadowColor: "rgba(0,0,0,0.3)",
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 3,
   },
-  overlayDate: {
-    color: overlay.text,
-    fontSize: 11,
-    fontWeight: "600",
-  },
-  overlayMeta: {
+  metaRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: spacing.md,
   },
   metaItem: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 3,
+    gap: spacing.xs,
   },
-  metaTextWhite: {
+  metaText: {
     color: overlay.text,
-    fontSize: 11,
+    fontSize: fontSize.xs,
+    fontFamily: fontFamily.uiMedium,
+  },
+  dateText: {
+    fontFamily: fontFamily.displayItalic,
+    fontSize: fontSize.sm,
+    color: textColors.muted,
+    lineHeight: Math.round(fontSize.sm * 1.3),
+  },
+  dateAlignLeft: {
+    textAlign: "left",
+  },
+  dateAlignRight: {
+    textAlign: "right",
   },
 });
