@@ -17,3 +17,6 @@ coverage/
 *.pyd
 *.log
 
+# Codex review transient output
+.claude/codex-review-*.md
+
