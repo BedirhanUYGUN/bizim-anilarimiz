@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type PropsWithChildren } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from "react";
 import type { Session } from "@supabase/supabase-js";
 import * as Linking from "expo-linking";
 
@@ -30,6 +30,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
+  const bootstrappedUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -46,6 +47,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
       setError(sessionError?.message ?? null);
       setSession(data.session);
       api.setAccessToken(data.session?.access_token ?? null);
+      if (data.session && bootstrappedUserIdRef.current !== data.session.user.id) {
+        bootstrappedUserIdRef.current = data.session.user.id;
+        void syncBackendSession(data.session);
+      }
       setLoading(false);
     });
 
@@ -55,6 +60,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
       }
       setSession(nextSession);
       api.setAccessToken(nextSession?.access_token ?? null);
+      if (nextSession && bootstrappedUserIdRef.current !== nextSession.user.id) {
+        bootstrappedUserIdRef.current = nextSession.user.id;
+        void syncBackendSession(nextSession);
+      }
+      if (!nextSession) {
+        bootstrappedUserIdRef.current = null;
+      }
     });
 
     async function handleAuthDeepLink(url: string | null) {
@@ -139,16 +151,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
       throw new Error("Supabase mobile env değerleri eksik.");
     }
     setError(null);
-    const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+    const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
     if (signInError) {
       const friendly = translateAuthError(signInError.message);
       setError(friendly);
       throw new Error(friendly);
     }
-    if (data.session) {
-      await syncBackendSession(data.session);
-      setSession(data.session);
-    }
+    // session + backend bootstrap onAuthStateChange ile otomatik akar
   }
 
   async function signUp(email: string, password: string): Promise<SignUpResult> {
@@ -163,8 +172,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       throw new Error(friendly);
     }
     if (data.session) {
-      await syncBackendSession(data.session);
-      setSession(data.session);
+      // session + backend bootstrap onAuthStateChange ile otomatik akar
       return { status: "signed_in" };
     }
     return { status: "confirm_email" };
