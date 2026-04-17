@@ -1,8 +1,20 @@
 import { useEffect, useRef } from "react";
 import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import * as SplashScreen from "expo-splash-screen";
+import { useFonts } from "expo-font";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import type { Subscription } from "expo-notifications";
+import {
+  Fraunces_400Regular,
+  Fraunces_400Regular_Italic,
+  Fraunces_600SemiBold,
+} from "@expo-google-fonts/fraunces";
+import {
+  Inter_400Regular,
+  Inter_500Medium,
+  Inter_600SemiBold,
+} from "@expo-google-fonts/inter";
 
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
 import {
@@ -10,21 +22,32 @@ import {
   addNotificationResponseListener,
 } from "../src/lib/notifications";
 
+SplashScreen.preventAutoHideAsync().catch(() => {
+  /* ignore — splash may already be hidden */
+});
+
 function AppContent() {
-  const { session } = useAuth();
+  const { session, passwordRecoveryMode } = useAuth();
   const responseListener = useRef<Subscription | null>(null);
   const pushRegistered = useRef(false);
 
-  // Register for push when user is authenticated (once per login)
   useEffect(() => {
-    if (session && !pushRegistered.current) {
+    if (passwordRecoveryMode) {
+      router.replace("/reset-password");
+    }
+  }, [passwordRecoveryMode]);
+
+  // Register for push when user is authenticated (once per login).
+  // Skip during password recovery — user is mid-reset, not a normal login.
+  useEffect(() => {
+    if (session && !passwordRecoveryMode && !pushRegistered.current) {
       pushRegistered.current = true;
       registerForPushNotifications();
     }
     if (!session) {
       pushRegistered.current = false;
     }
-  }, [session]);
+  }, [session, passwordRecoveryMode]);
 
   // Handle notification taps (navigate to relevant screen)
   useEffect(() => {
@@ -46,6 +69,8 @@ function AppContent() {
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="index" />
         <Stack.Screen name="auth" />
+        <Stack.Screen name="forgot-password" />
+        <Stack.Screen name="reset-password" />
         <Stack.Screen name="pairing" />
         <Stack.Screen name="create-memory" />
         <Stack.Screen name="special-dates" />
@@ -59,10 +84,29 @@ function AppContent() {
 }
 
 export default function RootLayout() {
+  const [fontsLoaded, fontError] = useFonts({
+    Fraunces_400Regular,
+    Fraunces_400Regular_Italic,
+    Fraunces_600SemiBold,
+    Inter_400Regular,
+    Inter_500Medium,
+    Inter_600SemiBold,
+  });
+
+  const uiReady = fontsLoaded || Boolean(fontError);
+
+  useEffect(() => {
+    if (uiReady) {
+      SplashScreen.hideAsync().catch(() => {
+        /* ignore — splash may already be hidden */
+      });
+    }
+  }, [uiReady]);
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <AuthProvider>
-        <AppContent />
+        {uiReady ? <AppContent /> : null}
       </AuthProvider>
     </GestureHandlerRootView>
   );

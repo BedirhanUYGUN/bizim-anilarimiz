@@ -10,6 +10,9 @@ import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
 import { LocationPicker } from "../src/components/LocationPicker";
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { colors } from "../src/constants/theme";
+import { compressImage } from "../src/utils/imageCompression";
+import { retryWithBackoff } from "../src/utils/retry";
+import { UploadError, uploadFile, verifyUpload } from "../src/utils/upload";
 
 type SelectedAsset = {
   uri: string;
@@ -26,7 +29,6 @@ const ALLOWED_IMAGE_TYPES = new Set([
 const ALLOWED_VIDEO_TYPES = new Set(["video/mp4", "video/quicktime"]);
 const MAX_IMAGE_SIZE = 20 * 1024 * 1024; // 20 MB
 const MAX_VIDEO_SIZE = 100 * 1024 * 1024; // 100 MB
-const UPLOAD_TIMEOUT_MS = 60_000;
 
 type Coordinate = {
   latitude: number;
@@ -104,65 +106,105 @@ export default function CreateMemoryScreen() {
   }
 
   async function handleCreateMemory() {
+    setUploading(true);
+    setStatus("");
+
+    const successes: Array<{ storage_path: string; media_type: "photo" | "video" }> = [];
+    const failures: Array<{ fileName: string; reason: string }> = [];
+    const total = selectedAssets.length;
+
     try {
-      setUploading(true);
-      setStatus("Hazırlanıyor...");
-
-      // Upload each asset via presigned URL
-      const mediaEntries: Array<{ storage_path: string; media_type: "photo" | "video" }> = [];
-
-      for (let i = 0; i < selectedAssets.length; i++) {
+      for (let i = 0; i < total; i++) {
         const asset = selectedAssets[i];
-        setUploadProgress(`${i + 1}/${selectedAssets.length} yükleniyor...`);
-
-        // 1. Get presigned URL
-        const presign = await api.createUploadPresign({
-          file_name: asset.fileName,
-          content_type: asset.mimeType,
-          folder: "memories",
-        });
-
-        // 2. Upload file to presigned URL with timeout
-        const blob = await fetch(asset.uri).then((r) => r.blob());
-        const uploadController = new AbortController();
-        const uploadTimeout = setTimeout(() => uploadController.abort(), UPLOAD_TIMEOUT_MS);
+        const position = i + 1;
 
         try {
-          await fetch(presign.upload_url, {
-            method: "PUT",
-            headers: { "Content-Type": asset.mimeType },
-            body: blob,
-            signal: uploadController.signal,
-          });
-        } catch (uploadErr: unknown) {
-          if (uploadErr instanceof Error && uploadErr.name === "AbortError") {
-            throw new Error(`Dosya yüklenemedi (${i + 1}/${selectedAssets.length}): zaman aşımı.`);
-          }
-          throw new Error(`Dosya yüklenemedi (${i + 1}/${selectedAssets.length}): ağ hatası.`);
-        } finally {
-          clearTimeout(uploadTimeout);
-        }
+          setUploadProgress(`${position}/${total} hazırlanıyor...`);
 
-        mediaEntries.push({
-          storage_path: presign.storage_path,
-          media_type: asset.type,
-        });
+          let uploadUri = asset.uri;
+          let contentType = asset.mimeType;
+          let fileName = asset.fileName;
+
+          if (asset.type === "photo") {
+            const compressed = await compressImage(asset.uri, asset.mimeType);
+            uploadUri = compressed.uri;
+            if (compressed.mimeType !== asset.mimeType) {
+              contentType = compressed.mimeType;
+              const newExt = compressed.mimeType === "image/png" ? ".png" : ".jpg";
+              fileName = fileName.replace(/\.[^.]+$/, "") + newExt;
+            }
+          }
+
+          const blob = await (await fetch(uploadUri)).blob();
+
+          const presign = await api.createUploadPresign({
+            file_name: fileName,
+            content_type: contentType,
+            folder: "memories",
+            content_length: blob.size,
+          });
+
+          await retryWithBackoff(
+            () =>
+              uploadFile(uploadUri, presign.upload_url, contentType, (pct) => {
+                setUploadProgress(`${position}/${total} · %${Math.round(pct * 100)}`);
+              }),
+            {
+              maxAttempts: 3,
+              shouldRetry: (err) =>
+                err instanceof UploadError && (err.code === "network" || err.code === "timeout"),
+            },
+          );
+
+          setUploadProgress(`${position}/${total} doğrulanıyor...`);
+          const bucket = presign.bucket ?? "memories";
+          await verifyUpload(bucket, presign.storage_path);
+
+          successes.push({
+            storage_path: presign.storage_path,
+            media_type: asset.type,
+          });
+        } catch (err) {
+          const reason =
+            err instanceof UploadError
+              ? err.message
+              : err instanceof ApiError
+                ? err.detail
+                : err instanceof Error
+                  ? err.message
+                  : "Bilinmeyen hata.";
+          failures.push({ fileName: asset.fileName, reason });
+        }
+      }
+
+      const hasText = text.trim().length > 0;
+      if (successes.length === 0 && !hasText) {
+        const summary =
+          failures.length > 0
+            ? `Hiçbir dosya yüklenemedi: ${failures.map((f) => `${f.fileName} — ${f.reason}`).join("; ")}`
+            : "Anı oluşturulamadı.";
+        setStatus(summary);
+        return;
       }
 
       setUploadProgress("");
       setStatus("Anı oluşturuluyor...");
 
-      // 3. Create memory with uploaded media paths
       await api.createMemory({
         text: text.trim() || undefined,
         latitude: location?.latitude,
         longitude: location?.longitude,
-        media: mediaEntries,
+        media: successes,
       });
 
-      setStatus("Anı oluşturuldu.");
+      if (failures.length > 0) {
+        const failureSummary = failures.map((f) => f.reason).join("; ");
+        setStatus(`Anı oluşturuldu. ${failures.length} dosya yüklenemedi: ${failureSummary}`);
+      } else {
+        setStatus("Anı oluşturuldu.");
+      }
       setShowConfetti(true);
-      setTimeout(() => router.back(), 800);
+      setTimeout(() => router.back(), 1200);
     } catch (error) {
       if (error instanceof ApiError) {
         setStatus(error.detail);

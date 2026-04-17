@@ -159,6 +159,7 @@ export type UploadPresignRequest = {
   file_name: string;
   content_type: string;
   folder: "memories" | "avatars" | "capsules" | "bucket-proofs";
+  content_length?: number;
 };
 
 export type UploadPresignResponse = {

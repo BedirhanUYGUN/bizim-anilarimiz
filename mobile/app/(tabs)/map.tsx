@@ -3,6 +3,7 @@ import { ActivityIndicator, Animated, StyleSheet, Text, View } from "react-nativ
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
+import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 
 import { api, ApiError } from "../../src/api/client";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
@@ -30,6 +31,7 @@ const ISTANBUL_REGION = {
 };
 
 export default function MapScreen() {
+  const tabBarHeight = useBottomTabBarHeight();
   const { focusLat, focusLng } = useLocalSearchParams<{ focusLat?: string; focusLng?: string }>();
   const [pins, setPins] = useState<MemoryMapPoint[]>([]);
   const [loading, setLoading] = useState(true);
@@ -226,7 +228,10 @@ export default function MapScreen() {
       ) : null}
       {selectedPin ? (
         <Animated.View
-          style={[styles.bottomCard, { transform: [{ translateY: slideAnim }] }]}
+          style={[
+            styles.bottomCard,
+            { bottom: tabBarHeight, transform: [{ translateY: slideAnim }] },
+          ]}
         >
           <View style={styles.bottomCardHandle} />
           <View style={styles.bottomCardHeader}>

@@ -1,15 +1,25 @@
 import { createContext, useContext, useEffect, useMemo, useState, type PropsWithChildren } from "react";
 import type { Session } from "@supabase/supabase-js";
+import * as Linking from "expo-linking";
 
 import { api } from "../api/client";
 import { supabase, supabaseEnabled } from "../lib/supabase";
+
+const PASSWORD_RESET_REDIRECT = "bizimanilarimiz://reset-password";
+
+export type SignUpResult =
+  | { status: "signed_in" }
+  | { status: "confirm_email" };
 
 type AuthContextValue = {
   session: Session | null;
   loading: boolean;
   error: string | null;
-  requestOtp(email: string): Promise<void>;
-  verifyOtp(email: string, token: string): Promise<void>;
+  passwordRecoveryMode: boolean;
+  signIn(email: string, password: string): Promise<void>;
+  signUp(email: string, password: string): Promise<SignUpResult>;
+  requestPasswordReset(email: string): Promise<void>;
+  updatePassword(newPassword: string): Promise<void>;
   signOut(): Promise<void>;
 };
 
@@ -19,11 +29,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
 
   useEffect(() => {
     let mounted = true;
 
-    // 1C — Register auto-logout on 401/403
     api.setOnUnauthorized(() => signOut());
 
     supabase.auth.getSession().then(({ data, error: sessionError }) => {
@@ -39,15 +49,56 @@ export function AuthProvider({ children }: PropsWithChildren) {
       setLoading(false);
     });
 
-    const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === "PASSWORD_RECOVERY") {
+        setPasswordRecoveryMode(true);
+      }
       setSession(nextSession);
       api.setAccessToken(nextSession?.access_token ?? null);
     });
+
+    async function handleAuthDeepLink(url: string | null) {
+      if (!url || !supabaseEnabled) return;
+
+      const fragment = url.split("#")[1];
+      const queryPart = url.split("?")[1]?.split("#")[0];
+      const params = new URLSearchParams(fragment ?? queryPart ?? "");
+
+      const accessToken = params.get("access_token");
+      const refreshToken = params.get("refresh_token");
+      const type = params.get("type");
+      const code = params.get("code");
+
+      try {
+        if (accessToken && refreshToken) {
+          await supabase.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          });
+          if (type === "recovery") {
+            setPasswordRecoveryMode(true);
+          }
+        } else if (code) {
+          await supabase.auth.exchangeCodeForSession(code);
+          if (type === "recovery" || url.includes("reset-password")) {
+            setPasswordRecoveryMode(true);
+          }
+        }
+      } catch (err) {
+        console.warn("handleAuthDeepLink failed:", err);
+      }
+    }
+
+    const linkingSub = Linking.addEventListener("url", (event) => {
+      handleAuthDeepLink(event.url);
+    });
+    Linking.getInitialURL().then((url) => handleAuthDeepLink(url));
 
     return () => {
       mounted = false;
       api.setOnUnauthorized(null);
       subscription.subscription.unsubscribe();
+      linkingSub.remove();
     };
   }, []);
 
@@ -66,38 +117,33 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
   }
 
-  async function requestOtp(email: string) {
-    if (!supabaseEnabled) {
-      throw new Error("Supabase mobile env degerleri eksik.");
+  function translateAuthError(message: string): string {
+    const lower = message.toLowerCase();
+    if (lower.includes("invalid login") || lower.includes("invalid credentials")) {
+      return "Email veya şifre hatalı.";
     }
-    setError(null);
-    const { error: otpError } = await supabase.auth.signInWithOtp({
-      email,
-      options: {
-        shouldCreateUser: true,
-      },
-    });
-    if (otpError) {
-      setError(otpError.message);
-      throw otpError;
+    if (lower.includes("already registered") || lower.includes("user already")) {
+      return "Bu email zaten kayıtlı. Giriş yapmayı dene.";
     }
+    if (lower.includes("email not confirmed")) {
+      return "Email onayı gerekiyor. Mail kutunu kontrol et.";
+    }
+    if (lower.includes("password")) {
+      return "Şifre geçersiz. En az 6 karakter olmalı.";
+    }
+    return message;
   }
 
-  async function verifyOtp(email: string, token: string) {
+  async function signIn(email: string, password: string) {
     if (!supabaseEnabled) {
-      throw new Error("Supabase mobile env degerleri eksik.");
+      throw new Error("Supabase mobile env değerleri eksik.");
     }
     setError(null);
-    // New users get a "signup" token, existing users get an "email" token.
-    // Try "email" first, fall back to "signup" if it fails.
-    let result = await supabase.auth.verifyOtp({ email, token, type: "email" });
-    if (result.error) {
-      result = await supabase.auth.verifyOtp({ email, token, type: "signup" });
-    }
-    const { data, error: verifyError } = result;
-    if (verifyError) {
-      setError(verifyError.message);
-      throw verifyError;
+    const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+    if (signInError) {
+      const friendly = translateAuthError(signInError.message);
+      setError(friendly);
+      throw new Error(friendly);
     }
     if (data.session) {
       await syncBackendSession(data.session);
@@ -105,8 +151,57 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
   }
 
+  async function signUp(email: string, password: string): Promise<SignUpResult> {
+    if (!supabaseEnabled) {
+      throw new Error("Supabase mobile env değerleri eksik.");
+    }
+    setError(null);
+    const { data, error: signUpError } = await supabase.auth.signUp({ email, password });
+    if (signUpError) {
+      const friendly = translateAuthError(signUpError.message);
+      setError(friendly);
+      throw new Error(friendly);
+    }
+    if (data.session) {
+      await syncBackendSession(data.session);
+      setSession(data.session);
+      return { status: "signed_in" };
+    }
+    return { status: "confirm_email" };
+  }
+
+  async function requestPasswordReset(email: string) {
+    if (!supabaseEnabled) {
+      throw new Error("Supabase mobile env değerleri eksik.");
+    }
+    setError(null);
+    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: PASSWORD_RESET_REDIRECT,
+    });
+    if (resetError) {
+      const friendly = translateAuthError(resetError.message);
+      setError(friendly);
+      throw new Error(friendly);
+    }
+  }
+
+  async function updatePassword(newPassword: string) {
+    if (!supabaseEnabled) {
+      throw new Error("Supabase mobile env değerleri eksik.");
+    }
+    setError(null);
+    const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+    if (updateError) {
+      const friendly = translateAuthError(updateError.message);
+      setError(friendly);
+      throw new Error(friendly);
+    }
+    setPasswordRecoveryMode(false);
+  }
+
   async function signOut() {
     setError(null);
+    setPasswordRecoveryMode(false);
     if (supabaseEnabled) {
       await supabase.auth.signOut();
     }
@@ -119,11 +214,14 @@ export function AuthProvider({ children }: PropsWithChildren) {
       session,
       loading,
       error,
-      requestOtp,
-      verifyOtp,
+      passwordRecoveryMode,
+      signIn,
+      signUp,
+      requestPasswordReset,
+      updatePassword,
       signOut,
     }),
-    [error, loading, session],
+    [error, loading, session, passwordRecoveryMode],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

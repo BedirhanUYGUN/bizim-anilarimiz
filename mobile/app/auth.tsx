@@ -3,6 +3,7 @@ import { router } from "expo-router";
 import {
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -18,53 +19,63 @@ import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
 import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
-import { isValidEmail } from "../src/utils/validation";
+import { isValidEmail, isValidPassword } from "../src/utils/validation";
+
+type AuthMode = "signIn" | "signUp";
 
 export default function AuthScreen() {
-  const { requestOtp, verifyOtp, loading, error } = useAuth();
+  const { signIn, signUp, loading, error } = useAuth();
+  const [mode, setMode] = useState<AuthMode>("signIn");
   const [email, setEmail] = useState("");
-  const [token, setToken] = useState("");
-  const [otpRequested, setOtpRequested] = useState(false);
-  const [status, setStatus] = useState("E-posta adresinle giriş kodu al.");
+  const [password, setPassword] = useState("");
   const [validationError, setValidationError] = useState("");
+  const [status, setStatus] = useState("");
 
-  async function handleRequestOtp() {
+  function switchMode(nextMode: AuthMode) {
+    setMode(nextMode);
     setValidationError("");
+    setStatus("");
+  }
 
-    if (!email.trim()) {
+  async function handleSubmit() {
+    setValidationError("");
+    setStatus("");
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
       setValidationError("E-posta adresi gerekli.");
       return;
     }
-    if (!isValidEmail(email.trim())) {
+    if (!isValidEmail(trimmedEmail)) {
       setValidationError("Geçersiz e-posta formatı.");
       return;
     }
-
-    try {
-      await requestOtp(email.trim());
-      setOtpRequested(true);
-      setStatus("Kod gönderildi. Supabase email template'in OTP dönmesi gerekir.");
-    } catch (requestError) {
-      setStatus(requestError instanceof Error ? requestError.message : "Kod gönderilemedi.");
-    }
-  }
-
-  async function handleVerifyOtp() {
-    setValidationError("");
-
-    if (!token.trim()) {
-      setValidationError("Doğrulama kodu gerekli.");
+    if (!isValidPassword(password)) {
+      setValidationError("Şifre en az 6 karakter olmalı.");
       return;
     }
 
     try {
-      await verifyOtp(email.trim(), token.trim());
-      setStatus("Oturum açıldı.");
-      router.replace("/pairing");
-    } catch (verifyError) {
-      setStatus(verifyError instanceof Error ? verifyError.message : "Kod doğrulanamadı.");
+      if (mode === "signIn") {
+        await signIn(trimmedEmail, password);
+        router.replace("/pairing");
+      } else {
+        const result = await signUp(trimmedEmail, password);
+        if (result.status === "signed_in") {
+          router.replace("/pairing");
+        } else {
+          setStatus("Hesap oluşturuldu. Giriş yapmadan önce mail kutundaki onay bağlantısına tıkla.");
+          setMode("signIn");
+          setPassword("");
+        }
+      }
+    } catch (submitError) {
+      setStatus(submitError instanceof Error ? submitError.message : "İşlem tamamlanamadı.");
     }
   }
+
+  const submitLabel = mode === "signIn" ? "Giriş Yap" : "Hesap Oluştur";
+  const submitIcon = mode === "signIn" ? "log-in-outline" : "person-add-outline";
 
   return (
     <View style={styles.screen}>
@@ -77,7 +88,6 @@ export default function AuthScreen() {
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
-          {/* Logo */}
           <View style={styles.logoContainer}>
             <View style={styles.logoCircle}>
               <PulsingHeart size={48} />
@@ -85,9 +95,30 @@ export default function AuthScreen() {
             <Text style={styles.logoText}>Bizim Anılarımız</Text>
           </View>
 
-          <GlassmorphicCard title="Giriş">
+          <GlassmorphicCard title={mode === "signIn" ? "Giriş" : "Kayıt"}>
+            <View style={styles.modeToggle}>
+              <Pressable
+                onPress={() => switchMode("signIn")}
+                style={[styles.modeTab, mode === "signIn" ? styles.modeTabActive : null]}
+              >
+                <Text style={[styles.modeLabel, mode === "signIn" ? styles.modeLabelActive : null]}>
+                  Giriş Yap
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => switchMode("signUp")}
+                style={[styles.modeTab, mode === "signUp" ? styles.modeTabActive : null]}
+              >
+                <Text style={[styles.modeLabel, mode === "signUp" ? styles.modeLabelActive : null]}>
+                  Hesap Oluştur
+                </Text>
+              </Pressable>
+            </View>
+
             <Text style={styles.text}>
-              E-posta adresini gir, sana giriş kodu gönderelim.
+              {mode === "signIn"
+                ? "E-posta ve şifrenle giriş yap."
+                : "Yeni hesap oluşturmak için e-posta ve şifre gir."}
             </Text>
 
             <TextInput
@@ -101,32 +132,32 @@ export default function AuthScreen() {
               value={email}
             />
 
-            <AnimatedPressable onPress={handleRequestOtp} style={styles.primaryButton}>
-              <Ionicons name="mail-outline" size={18} color="#fff" style={styles.buttonIcon} />
-              <Text style={styles.primaryLabel}>Giriş Kodu Gönder</Text>
+            <TextInput
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+              onChangeText={setPassword}
+              placeholder="Şifre (en az 6 karakter)"
+              placeholderTextColor={colors.muted}
+              style={styles.input}
+              value={password}
+            />
+
+            <AnimatedPressable onPress={handleSubmit} style={styles.primaryButton}>
+              <Ionicons name={submitIcon} size={18} color="#fff" style={styles.buttonIcon} />
+              <Text style={styles.primaryLabel}>{submitLabel}</Text>
             </AnimatedPressable>
 
-            {otpRequested ? (
-              <>
-                <TextInput
-                  keyboardType="number-pad"
-                  onChangeText={setToken}
-                  placeholder="Doğrulama kodu"
-                  placeholderTextColor={colors.muted}
-                  style={styles.input}
-                  value={token}
-                />
-                <AnimatedPressable onPress={handleVerifyOtp} style={styles.secondaryButton}>
-                  <Ionicons name="checkmark-circle-outline" size={18} color={colors.secondary} style={styles.buttonIcon} />
-                  <Text style={styles.secondaryLabel}>Kodu Doğrula</Text>
-                </AnimatedPressable>
-              </>
+            {mode === "signIn" ? (
+              <Pressable onPress={() => router.push("/forgot-password")} style={styles.forgotLink}>
+                <Text style={styles.forgotLabel}>Şifremi unuttum</Text>
+              </Pressable>
             ) : null}
 
             {loading ? <SkeletonLoader variant="text" /> : null}
             {validationError ? <Text style={styles.validationError}>{validationError}</Text> : null}
             {error ? <Text style={styles.error}>{error}</Text> : null}
-            <Text style={styles.status}>{status}</Text>
+            {status ? <Text style={styles.status}>{status}</Text> : null}
           </GlassmorphicCard>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -167,6 +198,32 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: colors.primary,
   },
+  modeToggle: {
+    flexDirection: "row",
+    backgroundColor: colors.background,
+    borderRadius: 14,
+    padding: 4,
+    gap: 4,
+  },
+  modeTab: {
+    flex: 1,
+    paddingVertical: 10,
+    alignItems: "center",
+    borderRadius: 10,
+  },
+  modeTabActive: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  modeLabel: {
+    color: colors.muted,
+    fontWeight: "600",
+  },
+  modeLabelActive: {
+    color: colors.primary,
+    fontWeight: "700",
+  },
   text: {
     color: colors.muted,
     lineHeight: 22,
@@ -193,22 +250,16 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "700",
   },
-  secondaryButton: {
-    borderRadius: 16,
-    paddingVertical: 14,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: colors.secondary,
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  secondaryLabel: {
-    color: colors.secondary,
-    fontWeight: "700",
-  },
   buttonIcon: {
     marginTop: 1,
+  },
+  forgotLink: {
+    alignItems: "center",
+    paddingVertical: 6,
+  },
+  forgotLabel: {
+    color: colors.secondary,
+    fontWeight: "600",
   },
   status: {
     color: colors.text,
