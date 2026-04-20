@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocalSearchParams, router } from "expo-router";
-import { ActivityIndicator, Image, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import Animated, { FadeInDown } from "react-native-reanimated";
 
@@ -37,13 +38,22 @@ try {
 } catch {}
 
 function MediaItem({ item, onPress, onDelete }: { item: MemoryMedia; onPress: () => void; onDelete: () => void }) {
-  const [imgLoading, setImgLoading] = useState(true);
   const imageUri = item.url;
 
+  const handlePress = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    onPress();
+  }, [onPress]);
+
+  const handleDelete = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    onDelete();
+  }, [onDelete]);
+
   const deleteButton = (
-    <AnimatedPressable style={styles.mediaDeleteBtn} onPress={onDelete}>
+    <Pressable style={styles.mediaDeleteBtn} onPress={handleDelete} hitSlop={8}>
       <Ionicons name="trash-outline" size={16} color="#fff" />
-    </AnimatedPressable>
+    </Pressable>
   );
 
   if (item.media_type === "video") {
@@ -71,20 +81,14 @@ function MediaItem({ item, onPress, onDelete }: { item: MemoryMedia; onPress: ()
   }
 
   return (
-    <AnimatedPressable style={styles.mediaItem} onPress={onPress}>
-      {imgLoading ? (
-        <View style={styles.imageLoader}>
-          <ActivityIndicator size="small" color={colors.primary} />
-        </View>
-      ) : null}
+    <Pressable style={styles.mediaItem} onPress={handlePress}>
       <Image
         source={{ uri: imageUri }}
         style={styles.mediaImage}
         resizeMode="cover"
-        onLoad={() => setImgLoading(false)}
       />
       {deleteButton}
-    </AnimatedPressable>
+    </Pressable>
   );
 }
 
@@ -548,13 +552,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   mediaImage: { width: "100%", height: "100%", backgroundColor: colors.border },
-  imageLoader: {
-    ...StyleSheet.absoluteFillObject,
-    justifyContent: "center",
-    alignItems: "center",
-    backgroundColor: colors.border,
-    zIndex: 1,
-  },
   imageFallback: {
     width: "100%",
     height: "100%",
