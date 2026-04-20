@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
+import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 
 import { api, ApiError } from "../../src/api/client";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
@@ -10,10 +11,14 @@ import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
 import { BucketItemForm } from "../../src/components/BucketItemForm";
 import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
+import { Button } from "../../src/components/ui/Button";
+import { Chip } from "../../src/components/ui/Chip";
+import { Sheet } from "../../src/components/ui/sheet/Sheet";
 import { colors } from "../../src/constants/theme";
 import type { BucketItem, Memory } from "../../src/types/api";
 
 export default function BucketScreen() {
+  const tabBarHeight = useBottomTabBarHeight();
   const [items, setItems] = useState<BucketItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -191,16 +196,12 @@ export default function BucketScreen() {
             >
               <View style={styles.itemHeader}>
                 <Text style={styles.itemTitle}>{item.title}</Text>
-                <View style={[styles.typeBadge, item.type === "place" ? styles.placeBadge : styles.activityBadge]}>
-                  <Ionicons
-                    name={item.type === "place" ? "location" : "bicycle"}
-                    size={12}
-                    color="#fff"
-                  />
-                  <Text style={styles.typeBadgeText}>
-                    {item.type === "place" ? "Mekân" : "Aktivite"}
-                  </Text>
-                </View>
+                <Chip
+                  label={item.type === "place" ? "Mekân" : "Aktivite"}
+                  icon={item.type === "place" ? "location" : "bicycle"}
+                  tone={item.type === "place" ? "primary" : "accent"}
+                  size="sm"
+                />
               </View>
 
               {item.description ? (
@@ -220,39 +221,36 @@ export default function BucketScreen() {
                     {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
                   </Text>
                 ) : null}
-                <View style={[
-                  styles.statusBadge,
-                  item.status === "completed" ? styles.completedBadge : styles.plannedBadge,
-                ]}>
-                  <Text style={styles.statusBadgeText}>
-                    {item.status === "completed" ? "Tamamlandı" : "Planlı"}
-                  </Text>
-                </View>
+                <Chip
+                  label={item.status === "completed" ? "Tamamlandı" : "Planlı"}
+                  tone={item.status === "completed" ? "success" : "neutral"}
+                  size="sm"
+                />
               </View>
 
               {item.status === "planned" ? (
                 <View style={styles.itemActions}>
-                  <AnimatedPressable
-                    style={styles.completeButton}
-                    onPress={(e) => { e.stopPropagation?.(); handleStartComplete(item); }}
-                  >
-                    <Ionicons name="checkmark-circle" size={14} color="#fff" />
-                    <Text style={styles.completeLabel}>Tamamla</Text>
-                  </AnimatedPressable>
-                  <AnimatedPressable
-                    style={styles.archiveButton}
-                    onPress={(e) => { e.stopPropagation?.(); handleArchive(item.id); }}
-                  >
-                    <Ionicons name="archive-outline" size={14} color={colors.muted} />
-                    <Text style={styles.archiveLabel}>Arşivle</Text>
-                  </AnimatedPressable>
-                  <AnimatedPressable
-                    style={styles.deleteButton}
-                    onPress={(e) => { e.stopPropagation?.(); handleDelete(item.id); }}
-                  >
-                    <Ionicons name="trash-outline" size={14} color={colors.primary} />
-                    <Text style={styles.deleteLabel}>Sil</Text>
-                  </AnimatedPressable>
+                  <Button
+                    label="Tamamla"
+                    onPress={() => handleStartComplete(item)}
+                    variant="primary"
+                    size="sm"
+                    icon="checkmark-circle"
+                  />
+                  <Button
+                    label="Arşivle"
+                    onPress={() => handleArchive(item.id)}
+                    variant="secondary"
+                    size="sm"
+                    icon="archive-outline"
+                  />
+                  <Button
+                    label="Sil"
+                    onPress={() => handleDelete(item.id)}
+                    variant="danger"
+                    size="sm"
+                    icon="trash-outline"
+                  />
                 </View>
               ) : null}
             </AnimatedPressable>
@@ -282,75 +280,69 @@ export default function BucketScreen() {
         ) : null}
       </ScrollView>
 
-      {/* Create/Edit overlay */}
-      {(showCreateForm || editingItem) ? (
-        <View style={styles.overlay}>
-          <View style={styles.overlayCard}>
-            <Text style={styles.overlayTitle}>
-              {editingItem ? "Düzenle" : "Yeni Hedef"}
-            </Text>
-            <BucketItemForm
-              initialValues={editingItem ?? undefined}
-              submitLabel={editingItem ? "Kaydet" : "Ekle"}
-              onSubmit={editingItem ? handleUpdate : handleCreate}
-              onCancel={() => { setShowCreateForm(false); setEditingItem(null); }}
-            />
-          </View>
-        </View>
-      ) : null}
+      <Sheet
+        isOpen={showCreateForm || editingItem !== null}
+        onClose={() => { setShowCreateForm(false); setEditingItem(null); }}
+        snapPoints={["70%"]}
+        title={editingItem ? "Düzenle" : "Yeni Hedef"}
+      >
+        <Sheet.Body>
+          <BucketItemForm
+            initialValues={editingItem ?? undefined}
+            submitLabel={editingItem ? "Kaydet" : "Ekle"}
+            onSubmit={editingItem ? handleUpdate : handleCreate}
+            onCancel={() => { setShowCreateForm(false); setEditingItem(null); }}
+          />
+        </Sheet.Body>
+      </Sheet>
 
-      {/* F3.3 — Proof selection overlay */}
-      {completingItem ? (
-        <View style={styles.overlay}>
-          <View style={styles.overlayCard}>
-            <Text style={styles.overlayTitle}>
-              <Ionicons name="camera-outline" size={20} color={colors.text} />{" "}
-              Kanıt Fotoğrafı Seç
-            </Text>
-            <Text style={styles.mutedText}>
-              &quot;{completingItem.title}&quot; için fotoğraflı bir anı seç:
-            </Text>
-
-            {completingError ? <Text style={styles.errorText}>{completingError}</Text> : null}
-
-            {loadingProofs ? (
-              <SkeletonLoader variant="text" count={2} />
-            ) : proofMemories.length === 0 ? (
+      <Sheet
+        isOpen={completingItem !== null}
+        onClose={() => { setCompletingItem(null); setProofMemories([]); setCompletingError(""); }}
+        snapPoints={["60%"]}
+        title="Kanıt Fotoğrafı Seç"
+      >
+        <Sheet.Body>
+          {completingItem ? (
+            <>
               <Text style={styles.mutedText}>
-                Fotoğraflı anı bulunamadı. Önce bir anı oluştur.
+                &quot;{completingItem.title}&quot; için fotoğraflı bir anı seç:
               </Text>
-            ) : (
-              <ScrollView style={styles.proofList} nestedScrollEnabled>
-                {proofMemories.map((memory) => (
-                  <AnimatedPressable
-                    key={memory.id}
-                    style={styles.proofItem}
-                    onPress={() => handleComplete(memory.id)}
-                  >
-                    <Text style={styles.proofTitle}>
-                      {memory.text || "Medyalı anı"}
-                    </Text>
-                    <Text style={styles.proofMeta}>
-                      {new Date(memory.happened_at).toLocaleDateString()} — {memory.media.length} medya
-                    </Text>
-                  </AnimatedPressable>
-                ))}
-              </ScrollView>
-            )}
+              {completingError ? <Text style={styles.errorText}>{completingError}</Text> : null}
+              {loadingProofs ? (
+                <SkeletonLoader variant="text" count={2} />
+              ) : proofMemories.length === 0 ? (
+                <Text style={styles.mutedText}>
+                  Fotoğraflı anı bulunamadı. Önce bir anı oluştur.
+                </Text>
+              ) : (
+                <ScrollView style={styles.proofList} nestedScrollEnabled>
+                  {proofMemories.map((memory) => (
+                    <AnimatedPressable
+                      key={memory.id}
+                      style={styles.proofItem}
+                      onPress={() => handleComplete(memory.id)}
+                    >
+                      <Text style={styles.proofTitle}>
+                        {memory.text || "Medyalı anı"}
+                      </Text>
+                      <Text style={styles.proofMeta}>
+                        {new Date(memory.happened_at).toLocaleDateString()} — {memory.media.length} medya
+                      </Text>
+                    </AnimatedPressable>
+                  ))}
+                </ScrollView>
+              )}
+            </>
+          ) : null}
+        </Sheet.Body>
+      </Sheet>
 
-            <AnimatedPressable
-              style={styles.cancelOverlay}
-              onPress={() => { setCompletingItem(null); setProofMemories([]); setCompletingError(""); }}
-            >
-              <Text style={styles.cancelOverlayLabel}>İptal</Text>
-            </AnimatedPressable>
-          </View>
-        </View>
-      ) : null}
-
-      {/* FAB */}
       {!showCreateForm && !editingItem && !completingItem ? (
-        <AnimatedPressable style={styles.fab} onPress={() => setShowCreateForm(true)}>
+        <AnimatedPressable
+          style={[styles.fab, { bottom: tabBarHeight + 16 }]}
+          onPress={() => setShowCreateForm(true)}
+        >
           <Ionicons name="add" size={28} color="#fff" />
         </AnimatedPressable>
       ) : null}
@@ -360,8 +352,7 @@ export default function BucketScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { padding: 20, gap: 14, paddingBottom: 80 },
-  center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background },
+  content: { padding: 20, gap: 14, paddingBottom: 100 },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },
   mutedText: { color: colors.muted, lineHeight: 22 },
   errorText: { color: colors.primary, fontWeight: "600" },
@@ -378,84 +369,18 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: 8,
   },
   itemTitle: { color: colors.text, fontSize: 16, fontWeight: "700", flex: 1 },
-  typeBadge: {
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  placeBadge: { backgroundColor: colors.secondary },
-  activityBadge: { backgroundColor: colors.accent },
-  typeBadgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
   itemFooter: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   targetDate: { color: colors.muted, fontSize: 13 },
-  statusBadge: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
-  plannedBadge: { backgroundColor: colors.border },
-  completedBadge: { backgroundColor: colors.primary },
-  statusBadgeText: { fontSize: 11, fontWeight: "600", color: colors.text },
-  // F3.3 — Item actions row
   itemActions: {
     flexDirection: "row",
     justifyContent: "flex-end",
     gap: 8,
+    flexWrap: "wrap",
   },
-  completeButton: {
-    paddingVertical: 6,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    backgroundColor: colors.primary,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  completeLabel: { color: "#fff", fontSize: 12, fontWeight: "700" },
-  archiveButton: {
-    paddingVertical: 6,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  archiveLabel: { color: colors.muted, fontSize: 12, fontWeight: "600" },
-  deleteButton: {
-    paddingVertical: 6,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  deleteLabel: { color: colors.primary, fontSize: 12, fontWeight: "700" },
   toggleArchived: { color: colors.secondary, fontWeight: "700", textAlign: "center", paddingVertical: 8 },
-  // Overlay
-  overlay: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: "rgba(0,0,0,0.35)",
-    justifyContent: "center",
-    padding: 24,
-  },
-  overlayCard: {
-    backgroundColor: colors.surface,
-    borderRadius: 22,
-    padding: 20,
-    gap: 14,
-    maxHeight: "80%",
-  },
-  overlayTitle: { fontSize: 20, fontWeight: "700", color: colors.text },
-  // F3.3 — Proof selection
   proofList: { maxHeight: 300 },
   proofItem: {
     backgroundColor: colors.background,
@@ -467,15 +392,8 @@ const styles = StyleSheet.create({
   },
   proofTitle: { color: colors.text, fontWeight: "600", fontSize: 15 },
   proofMeta: { color: colors.muted, fontSize: 12, marginTop: 4 },
-  cancelOverlay: {
-    paddingVertical: 10,
-    alignItems: "center",
-  },
-  cancelOverlayLabel: { color: colors.muted, fontWeight: "700" },
-  // FAB
   fab: {
     position: "absolute",
-    bottom: 24,
     right: 24,
     width: 56,
     height: 56,

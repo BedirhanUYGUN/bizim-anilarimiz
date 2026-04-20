@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { Link, router } from "expo-router";
+import { useCallback, useState } from "react";
+import { Link, router, useFocusEffect } from "expo-router";
 import { StyleSheet, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import Animated, {
@@ -54,9 +54,11 @@ export default function FeedScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    loadMemories();
-  }, [loadMemories]);
+  useFocusEffect(
+    useCallback(() => {
+      loadMemories();
+    }, [loadMemories]),
+  );
 
   const animatedHeaderStyle = useAnimatedStyle(() => ({
     opacity: interpolate(

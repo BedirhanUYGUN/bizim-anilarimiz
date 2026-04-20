@@ -17,6 +17,10 @@ class MemoryCommentCreateRequest(APIModel):
     body: str = Field(..., min_length=1, max_length=1000)
 
 
+class MemoryMediaAppendRequest(APIModel):
+    media: list[MemoryMediaInput] = Field(..., min_length=1, max_length=10)
+
+
 class MemoryCreateRequest(APIModel):
     text: str | None = Field(default=None, max_length=5000)
     happened_at: datetime | None = None
@@ -30,6 +34,8 @@ class MemoryMediaResponse(APIModel):
     storage_path: str
     media_type: MediaType
     thumbnail_path: str | None = None
+    url: str | None = None
+    thumbnail_url: str | None = None
     created_at: datetime
 
 

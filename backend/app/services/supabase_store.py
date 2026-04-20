@@ -369,6 +369,8 @@ class SupabaseStore:
                     "storage_path": item["storage_path"],
                     "media_type": item["media_type"],
                     "thumbnail_path": item.get("thumbnail_path"),
+                    "url": self._create_signed_url(item["storage_path"]),
+                    "thumbnail_url": self._create_signed_url(item.get("thumbnail_path")),
                     "created_at": item["created_at"],
                 }
                 for item in media
@@ -455,6 +457,15 @@ class SupabaseStore:
         media, comments = self._memory_related([memory_id])
         return self._normalize_memory(row, media, comments)
 
+    def delete_memory(self, memory_id: str, couple_id: str) -> bool:
+        deleted = self._request(
+            "DELETE",
+            self._table_url("memories"),
+            headers=self._service_headers(prefer="return=representation"),
+            params={"id": f"eq.{memory_id}", "couple_id": f"eq.{couple_id}"},
+        )
+        return bool(deleted)
+
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]:
         self.get_memory(user_id, memory_id)
         comment = self._insert_one(
@@ -472,6 +483,22 @@ class SupabaseStore:
             "body": comment["body"],
             "created_at": comment["created_at"],
         }
+
+    def add_memory_media(
+        self, user_id: str, memory_id: str, media: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        self.get_memory(user_id, memory_id)  # access check + 403/404
+        payload = [
+            {
+                "memory_id": memory_id,
+                "storage_path": item["storage_path"],
+                "media_type": item["media_type"],
+                "thumbnail_path": item.get("thumbnail_path"),
+            }
+            for item in media
+        ]
+        self._insert_many("memory_media", payload)
+        return self.get_memory(user_id, memory_id)
 
     def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]:
         self.get_memory(user_id, memory_id)
@@ -517,6 +544,31 @@ class SupabaseStore:
         }
         return mapping[folder]
 
+    def _create_signed_url(self, storage_path: str | None, expires_in: int = 3600) -> str | None:
+        if not storage_path:
+            return None
+        bucket, _, object_path = storage_path.partition("/")
+        if not bucket or not object_path:
+            return None
+        try:
+            resp = self._request(
+                "POST",
+                f"{self.storage_url}/object/sign/{bucket}/{object_path}",
+                headers=self._service_headers(),
+                json={"expiresIn": expires_in},
+            )
+        except HTTPException:
+            return None
+        if not resp:
+            return None
+        signed_path = resp.get("signedURL") or resp.get("signedUrl") or resp.get("signed_url")
+        if not signed_path:
+            return None
+        if signed_path.startswith("http"):
+            return signed_path
+        relative = signed_path.lstrip("/")
+        return urljoin(f"{self.storage_url}/", relative)
+
     def create_upload_presign(self, user_id: str, file_name: str, folder: str) -> dict[str, Any]:
         bucket = self._bucket_for_folder(folder)
         couple_id = self.get_active_couple_id(user_id) or user_id
@@ -525,20 +577,22 @@ class SupabaseStore:
             "POST",
             f"{self.storage_url}/object/upload/sign/{bucket}/{object_path}",
             headers=self._service_headers(),
-            json={"upsert": False},
+            json={},
         )
         signed_url = response.get("signedURL") or response.get("signedUrl") or response.get("url") or ""
-        if signed_url.startswith("/"):
-            upload_url = urljoin(f"{self.base_url}/", signed_url.lstrip("/"))
-        elif signed_url.startswith("http"):
+        token = response.get("token")
+        if signed_url.startswith("http"):
             upload_url = signed_url
         else:
-            upload_url = f"{self.storage_url}{signed_url}"
+            relative = signed_url.lstrip("/")
+            upload_url = urljoin(f"{self.storage_url}/", relative)
+        if not token and "token=" in upload_url:
+            token = upload_url.split("token=", 1)[1].split("&", 1)[0]
         return {
             "upload_url": upload_url,
             "storage_path": f"{bucket}/{object_path}",
             "bucket": bucket,
-            "token": response.get("token"),
+            "token": token,
             "expires_in_seconds": 900,
         }
 

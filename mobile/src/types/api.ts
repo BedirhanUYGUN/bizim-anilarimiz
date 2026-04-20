@@ -3,6 +3,8 @@ export type MemoryMedia = {
   storage_path: string;
   media_type: "photo" | "video";
   thumbnail_path?: string | null;
+  url: string | null;
+  thumbnail_url: string | null;
   created_at: string;
 };
 

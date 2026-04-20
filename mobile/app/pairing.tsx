@@ -3,29 +3,30 @@ import { router } from "expo-router";
 import {
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
 import { FloatingHearts } from "../src/components/animated/FloatingHearts";
 import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
 import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
-import { AnimatedPressable } from "../src/components/AnimatedPressable";
+import { Button } from "../src/components/ui/Button";
+import { TextField } from "../src/components/ui/TextField";
+import { Divider } from "../src/components/ui/Divider";
+import { useToast } from "../src/components/ui/toast/useToast";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
 import type { Couple } from "../src/types/api";
 
 export default function PairingScreen() {
   const { signOut, session } = useAuth();
+  const toast = useToast();
   const [couple, setCouple] = useState<Couple | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Invite creation
   const [inviteeEmail, setInviteeEmail] = useState("");
   const [inviteCode, setInviteCode] = useState<string | null>(null);
-  const [inviteStatus, setInviteStatus] = useState("");
 
   // Redeem
   const [redeemCode, setRedeemCode] = useState("");
@@ -34,7 +35,6 @@ export default function PairingScreen() {
   const [showRecover, setShowRecover] = useState(false);
   const [recoverEmail, setRecoverEmail] = useState("");
   const [recoveredCode, setRecoveredCode] = useState<string | null>(null);
-  const [recoverStatus, setRecoverStatus] = useState("");
 
   const loadCouple = useCallback(async () => {
     try {
@@ -67,17 +67,22 @@ export default function PairingScreen() {
   async function handleCreateInvite() {
     const trimmed = inviteeEmail.trim();
     if (!trimmed) {
-      setInviteStatus("Partnerinin e-posta adresini gir.");
+      toast.show({ tone: "error", title: "Partnerinin e-posta adresini gir." });
       return;
     }
     try {
       const result = await api.createInvite(trimmed);
       setInviteCode(result.code);
-      setInviteStatus(
-        `Kod 48 saat geçerli. Son kullanma: ${new Date(result.expires_at).toLocaleString()}`
-      );
+      toast.show({
+        tone: "success",
+        title: "Davet kodu oluşturuldu.",
+        description: `Son kullanma: ${new Date(result.expires_at).toLocaleString()}`,
+      });
     } catch (error) {
-      setInviteStatus(error instanceof ApiError ? error.detail : "Davet kodu oluşturulamadı.");
+      toast.show({
+        tone: "error",
+        title: error instanceof ApiError ? error.detail : "Davet kodu oluşturulamadı.",
+      });
     }
   }
 
@@ -86,27 +91,34 @@ export default function PairingScreen() {
     try {
       const result = await api.redeemInvite(redeemCode.trim());
       setCouple(result);
+      toast.show({ tone: "success", title: "Eşleşme tamamlandı!" });
     } catch (error) {
-      setInviteStatus(error instanceof ApiError ? error.detail : "Kod kullanılamadı.");
+      toast.show({
+        tone: "error",
+        title: error instanceof ApiError ? error.detail : "Kod kullanılamadı.",
+      });
     }
   }
 
   async function handleRecoverInvite() {
     const trimmed = recoverEmail.trim();
     if (!trimmed) {
-      setRecoverStatus("E-posta adresini gir.");
+      toast.show({ tone: "error", title: "E-posta adresini gir." });
       return;
     }
     try {
       const result = await api.recoverInvite(trimmed);
       setRecoveredCode(result.code);
-      setRecoverStatus(
-        `Son kullanma: ${new Date(result.expires_at).toLocaleString()}`
-      );
+      toast.show({
+        tone: "info",
+        title: "Davet kodun bulundu.",
+        description: `Son kullanma: ${new Date(result.expires_at).toLocaleString()}`,
+      });
     } catch (error) {
-      setRecoverStatus(
-        error instanceof ApiError ? error.detail : "Bu e-posta için aktif davet bulunamadı."
-      );
+      toast.show({
+        tone: "error",
+        title: error instanceof ApiError ? error.detail : "Bu e-posta için aktif davet bulunamadı.",
+      });
       setRecoveredCode(null);
     }
   }
@@ -136,20 +148,23 @@ export default function PairingScreen() {
               Partnerinin e-postasını girerek davet kodu oluştur veya sana verilen kodu gir.
             </Text>
 
-            <TextInput
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="email-address"
+            <TextField
+              value={inviteeEmail}
               onChangeText={setInviteeEmail}
               placeholder="Partnerinin e-postası"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              value={inviteeEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              icon="mail-outline"
             />
-            <AnimatedPressable style={styles.button} onPress={handleCreateInvite}>
-              <Ionicons name="gift-outline" size={18} color="#fff" />
-              <Text style={styles.buttonLabel}>Davet Kodu Üret</Text>
-            </AnimatedPressable>
+            <Button
+              label="Davet Kodu Üret"
+              onPress={handleCreateInvite}
+              variant="primary"
+              size="md"
+              fullWidth
+              icon="gift-outline"
+            />
 
             {inviteCode ? (
               <View style={styles.codeContainer}>
@@ -159,28 +174,33 @@ export default function PairingScreen() {
               </View>
             ) : null}
 
-            <View style={styles.divider} />
+            <Divider />
 
-            <TextInput
-              autoCapitalize="characters"
+            <TextField
+              value={redeemCode}
               onChangeText={setRedeemCode}
               placeholder="Partner kodu"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              value={redeemCode}
+              autoCapitalize="characters"
+              icon="key-outline"
             />
-            <AnimatedPressable style={styles.secondaryButton} onPress={handleRedeemInvite}>
-              <Ionicons name="key-outline" size={18} color={colors.secondary} />
-              <Text style={styles.secondaryLabel}>Kodu Kullan</Text>
-            </AnimatedPressable>
-
-            {inviteStatus ? <Text style={styles.status}>{inviteStatus}</Text> : null}
+            <Button
+              label="Kodu Kullan"
+              onPress={handleRedeemInvite}
+              variant="secondary"
+              size="md"
+              fullWidth
+              icon="key-outline"
+            />
           </GlassmorphicCard>
 
-          <AnimatedPressable style={styles.ghostButton} onPress={() => setShowRecover(true)}>
-            <Ionicons name="help-circle-outline" size={18} color={colors.muted} />
-            <Text style={styles.ghostLabel}>Kodumu Unuttum</Text>
-          </AnimatedPressable>
+          <Button
+            label="Kodumu Unuttum"
+            onPress={() => setShowRecover(true)}
+            variant="ghost"
+            size="md"
+            icon="help-circle-outline"
+            style={styles.centeredBtn}
+          />
         </>
       ) : (
         <>
@@ -189,20 +209,23 @@ export default function PairingScreen() {
               Kayıt olduğun e-posta adresini gir, sana ait aktif davet kodunu bulalım.
             </Text>
 
-            <TextInput
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="email-address"
+            <TextField
+              value={recoverEmail}
               onChangeText={setRecoverEmail}
               placeholder="E-posta adresin"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              value={recoverEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              icon="mail-outline"
             />
-            <AnimatedPressable style={styles.button} onPress={handleRecoverInvite}>
-              <Ionicons name="search-outline" size={18} color="#fff" />
-              <Text style={styles.buttonLabel}>Kodumu Bul</Text>
-            </AnimatedPressable>
+            <Button
+              label="Kodumu Bul"
+              onPress={handleRecoverInvite}
+              variant="primary"
+              size="md"
+              fullWidth
+              icon="search-outline"
+            />
 
             {recoveredCode ? (
               <View style={styles.codeContainer}>
@@ -210,28 +233,30 @@ export default function PairingScreen() {
                 <Text style={styles.code}>{recoveredCode}</Text>
               </View>
             ) : null}
-
-            {recoverStatus ? <Text style={styles.status}>{recoverStatus}</Text> : null}
           </GlassmorphicCard>
 
-          <AnimatedPressable
-            style={styles.ghostButton}
+          <Button
+            label="Eşleşmeye Dön"
             onPress={() => {
               setShowRecover(false);
               setRecoveredCode(null);
-              setRecoverStatus("");
             }}
-          >
-            <Ionicons name="arrow-back-outline" size={18} color={colors.muted} />
-            <Text style={styles.ghostLabel}>Eşleşmeye Dön</Text>
-          </AnimatedPressable>
+            variant="ghost"
+            size="md"
+            icon="arrow-back-outline"
+            style={styles.centeredBtn}
+          />
         </>
       )}
 
-      <AnimatedPressable style={styles.ghostButton} onPress={handleSignOut}>
-        <Ionicons name="log-out-outline" size={18} color={colors.muted} />
-        <Text style={styles.ghostLabel}>Oturumu Kapat</Text>
-      </AnimatedPressable>
+      <Button
+        label="Oturumu Kapat"
+        onPress={handleSignOut}
+        variant="ghost"
+        size="md"
+        icon="log-out-outline"
+        style={styles.centeredBtn}
+      />
     </View>
   );
 }
@@ -248,29 +273,6 @@ const styles = StyleSheet.create({
     color: colors.muted,
     fontSize: 15,
     lineHeight: 22,
-  },
-  button: {
-    backgroundColor: colors.primary,
-    borderRadius: 16,
-    paddingVertical: 14,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  buttonLabel: {
-    color: "#fff",
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: "#fff",
-    borderRadius: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    color: colors.text,
   },
   codeContainer: {
     alignItems: "center",
@@ -292,38 +294,7 @@ const styles = StyleSheet.create({
     color: colors.muted,
     fontStyle: "italic",
   },
-  divider: {
-    height: 1,
-    backgroundColor: colors.border,
-    marginVertical: 4,
-  },
-  status: {
-    color: colors.text,
-    fontSize: 14,
-  },
-  secondaryButton: {
-    borderWidth: 1,
-    borderColor: colors.secondary,
-    borderRadius: 16,
-    paddingVertical: 14,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  secondaryLabel: {
-    color: colors.secondary,
-    fontWeight: "700",
-  },
-  ghostButton: {
-    alignItems: "center",
-    paddingVertical: 10,
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 6,
-  },
-  ghostLabel: {
-    color: colors.muted,
-    fontWeight: "600",
+  centeredBtn: {
+    alignSelf: "center",
   },
 });

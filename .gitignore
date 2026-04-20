@@ -20,3 +20,6 @@ coverage/
 # Codex review transient output
 .claude/codex-review-*.md
 
+# Local Claude Code settings (may contain tokens/keys)
+.claude/settings.local.json
+

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocalSearchParams, router } from "expo-router";
-import { ActivityIndicator, Image, Modal, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import * as ImagePicker from "expo-image-picker";
 import Animated, { FadeInDown } from "react-native-reanimated";
 
 import { api, ApiError } from "../src/api/client";
@@ -9,10 +10,23 @@ import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
 import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
 import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { ErrorBanner } from "../src/components/ErrorBanner";
+import { Button } from "../src/components/ui/Button";
+import { TextField } from "../src/components/ui/TextField";
+import { ImageViewer } from "../src/components/ui/ImageViewer";
+import { useDialog } from "../src/components/ui/dialog/DialogProvider";
+import { useToast } from "../src/components/ui/toast/useToast";
 import { colors } from "../src/constants/theme";
-import { useResolvedUri } from "../src/hooks/useResolvedUri";
-import { getPublicUrl } from "../src/lib/storage";
+import { compressImage } from "../src/utils/imageCompression";
+import { retryWithBackoff } from "../src/utils/retry";
+import { UploadError, uploadFile, verifyUpload } from "../src/utils/upload";
 import type { Memory, MemoryComment, MemoryMedia } from "../src/types/api";
+
+const ALLOWED_IMAGE_TYPES = new Set([
+  "image/jpeg", "image/png", "image/gif", "image/webp", "image/heic", "image/heif",
+]);
+const ALLOWED_VIDEO_TYPES = new Set(["video/mp4", "video/quicktime"]);
+const MAX_IMAGE_SIZE = 20 * 1024 * 1024;
+const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
 
 let MapView: React.ComponentType<any> | null = null;
 let RNMarker: React.ComponentType<any> | null = null;
@@ -24,11 +38,11 @@ try {
 
 function MediaItem({ item, onPress, onDelete }: { item: MemoryMedia; onPress: () => void; onDelete: () => void }) {
   const [imgLoading, setImgLoading] = useState(true);
-  const { uri: imageUri, onError: handleError } = useResolvedUri(item.storage_path);
+  const imageUri = item.url;
 
   const deleteButton = (
     <AnimatedPressable style={styles.mediaDeleteBtn} onPress={onDelete}>
-      <Ionicons name="close" size={14} color="#fff" />
+      <Ionicons name="trash-outline" size={16} color="#fff" />
     </AnimatedPressable>
   );
 
@@ -67,7 +81,6 @@ function MediaItem({ item, onPress, onDelete }: { item: MemoryMedia; onPress: ()
         source={{ uri: imageUri }}
         style={styles.mediaImage}
         resizeMode="cover"
-        onError={handleError}
         onLoad={() => setImgLoading(false)}
       />
       {deleteButton}
@@ -77,20 +90,62 @@ function MediaItem({ item, onPress, onDelete }: { item: MemoryMedia; onPress: ()
 
 export default function MemoryDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const dialog = useDialog();
+  const toast = useToast();
   const [memory, setMemory] = useState<Memory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Media viewer
   const [viewerUri, setViewerUri] = useState<string | null>(null);
 
-  // Media delete state
+  // Media state (add + delete)
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const [mediaProgress, setMediaProgress] = useState("");
 
   // Comment state
   const [commentBody, setCommentBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
+
+  async function showMemoryOptions() {
+    const confirmed = await dialog.confirm({
+      title: "Anıyı sil?",
+      description: "Bu anı kalıcı olarak silinecek. Geri alınamaz.",
+      danger: true,
+      confirmLabel: "Sil",
+      cancelLabel: "İptal",
+    });
+    if (confirmed) handleDeleteMemory();
+  }
+
+  async function handleDeleteMemory() {
+    if (!memory) return;
+    try {
+      setDeleting(true);
+      await api.deleteMemory(memory.id);
+      router.back();
+    } catch (err) {
+      setDeleting(false);
+      toast.show({
+        tone: "error",
+        title: err instanceof ApiError ? err.detail : "Anı silinemedi. Lütfen tekrar deneyin.",
+      });
+    }
+  }
+
+  async function confirmDeleteMedia(mediaId: string) {
+    const confirmed = await dialog.confirm({
+      title: "Medyayı sil",
+      description: "Bu medya bu anıdan silinecek. Emin misin?",
+      danger: true,
+      confirmLabel: "Sil",
+      cancelLabel: "Vazgeç",
+    });
+    if (confirmed) handleDeleteMedia(mediaId);
+  }
 
   async function handleDeleteMedia(mediaId: string) {
     if (!memory) return;
@@ -103,6 +158,123 @@ export default function MemoryDetailScreen() {
       });
     } catch (err) {
       setMediaError(err instanceof ApiError ? err.detail : "Medya silinemedi.");
+    }
+  }
+
+  async function handleAddMedia() {
+    if (!memory || mediaUploading) return;
+
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      setMediaError("Galeri erişim izni gerekli.");
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      allowsMultipleSelection: true,
+      mediaTypes: ["images", "videos"],
+      quality: 0.8,
+    });
+    if (result.canceled || !result.assets?.length) return;
+
+    const assets = result.assets;
+    const successes: Array<{ storage_path: string; media_type: "photo" | "video" }> = [];
+    const failures: string[] = [];
+    const total = assets.length;
+
+    setMediaError(null);
+    setMediaUploading(true);
+    try {
+      for (let i = 0; i < total; i++) {
+        const asset = assets[i];
+        const position = i + 1;
+        const mime = asset.mimeType ?? "";
+        const isImage = ALLOWED_IMAGE_TYPES.has(mime);
+        const isVideo = ALLOWED_VIDEO_TYPES.has(mime);
+
+        if (!isImage && !isVideo) {
+          failures.push(`${asset.fileName ?? "dosya"}: desteklenmeyen format`);
+          continue;
+        }
+        const maxSize = isVideo ? MAX_VIDEO_SIZE : MAX_IMAGE_SIZE;
+        if (asset.fileSize && asset.fileSize > maxSize) {
+          const limitMB = maxSize / (1024 * 1024);
+          failures.push(`${asset.fileName ?? "dosya"}: çok büyük (limit ${limitMB}MB)`);
+          continue;
+        }
+
+        try {
+          setMediaProgress(`${position}/${total} hazırlanıyor...`);
+
+          let uploadUri = asset.uri;
+          let contentType = mime || (asset.type === "video" ? "video/mp4" : "image/jpeg");
+          let fileName = asset.fileName ?? `media_${Date.now()}`;
+
+          if (asset.type !== "video") {
+            const compressed = await compressImage(asset.uri, contentType);
+            uploadUri = compressed.uri;
+            if (compressed.mimeType !== contentType) {
+              contentType = compressed.mimeType;
+              const newExt = compressed.mimeType === "image/png" ? ".png" : ".jpg";
+              fileName = fileName.replace(/\.[^.]+$/, "") + newExt;
+            }
+          }
+
+          const blob = await (await fetch(uploadUri)).blob();
+          const presign = await api.createUploadPresign({
+            file_name: fileName,
+            content_type: contentType,
+            folder: "memories",
+            content_length: blob.size,
+          });
+
+          await retryWithBackoff(
+            () =>
+              uploadFile(uploadUri, presign.upload_url, contentType, (pct) => {
+                setMediaProgress(`${position}/${total} · %${Math.round(pct * 100)}`);
+              }),
+            {
+              maxAttempts: 3,
+              shouldRetry: (err) =>
+                err instanceof UploadError && (err.code === "network" || err.code === "timeout"),
+            },
+          );
+
+          setMediaProgress(`${position}/${total} doğrulanıyor...`);
+          const bucket = presign.bucket ?? "memories";
+          await verifyUpload(bucket, presign.storage_path);
+
+          successes.push({
+            storage_path: presign.storage_path,
+            media_type: asset.type === "video" ? "video" : "photo",
+          });
+        } catch (err) {
+          const reason =
+            err instanceof UploadError
+              ? err.message
+              : err instanceof ApiError
+                ? err.detail
+                : err instanceof Error
+                  ? err.message
+                  : "Bilinmeyen hata.";
+          failures.push(`${asset.fileName ?? "dosya"}: ${reason}`);
+        }
+      }
+
+      if (successes.length > 0) {
+        setMediaProgress("Kaydediliyor...");
+        const updated = await api.addMemoryMedia(memory.id, successes);
+        setMemory(updated);
+      }
+
+      if (failures.length > 0) {
+        setMediaError(`${failures.length} dosya yüklenemedi: ${failures.join("; ")}`);
+      }
+    } catch (err) {
+      setMediaError(err instanceof ApiError ? err.detail : "Medya eklenemedi.");
+    } finally {
+      setMediaUploading(false);
+      setMediaProgress("");
     }
   }
 
@@ -164,10 +336,23 @@ export default function MemoryDetailScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
-        <Ionicons name="chevron-back" size={20} color={colors.primary} />
-        <Text style={styles.backLabel}>Geri</Text>
-      </AnimatedPressable>
+      <View style={styles.topRow}>
+        <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
+          <Ionicons name="chevron-back" size={20} color={colors.primary} />
+          <Text style={styles.backLabel}>Geri</Text>
+        </AnimatedPressable>
+        <AnimatedPressable
+          style={[styles.overflowBtn, deleting && styles.disabled]}
+          onPress={showMemoryOptions}
+          disabled={deleting}
+        >
+          {deleting ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Ionicons name="ellipsis-horizontal" size={22} color={colors.primary} />
+          )}
+        </AnimatedPressable>
+      </View>
 
       <GlassmorphicCard title="Anı Detay">
         <Text style={styles.date}>
@@ -212,8 +397,8 @@ export default function MemoryDetailScreen() {
       </GlassmorphicCard>
 
       {/* Media */}
-      {memory.media.length > 0 ? (
-        <GlassmorphicCard title={`Medya (${memory.media.length})`}>
+      <GlassmorphicCard title={`Medya (${memory.media.length})`}>
+        {memory.media.length > 0 ? (
           <View style={styles.mediaGrid}>
             {memory.media.map((m, index) => (
               <Animated.View
@@ -223,37 +408,40 @@ export default function MemoryDetailScreen() {
                 <MediaItem
                   item={m}
                   onPress={() => {
-                    const uri = getPublicUrl(m.storage_path);
-                    if (uri.startsWith("http")) setViewerUri(uri);
+                    if (m.url) setViewerUri(m.url);
                   }}
-                  onDelete={() => handleDeleteMedia(m.id)}
+                  onDelete={() => confirmDeleteMedia(m.id)}
                 />
               </Animated.View>
             ))}
           </View>
-          {mediaError ? <Text style={styles.commentErrorText}>{mediaError}</Text> : null}
-        </GlassmorphicCard>
-      ) : null}
+        ) : (
+          <Text style={styles.mutedText}>Henüz medya yok.</Text>
+        )}
 
-      {/* Full-screen image viewer */}
-      <Modal visible={!!viewerUri} transparent animationType="fade">
-        <View style={styles.viewerOverlay}>
-          <AnimatedPressable
-            style={styles.viewerClose}
-            onPress={() => setViewerUri(null)}
-          >
-            <Ionicons name="close" size={28} color="#fff" />
-          </AnimatedPressable>
-          {viewerUri ? (
-            <Image
-              source={{ uri: viewerUri }}
-              style={styles.viewerImage}
-              resizeMode="contain"
-              onError={() => setViewerUri(null)}
-            />
-          ) : null}
-        </View>
-      </Modal>
+        <AnimatedPressable
+          style={[styles.addMediaBtn, mediaUploading && styles.disabled]}
+          onPress={handleAddMedia}
+          disabled={mediaUploading}
+        >
+          {mediaUploading ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Ionicons name="add-circle-outline" size={20} color={colors.primary} />
+          )}
+          <Text style={styles.addMediaLabel}>
+            {mediaUploading ? (mediaProgress || "Yükleniyor...") : "Fotoğraf ekle"}
+          </Text>
+        </AnimatedPressable>
+
+        {mediaError ? <Text style={styles.commentErrorText}>{mediaError}</Text> : null}
+      </GlassmorphicCard>
+
+      <ImageViewer
+        uri={viewerUri}
+        isOpen={!!viewerUri}
+        onClose={() => setViewerUri(null)}
+      />
 
       {/* Comments */}
       <GlassmorphicCard title={`Yorumlar (${memory.comments.length})`}>
@@ -273,21 +461,24 @@ export default function MemoryDetailScreen() {
         {commentError ? <Text style={styles.commentErrorText}>{commentError}</Text> : null}
 
         <View style={styles.commentForm}>
-          <TextInput
-            style={styles.commentInput}
-            placeholder="Yorum yaz..."
-            placeholderTextColor={colors.muted}
-            value={commentBody}
-            onChangeText={setCommentBody}
-            multiline
-          />
-          <AnimatedPressable
-            style={[styles.commentSubmit, submitting && styles.disabled]}
+          <View style={styles.commentInputWrapper}>
+            <TextField
+              value={commentBody}
+              onChangeText={setCommentBody}
+              placeholder="Yorum yaz..."
+              multiline
+              error={commentError || undefined}
+            />
+          </View>
+          <Button
+            label=""
             onPress={handleAddComment}
+            variant="primary"
+            size="md"
+            loading={submitting}
             disabled={submitting || !commentBody.trim()}
-          >
-            <Ionicons name="send" size={16} color="#fff" />
-          </AnimatedPressable>
+            icon="send"
+          />
         </View>
       </GlassmorphicCard>
     </ScrollView>
@@ -299,9 +490,11 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 16, paddingBottom: 40 },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background, gap: 16, padding: 20 },
   mutedText: { color: colors.muted, lineHeight: 22 },
+  topRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   backButton: { flexDirection: "row", alignItems: "center", paddingVertical: 8, gap: 4 },
   backButtonCenter: { flexDirection: "row", alignItems: "center", paddingVertical: 10, paddingHorizontal: 20, gap: 4 },
   backLabel: { color: colors.primary, fontWeight: "700", fontSize: 15 },
+  overflowBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   date: { color: colors.muted, fontSize: 13 },
   memoryText: { color: colors.text, fontSize: 17, lineHeight: 26 },
   locationSection: { borderRadius: 16, overflow: "hidden", borderWidth: 1, borderColor: colors.border },
@@ -320,15 +513,39 @@ const styles = StyleSheet.create({
   mediaItem: { width: "48%", aspectRatio: 1, borderRadius: 14, overflow: "hidden", position: "relative" },
   mediaDeleteBtn: {
     position: "absolute",
-    top: 6,
-    right: 6,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: "rgba(0,0,0,0.5)",
+    top: 8,
+    right: 8,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "rgba(217, 102, 102, 0.92)",
     alignItems: "center",
     justifyContent: "center",
     zIndex: 2,
+    shadowColor: "#000",
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
+  },
+  addMediaBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    marginTop: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderStyle: "dashed",
+    backgroundColor: colors.surface,
+  },
+  addMediaLabel: {
+    color: colors.primary,
+    fontWeight: "600",
+    fontSize: 14,
   },
   mediaImage: { width: "100%", height: "100%", backgroundColor: colors.border },
   imageLoader: {
@@ -360,30 +577,6 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   videoLabel: { color: "#fff", fontWeight: "700" },
-  // Image viewer
-  viewerOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.92)",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  viewerClose: {
-    position: "absolute",
-    top: 54,
-    right: 20,
-    zIndex: 10,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: "rgba(255,255,255,0.15)",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  viewerImage: {
-    width: "92%",
-    height: "75%",
-  },
-  // Comments
   commentCard: {
     backgroundColor: colors.background,
     borderRadius: 12,
@@ -394,24 +587,6 @@ const styles = StyleSheet.create({
   commentMeta: { color: colors.muted, fontSize: 11 },
   commentErrorText: { color: colors.primary, fontWeight: "600", fontSize: 13 },
   commentForm: { flexDirection: "row", gap: 8, alignItems: "flex-end" },
-  commentInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: "#fff",
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    color: colors.text,
-    fontSize: 14,
-    minHeight: 44,
-    textAlignVertical: "top",
-  },
-  commentSubmit: {
-    backgroundColor: colors.primary,
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
+  commentInputWrapper: { flex: 1 },
   disabled: { opacity: 0.6 },
 });

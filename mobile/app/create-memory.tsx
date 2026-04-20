@@ -1,14 +1,17 @@
 import { useState } from "react";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { Image, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
 import { ConfettiHearts } from "../src/components/animated/ConfettiHearts";
 import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
 import { LocationPicker } from "../src/components/LocationPicker";
-import { AnimatedPressable } from "../src/components/AnimatedPressable";
+import { Button } from "../src/components/ui/Button";
+import { IconButton } from "../src/components/ui/IconButton";
+import { TextField } from "../src/components/ui/TextField";
+import { useToast } from "../src/components/ui/toast/useToast";
 import { colors } from "../src/constants/theme";
 import { compressImage } from "../src/utils/imageCompression";
 import { retryWithBackoff } from "../src/utils/retry";
@@ -36,9 +39,9 @@ type Coordinate = {
 };
 
 export default function CreateMemoryScreen() {
+  const toast = useToast();
   const [text, setText] = useState("");
   const [location, setLocation] = useState<Coordinate | null>(null);
-  const [status, setStatus] = useState("Notunu yaz, fotoğraf/video ekle ve kaydet.");
 
   // F2.1 — Media state
   const [selectedAssets, setSelectedAssets] = useState<SelectedAsset[]>([]);
@@ -49,7 +52,7 @@ export default function CreateMemoryScreen() {
   async function handlePickMedia() {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      setStatus("Galeri erişim izni gerekli.");
+      toast.show({ tone: "error", title: "Galeri erişim izni gerekli." });
       return;
     }
 
@@ -93,7 +96,7 @@ export default function CreateMemoryScreen() {
     }
 
     if (rejected.length > 0) {
-      setStatus(`${rejected.length} dosya reddedildi: ${rejected.join("; ")}`);
+      toast.show({ tone: "error", title: `${rejected.length} dosya reddedildi`, description: rejected.join("; ") });
     }
 
     if (valid.length > 0) {
@@ -107,7 +110,6 @@ export default function CreateMemoryScreen() {
 
   async function handleCreateMemory() {
     setUploading(true);
-    setStatus("");
 
     const successes: Array<{ storage_path: string; media_type: "photo" | "video" }> = [];
     const failures: Array<{ fileName: string; reason: string }> = [];
@@ -183,12 +185,11 @@ export default function CreateMemoryScreen() {
           failures.length > 0
             ? `Hiçbir dosya yüklenemedi: ${failures.map((f) => `${f.fileName} — ${f.reason}`).join("; ")}`
             : "Anı oluşturulamadı.";
-        setStatus(summary);
+        toast.show({ tone: "error", title: summary });
         return;
       }
 
       setUploadProgress("");
-      setStatus("Anı oluşturuluyor...");
 
       await api.createMemory({
         text: text.trim() || undefined,
@@ -199,18 +200,17 @@ export default function CreateMemoryScreen() {
 
       if (failures.length > 0) {
         const failureSummary = failures.map((f) => f.reason).join("; ");
-        setStatus(`Anı oluşturuldu. ${failures.length} dosya yüklenemedi: ${failureSummary}`);
+        toast.show({ tone: "error", title: `${failures.length} dosya yüklenemedi`, description: failureSummary });
       } else {
-        setStatus("Anı oluşturuldu.");
+        toast.show({ tone: "success", title: "Anı oluşturuldu." });
       }
       setShowConfetti(true);
       setTimeout(() => router.back(), 1200);
     } catch (error) {
-      if (error instanceof ApiError) {
-        setStatus(error.detail);
-      } else {
-        setStatus(error instanceof Error ? error.message : "Anı oluşturulamadı.");
-      }
+      toast.show({
+        tone: "error",
+        title: error instanceof ApiError ? error.detail : error instanceof Error ? error.message : "Anı oluşturulamadı.",
+      });
     } finally {
       setUploading(false);
       setUploadProgress("");
@@ -221,27 +221,35 @@ export default function CreateMemoryScreen() {
     <ScrollView style={styles.screen} contentContainerStyle={styles.scrollContent}>
       <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
 
-      <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
-        <Ionicons name="chevron-back" size={20} color={colors.primary} />
-        <Text style={styles.backLabel}>Geri</Text>
-      </AnimatedPressable>
+      <View style={styles.topRow}>
+        <IconButton
+          icon="chevron-back"
+          size="md"
+          variant="ghost"
+          tone="primary"
+          onPress={() => router.back()}
+        />
+      </View>
 
       <GlassmorphicCard title="Anı Oluştur">
-        <TextInput
-          multiline
+        <TextField
+          value={text}
           onChangeText={setText}
           placeholder="Bugünden bir not bırak..."
-          placeholderTextColor={colors.muted}
-          style={[styles.input, styles.textarea]}
-          value={text}
+          multiline
         />
         <LocationPicker value={location} onChange={setLocation} />
 
-        {/* Media picker */}
-        <AnimatedPressable onPress={handlePickMedia} style={styles.pickButton} disabled={uploading}>
-          <Ionicons name="images-outline" size={20} color={colors.primary} />
-          <Text style={styles.pickLabel}>Fotoğraf / Video Ekle</Text>
-        </AnimatedPressable>
+        <Button
+          label="Fotoğraf / Video Ekle"
+          onPress={handlePickMedia}
+          variant="ghost"
+          size="md"
+          fullWidth
+          disabled={uploading}
+          icon="images-outline"
+          style={styles.pickButton}
+        />
 
         {/* F2.4 — Size limit info */}
         <Text style={styles.limitInfo}>Fotoğraf: max 20MB | Video: max 100MB</Text>
@@ -252,12 +260,14 @@ export default function CreateMemoryScreen() {
             {selectedAssets.map((asset, index) => (
               <View key={`${asset.uri}-${index}`} style={styles.thumbContainer}>
                 <Image source={{ uri: asset.uri }} style={styles.thumb} />
-                <AnimatedPressable
-                  style={styles.thumbRemove}
+                <IconButton
+                  icon="close"
+                  size="sm"
+                  variant="filled"
+                  tone="primary"
                   onPress={() => removeAsset(index)}
-                >
-                  <Ionicons name="close" size={14} color="#fff" />
-                </AnimatedPressable>
+                  style={styles.thumbRemove}
+                />
                 {asset.type === "video" ? (
                   <View style={styles.videoBadge}>
                     <Ionicons name="videocam" size={10} color="#fff" />
@@ -270,17 +280,15 @@ export default function CreateMemoryScreen() {
 
         {uploadProgress ? <Text style={styles.progressText}>{uploadProgress}</Text> : null}
 
-        <AnimatedPressable
+        <Button
+          label={uploading ? "Yükleniyor..." : "Anıyı Kaydet"}
           onPress={handleCreateMemory}
-          style={[styles.button, uploading && styles.disabled]}
-          disabled={uploading}
-        >
-          <Ionicons name={uploading ? "cloud-upload-outline" : "save-outline"} size={18} color="#fff" />
-          <Text style={styles.buttonLabel}>
-            {uploading ? "Yükleniyor..." : "Anıyı Kaydet"}
-          </Text>
-        </AnimatedPressable>
-        <Text style={styles.status}>{status}</Text>
+          variant="primary"
+          size="lg"
+          fullWidth
+          loading={uploading}
+          icon={uploading ? "cloud-upload-outline" : "save-outline"}
+        />
       </GlassmorphicCard>
     </ScrollView>
   );
@@ -296,64 +304,14 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     gap: 12,
   },
-  backButton: {
+  topRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 8,
-    gap: 4,
   },
-  backLabel: {
-    color: colors.primary,
-    fontWeight: "700",
-    fontSize: 15,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: "#fff",
-    borderRadius: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    color: colors.text,
-  },
-  textarea: {
-    minHeight: 120,
-    textAlignVertical: "top",
-  },
-  button: {
-    backgroundColor: colors.primary,
-    borderRadius: 16,
-    paddingVertical: 14,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  buttonLabel: {
-    color: "#fff",
-    fontWeight: "700",
-  },
-  disabled: {
-    opacity: 0.6,
-  },
-  status: {
-    color: colors.text,
-  },
-  // Media picker
   pickButton: {
+    borderStyle: "dashed",
     borderWidth: 1,
     borderColor: colors.primary,
-    borderStyle: "dashed",
-    borderRadius: 16,
-    paddingVertical: 14,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  pickLabel: {
-    color: colors.primary,
-    fontWeight: "700",
   },
   limitInfo: {
     color: colors.muted,

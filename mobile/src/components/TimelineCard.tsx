@@ -23,7 +23,6 @@ import {
   spineColors,
   textColors,
 } from "../constants/theme";
-import { useResolvedUri } from "../hooks/useResolvedUri";
 import { AnimatedPressable } from "./AnimatedPressable";
 import type { Memory } from "../types/api";
 
@@ -71,10 +70,9 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
   }));
 
   const firstPhoto = memory.media.find((m) => m.media_type === "photo");
-  const storagePath = firstPhoto
-    ? (firstPhoto.thumbnail_path || firstPhoto.storage_path)
+  const thumbnailUri = firstPhoto
+    ? (firstPhoto.thumbnail_url ?? firstPhoto.url ?? null)
     : null;
-  const { uri: thumbnailUri, onError: handleImageError } = useResolvedUri(storagePath);
 
   const dateStr = useMemo(
     () =>
@@ -105,37 +103,62 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
   );
 
   const displayText = memory.text || FALLBACK_TEXT;
+  const hasPhoto = Boolean(firstPhoto);
 
-  const cardContent = thumbnailUri ? (
-    <View style={styles.card}>
-      <Image
-        source={{ uri: thumbnailUri }}
-        style={StyleSheet.absoluteFillObject}
-        resizeMode="cover"
-        onError={handleImageError}
-      />
-      <LinearGradient colors={gradients.photoOverlay} style={styles.overlayGradient}>
-        <Text style={styles.overlayText} numberOfLines={2}>
-          {displayText}
-        </Text>
-        {metaRow}
-      </LinearGradient>
-    </View>
-  ) : (
-    <LinearGradient
-      colors={isLeft ? gradients.warmA : gradients.warmB}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 1, y: 1 }}
-      style={styles.card}
-    >
-      <View style={styles.noPhotoContent}>
-        <Text style={styles.overlayText} numberOfLines={3}>
-          {displayText}
-        </Text>
-        {metaRow}
+  let cardContent: React.ReactNode;
+  if (hasPhoto && thumbnailUri) {
+    cardContent = (
+      <View style={styles.card}>
+        <Image
+          source={{ uri: thumbnailUri }}
+          style={StyleSheet.absoluteFillObject}
+          resizeMode="cover"
+        />
+        <LinearGradient colors={gradients.photoOverlay} style={styles.overlayGradient}>
+          <Text style={styles.overlayText} numberOfLines={2}>
+            {displayText}
+          </Text>
+          {metaRow}
+        </LinearGradient>
       </View>
-    </LinearGradient>
-  );
+    );
+  } else if (hasPhoto) {
+    cardContent = (
+      <LinearGradient
+        colors={isLeft ? gradients.warmA : gradients.warmB}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.card}
+      >
+        <View style={styles.noPhotoContent}>
+          <View style={styles.failedBadge}>
+            <Ionicons name="image-outline" size={12} color={overlay.text} />
+            <Text style={styles.failedBadgeText}>Fotoğraf yüklenemedi</Text>
+          </View>
+          <Text style={styles.overlayText} numberOfLines={3}>
+            {displayText}
+          </Text>
+          {metaRow}
+        </View>
+      </LinearGradient>
+    );
+  } else {
+    cardContent = (
+      <LinearGradient
+        colors={isLeft ? gradients.warmA : gradients.warmB}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.card}
+      >
+        <View style={styles.noPhotoContent}>
+          <Text style={styles.overlayText} numberOfLines={3}>
+            {displayText}
+          </Text>
+          {metaRow}
+        </View>
+      </LinearGradient>
+    );
+  }
 
   const animatedCard = (
     <Animated.View style={[styles.cardWrapper, animatedCardStyle]}>
@@ -214,6 +237,22 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     backgroundColor: colors.border,
     ...shadows.soft,
+  },
+  failedBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.xs,
+    alignSelf: "flex-start",
+    backgroundColor: "rgba(0,0,0,0.35)",
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.xs,
+    marginBottom: spacing.xs,
+  },
+  failedBadgeText: {
+    color: overlay.text,
+    fontSize: fontSize.xs,
+    fontFamily: fontFamily.uiMedium,
   },
   overlayGradient: {
     position: "absolute",

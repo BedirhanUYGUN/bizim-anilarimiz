@@ -60,7 +60,11 @@ class StoreProtocol(Protocol):
 
     def get_memory(self, user_id: str, memory_id: str) -> dict[str, Any]: ...
 
+    def delete_memory(self, memory_id: str, couple_id: str) -> bool: ...
+
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]: ...
+
+    def add_memory_media(self, user_id: str, memory_id: str, media: list[dict[str, Any]]) -> dict[str, Any]: ...
 
     def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]: ...
 
@@ -277,6 +281,8 @@ class InMemoryStore:
                 "storage_path": item["storage_path"],
                 "media_type": item["media_type"],
                 "thumbnail_path": item.get("thumbnail_path"),
+                "url": item["storage_path"],
+                "thumbnail_url": item.get("thumbnail_path"),
                 "created_at": now,
             }
             for item in payload.get("media", [])
@@ -316,6 +322,13 @@ class InMemoryStore:
     def get_memory(self, user_id: str, memory_id: str) -> dict[str, Any]:
         return self._ensure_memory_access(user_id, memory_id)
 
+    def delete_memory(self, memory_id: str, couple_id: str) -> bool:
+        memory = self.memories.get(memory_id)
+        if not memory or memory["couple_id"] != couple_id:
+            return False
+        del self.memories[memory_id]
+        return True
+
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]:
         memory = self._ensure_memory_access(user_id, memory_id)
         comment = {
@@ -328,6 +341,26 @@ class InMemoryStore:
         memory["comments"].append(comment)
         memory["updated_at"] = utcnow()
         return comment
+
+    def add_memory_media(
+        self, user_id: str, memory_id: str, media: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        memory = self._ensure_memory_access(user_id, memory_id)
+        now = utcnow()
+        for item in media:
+            memory["media"].append(
+                {
+                    "id": generate_id(),
+                    "storage_path": item["storage_path"],
+                    "media_type": item["media_type"],
+                    "thumbnail_path": item.get("thumbnail_path"),
+                    "url": item["storage_path"],
+                    "thumbnail_url": item.get("thumbnail_path"),
+                    "created_at": now,
+                }
+            )
+        memory["updated_at"] = now
+        return memory
 
     def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]:
         memory = self._ensure_memory_access(user_id, memory_id)

@@ -206,6 +206,42 @@ def test_create_memory_with_media(store: InMemoryStore) -> None:
     assert memory["media"][0]["media_type"] == "photo"
     assert memory["media"][1]["media_type"] == "video"
     assert memory["media"][0]["storage_path"] == "memories/abc/photo.jpg"
+    # url alani mobile icin zaten dolu gelmeli (InMemoryStore fallback)
+    assert memory["media"][0]["url"] is not None
+    assert memory["media"][1]["url"] is not None
+
+
+def test_create_memory_media_includes_url_and_thumbnail(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {
+        "text": "Thumbnail test",
+        "media": [
+            {
+                "storage_path": "memories/abc/photo.jpg",
+                "media_type": "photo",
+                "thumbnail_path": "memories/abc/photo_thumb.jpg",
+            },
+            {
+                "storage_path": "memories/abc/photo2.jpg",
+                "media_type": "photo",
+            },
+        ],
+    })
+    assert memory["media"][0]["url"] is not None
+    assert memory["media"][0]["thumbnail_url"] == "memories/abc/photo_thumb.jpg"
+    assert memory["media"][1]["url"] is not None
+    assert memory["media"][1]["thumbnail_url"] is None
+
+
+def test_add_memory_media_includes_url(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Append test", "media": []})
+    updated = store.add_memory_media("alice", memory["id"], [
+        {"storage_path": "memories/abc/new.jpg", "media_type": "photo"},
+    ])
+    appended = updated["media"][-1]
+    assert appended["url"] is not None
+    assert appended["storage_path"] == "memories/abc/new.jpg"
 
 
 def test_create_memory_without_text_or_media_fails(store: InMemoryStore) -> None:
@@ -279,6 +315,48 @@ def test_memory_couple_isolation(store: InMemoryStore) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 4b. Memory Delete
+# ---------------------------------------------------------------------------
+
+def test_delete_memory_success(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "To be deleted", "media": []})
+    couple_id = store.get_active_couple_id("alice")
+
+    result = store.delete_memory(memory["id"], couple_id)
+    assert result is True
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.get_memory("alice", memory["id"])
+    assert exc_info.value.status_code == 404
+
+
+def test_delete_memory_wrong_couple_returns_false(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Private", "media": []})
+
+    store.ensure_profile("charlie", "charlie@example.com", "Charlie")
+    store.ensure_profile("diana", "diana@example.com", "Diana")
+    invite2 = store.create_pair_invite("charlie", "diana@example.com")
+    store.redeem_pair_invite("diana", invite2["code"])
+    other_couple_id = store.get_active_couple_id("charlie")
+
+    result = store.delete_memory(memory["id"], other_couple_id)
+    assert result is False
+
+    # Original memory still accessible to its owners
+    fetched = store.get_memory("alice", memory["id"])
+    assert fetched["id"] == memory["id"]
+
+
+def test_delete_memory_nonexistent_returns_false(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    result = store.delete_memory("nonexistent-id", couple_id)
+    assert result is False
+
+
+# ---------------------------------------------------------------------------
 # 5. Comments
 # ---------------------------------------------------------------------------
 
@@ -339,6 +417,44 @@ def test_delete_memory_media_not_found(store: InMemoryStore) -> None:
     with pytest.raises(HTTPException) as exc_info:
         store.delete_memory_media("alice", memory["id"], "nonexistent-media-id")
     assert exc_info.value.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 5c. Memory Media Append
+# ---------------------------------------------------------------------------
+
+def test_add_memory_media_appends_new_items(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {
+        "text": "Starting with one photo",
+        "media": [
+            {"storage_path": "memories/abc/first.jpg", "media_type": "photo"},
+        ],
+    })
+    assert len(memory["media"]) == 1
+
+    updated = store.add_memory_media("alice", memory["id"], [
+        {"storage_path": "memories/abc/second.jpg", "media_type": "photo"},
+        {"storage_path": "memories/abc/third.mp4", "media_type": "video"},
+    ])
+
+    assert len(updated["media"]) == 3
+    storage_paths = [item["storage_path"] for item in updated["media"]]
+    assert "memories/abc/first.jpg" in storage_paths
+    assert "memories/abc/second.jpg" in storage_paths
+    assert "memories/abc/third.mp4" in storage_paths
+
+
+def test_add_memory_media_rejects_foreign_couple(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Ours", "media": []})
+
+    store.ensure_profile("stranger", "s@e.com", "Stranger")
+    with pytest.raises(HTTPException) as exc_info:
+        store.add_memory_media("stranger", memory["id"], [
+            {"storage_path": "memories/hack/x.jpg", "media_type": "photo"},
+        ])
+    assert exc_info.value.status_code in (403, 404)
 
 
 # ---------------------------------------------------------------------------

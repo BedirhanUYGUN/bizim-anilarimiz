@@ -31,13 +31,37 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [error, setError] = useState<string | null>(null);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
   const bootstrappedUserIdRef = useRef<string | null>(null);
+  const bootstrapInFlightRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
+
+  function ensureBootstrap(nextSession: Session): Promise<void> {
+    const userId = nextSession.user.id;
+    if (bootstrappedUserIdRef.current === userId) {
+      return Promise.resolve();
+    }
+    const inFlight = bootstrapInFlightRef.current;
+    if (inFlight && inFlight.userId === userId) {
+      return inFlight.promise;
+    }
+    const promise = (async () => {
+      try {
+        await syncBackendSession(nextSession);
+        bootstrappedUserIdRef.current = userId;
+      } finally {
+        if (bootstrapInFlightRef.current?.userId === userId) {
+          bootstrapInFlightRef.current = null;
+        }
+      }
+    })();
+    bootstrapInFlightRef.current = { userId, promise };
+    return promise;
+  }
 
   useEffect(() => {
     let mounted = true;
 
     api.setOnUnauthorized(() => signOut());
 
-    supabase.auth.getSession().then(({ data, error: sessionError }) => {
+    supabase.auth.getSession().then(async ({ data, error: sessionError }) => {
       if (!mounted) return;
       if (!supabaseEnabled) {
         setError("EXPO_PUBLIC_SUPABASE_URL ve EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY gerekli.");
@@ -47,11 +71,16 @@ export function AuthProvider({ children }: PropsWithChildren) {
       setError(sessionError?.message ?? null);
       setSession(data.session);
       api.setAccessToken(data.session?.access_token ?? null);
-      if (data.session && bootstrappedUserIdRef.current !== data.session.user.id) {
-        bootstrappedUserIdRef.current = data.session.user.id;
-        void syncBackendSession(data.session);
+      if (data.session) {
+        try {
+          await ensureBootstrap(data.session);
+        } catch (err) {
+          console.warn("initial bootstrap failed:", err);
+        }
       }
-      setLoading(false);
+      if (mounted) {
+        setLoading(false);
+      }
     });
 
     const { data: subscription } = supabase.auth.onAuthStateChange((event, nextSession) => {
@@ -60,12 +89,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
       }
       setSession(nextSession);
       api.setAccessToken(nextSession?.access_token ?? null);
-      if (nextSession && bootstrappedUserIdRef.current !== nextSession.user.id) {
-        bootstrappedUserIdRef.current = nextSession.user.id;
-        void syncBackendSession(nextSession);
-      }
-      if (!nextSession) {
+      if (nextSession) {
+        ensureBootstrap(nextSession).catch((err) => {
+          console.warn("bootstrap failed:", err);
+        });
+      } else {
         bootstrappedUserIdRef.current = null;
+        bootstrapInFlightRef.current = null;
       }
     });
 
@@ -114,19 +144,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
     };
   }, []);
 
-  async function syncBackendSession(nextSession: Session) {
-    try {
-      await api.bootstrapSession({
-        access_token: nextSession.access_token,
-        user_id: nextSession.user.id,
-        email: nextSession.user.email ?? undefined,
-        full_name:
-          (nextSession.user.user_metadata?.full_name as string | undefined) ??
-          (nextSession.user.user_metadata?.name as string | undefined),
-      });
-    } catch (err) {
-      console.warn("syncBackendSession failed:", err);
-    }
+  async function syncBackendSession(nextSession: Session): Promise<void> {
+    await api.bootstrapSession({
+      access_token: nextSession.access_token,
+      user_id: nextSession.user.id,
+      email: nextSession.user.email ?? undefined,
+      full_name:
+        (nextSession.user.user_metadata?.full_name as string | undefined) ??
+        (nextSession.user.user_metadata?.name as string | undefined),
+    });
   }
 
   function translateAuthError(message: string): string {
@@ -151,13 +177,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
       throw new Error("Supabase mobile env değerleri eksik.");
     }
     setError(null);
-    const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+    const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
     if (signInError) {
       const friendly = translateAuthError(signInError.message);
       setError(friendly);
       throw new Error(friendly);
     }
-    // session + backend bootstrap onAuthStateChange ile otomatik akar
+    if (data.session) {
+      await ensureBootstrap(data.session);
+    }
   }
 
   async function signUp(email: string, password: string): Promise<SignUpResult> {
@@ -172,7 +200,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       throw new Error(friendly);
     }
     if (data.session) {
-      // session + backend bootstrap onAuthStateChange ile otomatik akar
+      await ensureBootstrap(data.session);
       return { status: "signed_in" };
     }
     return { status: "confirm_email" };
@@ -210,6 +238,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
   async function signOut() {
     setError(null);
     setPasswordRecoveryMode(false);
+    bootstrappedUserIdRef.current = null;
+    bootstrapInFlightRef.current = null;
     if (supabaseEnabled) {
       await supabase.auth.signOut();
     }

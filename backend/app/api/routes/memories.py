@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.api.deps import get_current_user_id, get_data_store
 from app.schemas.common import MessageResponse
@@ -9,6 +9,7 @@ from app.schemas.memory import (
     MemoryCommentResponse,
     MemoryCreateRequest,
     MemoryMapPoint,
+    MemoryMediaAppendRequest,
     MemoryResponse,
     UploadPresignRequest,
     UploadPresignResponse,
@@ -102,6 +103,20 @@ async def get_memory(
     return MemoryResponse.model_validate(store.get_memory(user_id, memory_id))
 
 
+@router.delete("/memories/{memory_id}", status_code=204)
+async def delete_memory(
+    memory_id: str,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> Response:
+    couple_id = store.get_active_couple_id(user_id)
+    if not couple_id:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    if not store.delete_memory(memory_id, couple_id):
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    return Response(status_code=204)
+
+
 @router.post("/memories/{memory_id}/comments", response_model=MemoryCommentResponse)
 async def add_memory_comment(
     memory_id: str,
@@ -110,6 +125,19 @@ async def add_memory_comment(
     store: StoreProtocol = Depends(get_data_store),
 ) -> MemoryCommentResponse:
     return MemoryCommentResponse.model_validate(store.add_comment(user_id, memory_id, payload.body))
+
+
+@router.post("/memories/{memory_id}/media", response_model=MemoryResponse)
+async def add_memory_media(
+    memory_id: str,
+    payload: MemoryMediaAppendRequest,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> MemoryResponse:
+    media_payload = [item.model_dump() for item in payload.media]
+    return MemoryResponse.model_validate(
+        store.add_memory_media(user_id, memory_id, media_payload)
+    )
 
 
 @router.delete("/memories/{memory_id}/media/{media_id}", response_model=MessageResponse)

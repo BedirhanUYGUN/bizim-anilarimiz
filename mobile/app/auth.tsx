@@ -7,16 +7,16 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
 
-import { AnimatedPressable } from "../src/components/AnimatedPressable";
 import { FloatingHearts } from "../src/components/animated/FloatingHearts";
 import { PulsingHeart } from "../src/components/animated/PulsingHeart";
 import { SkeletonLoader } from "../src/components/animated/SkeletonLoader";
 import { GlassmorphicCard } from "../src/components/animated/GlassmorphicCard";
+import { Button } from "../src/components/ui/Button";
+import { TextField } from "../src/components/ui/TextField";
+import { SegmentedControl } from "../src/components/ui/SegmentedControl";
 import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
 import { isValidEmail, isValidPassword } from "../src/utils/validation";
@@ -96,24 +96,14 @@ export default function AuthScreen() {
           </View>
 
           <GlassmorphicCard title={mode === "signIn" ? "Giriş" : "Kayıt"}>
-            <View style={styles.modeToggle}>
-              <Pressable
-                onPress={() => switchMode("signIn")}
-                style={[styles.modeTab, mode === "signIn" ? styles.modeTabActive : null]}
-              >
-                <Text style={[styles.modeLabel, mode === "signIn" ? styles.modeLabelActive : null]}>
-                  Giriş Yap
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => switchMode("signUp")}
-                style={[styles.modeTab, mode === "signUp" ? styles.modeTabActive : null]}
-              >
-                <Text style={[styles.modeLabel, mode === "signUp" ? styles.modeLabelActive : null]}>
-                  Hesap Oluştur
-                </Text>
-              </Pressable>
-            </View>
+            <SegmentedControl
+              options={[
+                { label: "Giriş Yap", value: "signIn" },
+                { label: "Hesap Oluştur", value: "signUp" },
+              ]}
+              value={mode}
+              onChange={switchMode}
+            />
 
             <Text style={styles.text}>
               {mode === "signIn"
@@ -121,32 +111,37 @@ export default function AuthScreen() {
                 : "Yeni hesap oluşturmak için e-posta ve şifre gir."}
             </Text>
 
-            <TextInput
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="email-address"
+            <TextField
+              value={email}
               onChangeText={setEmail}
               placeholder="mail@ornek.com"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              value={email}
-            />
-
-            <TextInput
+              keyboardType="email-address"
               autoCapitalize="none"
               autoCorrect={false}
-              secureTextEntry
-              onChangeText={setPassword}
-              placeholder="Şifre (en az 6 karakter)"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              value={password}
+              icon="mail-outline"
+              error={validationError && !password ? validationError : undefined}
             />
 
-            <AnimatedPressable onPress={handleSubmit} style={styles.primaryButton}>
-              <Ionicons name={submitIcon} size={18} color="#fff" style={styles.buttonIcon} />
-              <Text style={styles.primaryLabel}>{submitLabel}</Text>
-            </AnimatedPressable>
+            <TextField
+              value={password}
+              onChangeText={setPassword}
+              placeholder="Şifre (en az 6 karakter)"
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              icon="lock-closed-outline"
+              error={validationError && password ? validationError : undefined}
+            />
+
+            <Button
+              label={submitLabel}
+              onPress={handleSubmit}
+              variant="primary"
+              size="lg"
+              fullWidth
+              loading={loading}
+              icon={submitIcon}
+            />
 
             {mode === "signIn" ? (
               <Pressable onPress={() => router.push("/forgot-password")} style={styles.forgotLink}>
@@ -155,7 +150,6 @@ export default function AuthScreen() {
             ) : null}
 
             {loading ? <SkeletonLoader variant="text" /> : null}
-            {validationError ? <Text style={styles.validationError}>{validationError}</Text> : null}
             {error ? <Text style={styles.error}>{error}</Text> : null}
             {status ? <Text style={styles.status}>{status}</Text> : null}
           </GlassmorphicCard>
@@ -198,60 +192,9 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: colors.primary,
   },
-  modeToggle: {
-    flexDirection: "row",
-    backgroundColor: colors.background,
-    borderRadius: 14,
-    padding: 4,
-    gap: 4,
-  },
-  modeTab: {
-    flex: 1,
-    paddingVertical: 10,
-    alignItems: "center",
-    borderRadius: 10,
-  },
-  modeTabActive: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  modeLabel: {
-    color: colors.muted,
-    fontWeight: "600",
-  },
-  modeLabelActive: {
-    color: colors.primary,
-    fontWeight: "700",
-  },
   text: {
     color: colors.muted,
     lineHeight: 22,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: "#fff",
-    borderRadius: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    color: colors.text,
-  },
-  primaryButton: {
-    backgroundColor: colors.primary,
-    borderRadius: 16,
-    paddingVertical: 14,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  primaryLabel: {
-    color: "#fff",
-    fontWeight: "700",
-  },
-  buttonIcon: {
-    marginTop: 1,
   },
   forgotLink: {
     alignItems: "center",
@@ -263,10 +206,6 @@ const styles = StyleSheet.create({
   },
   status: {
     color: colors.text,
-  },
-  validationError: {
-    color: colors.primary,
-    fontWeight: "600",
   },
   error: {
     color: "#b42318",

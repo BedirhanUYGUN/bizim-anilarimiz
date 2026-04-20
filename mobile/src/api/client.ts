@@ -99,6 +99,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(response.status, detail);
   }
 
+  if (response.status === 204) {
+    return undefined as unknown as T;
+  }
+
   return response.json() as Promise<T>;
 }
 
@@ -266,10 +270,22 @@ export const api = {
   getMemory(id: string) {
     return request<Memory>(`/memories/${id}`);
   },
+  deleteMemory(id: string) {
+    return request<void>(`/memories/${id}`, { method: "DELETE" });
+  },
   addComment(memoryId: string, body: string) {
     return request<MemoryComment>(`/memories/${memoryId}/comments`, {
       method: "POST",
       body: JSON.stringify({ body }),
+    });
+  },
+  addMemoryMedia(
+    memoryId: string,
+    media: Array<{ storage_path: string; media_type: "photo" | "video"; thumbnail_path?: string | null }>,
+  ) {
+    return request<Memory>(`/memories/${memoryId}/media`, {
+      method: "POST",
+      body: JSON.stringify({ media }),
     });
   },
   deleteMemoryMedia(memoryId: string, mediaId: string) {

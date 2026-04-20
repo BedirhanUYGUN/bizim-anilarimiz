@@ -46,9 +46,11 @@ export const spacing = {
 } as const;
 
 export const radius = {
+  xs: 8,
   sm: 12,
   md: 20,
   lg: 28,
+  xl: 28,
   pill: 999,
 } as const;
 
@@ -134,3 +136,120 @@ export const shadows = {
     elevation: 2,
   },
 };
+
+export const elevation = {
+  level0: {},
+  level1: {
+    shadowColor: "#000",
+    shadowOpacity: 0.06,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  level2: {
+    shadowColor: "#000",
+    shadowOpacity: 0.09,
+    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  level3: {
+    shadowColor: "#000",
+    shadowOpacity: 0.12,
+    shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  level4: {
+    shadowColor: "#000",
+    shadowOpacity: 0.18,
+    shadowOffset: { width: 0, height: 10 },
+    shadowRadius: 20,
+    elevation: 16,
+  },
+} as const;
+
+export const motion = {
+  duration: {
+    instant: 120,
+    fast: 200,
+    normal: 300,
+    slow: 500,
+  },
+  easing: {
+    standard: "ease-in-out" as const,
+    decelerate: "ease-out" as const,
+    accelerate: "ease-in" as const,
+    emphasized: "cubic-bezier(0.2, 0, 0, 1)" as const,
+  },
+} as const;
+
+export const haptics = {
+  selection: "selection",
+  impactLight: "impactLight",
+  impactMedium: "impactMedium",
+  success: "success",
+  warning: "warning",
+  error: "error",
+} as const;
+
+export const zIndex = {
+  base: 0,
+  card: 10,
+  fab: 40,
+  sheet: 80,
+  toast: 90,
+  dialog: 100,
+  viewer: 110,
+} as const;
+
+export const hitSlop = {
+  sm: 8,
+  md: 12,
+} as const;
+
+export const opacity = {
+  disabled: 0.55,
+  pressed: 0.85,
+  overlay: 0.35,
+} as const;
+
+export const buttonTokens = {
+  primary: {
+    bg: colors.primary,
+    bgPressed: "#c45555",
+    fg: "#ffffff",
+    border: "transparent",
+    borderPressed: "transparent",
+  },
+  secondary: {
+    bg: colors.surface,
+    bgPressed: colors.background,
+    fg: colors.secondary,
+    border: colors.secondary,
+    borderPressed: colors.secondary,
+  },
+  ghost: {
+    bg: "transparent",
+    bgPressed: "rgba(217, 102, 102, 0.08)",
+    fg: colors.primary,
+    border: "transparent",
+    borderPressed: "transparent",
+  },
+  danger: {
+    bg: colors.errorLight,
+    bgPressed: "#fee2e2",
+    fg: "#b42318",
+    border: colors.errorBorder,
+    borderPressed: "#fca5a5",
+  },
+  warm: {
+    bg: colors.primary,
+    bgPressed: colors.accent,
+    fg: "#ffffff",
+    border: "transparent",
+    borderPressed: "transparent",
+    gradientStart: colors.primary,
+    gradientEnd: colors.accent,
+  },
+} as const;

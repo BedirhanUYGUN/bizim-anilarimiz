@@ -21,6 +21,9 @@ import {
   registerForPushNotifications,
   addNotificationResponseListener,
 } from "../src/lib/notifications";
+import { DialogProvider } from "../src/components/ui/dialog/DialogProvider";
+import { SheetProvider } from "../src/components/ui/sheet/SheetProvider";
+import { ToastHost } from "../src/components/ui/toast/ToastHost";
 
 SplashScreen.preventAutoHideAsync().catch(() => {
   /* ignore — splash may already be hidden */
@@ -105,9 +108,14 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <AuthProvider>
-        {uiReady ? <AppContent /> : null}
-      </AuthProvider>
+      <SheetProvider>
+        <AuthProvider>
+          <DialogProvider>
+            {uiReady ? <AppContent /> : null}
+            <ToastHost />
+          </DialogProvider>
+        </AuthProvider>
+      </SheetProvider>
     </GestureHandlerRootView>
   );
 }

@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 
 import { api, ApiError } from "../../src/api/client";
-import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { GlassmorphicCard } from "../../src/components/animated/GlassmorphicCard";
 import { AnimatedCounter } from "../../src/components/animated/AnimatedCounter";
@@ -13,6 +12,11 @@ import { PulsingHeart } from "../../src/components/animated/PulsingHeart";
 import { ConfettiHearts } from "../../src/components/animated/ConfettiHearts";
 import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
 import { FloatingHearts } from "../../src/components/animated/FloatingHearts";
+import { Button } from "../../src/components/ui/Button";
+import { IconButton } from "../../src/components/ui/IconButton";
+import { TextField } from "../../src/components/ui/TextField";
+import { ListRow } from "../../src/components/ui/ListRow";
+import { useToast } from "../../src/components/ui/toast/useToast";
 import { colors } from "../../src/constants/theme";
 import type { Dashboard, DailyQuestion, DailyQuestionResults } from "../../src/types/api";
 
@@ -25,6 +29,7 @@ function countdownBorderColor(category: string): string {
 }
 
 export default function DashboardScreen() {
+  const toast = useToast();
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [question, setQuestion] = useState<DailyQuestion | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,7 +44,6 @@ export default function DashboardScreen() {
 
   // Nudge state
   const [nudgeSending, setNudgeSending] = useState(false);
-  const [nudgeMessage, setNudgeMessage] = useState("");
 
   // Confetti state
   const [showConfetti, setShowConfetti] = useState(false);
@@ -100,13 +104,15 @@ export default function DashboardScreen() {
   async function handleSendNudge() {
     try {
       setNudgeSending(true);
-      setNudgeMessage("");
       const nudge = await api.sendNudge();
-      setNudgeMessage(nudge.body);
+      toast.show({ tone: "success", title: nudge.body });
       setShowConfetti(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (err) {
-      setNudgeMessage(err instanceof ApiError ? err.detail : "Gönderilemedi.");
+      toast.show({
+        tone: "error",
+        title: err instanceof ApiError ? err.detail : "Gönderilemedi.",
+      });
     } finally {
       setNudgeSending(false);
     }
@@ -154,23 +160,23 @@ export default function DashboardScreen() {
     return (
       <>
         <Text style={styles.question}>{question.prompt}</Text>
-        <TextInput
-          style={styles.answerInput}
-          placeholder="Cevabını yaz..."
-          placeholderTextColor={colors.muted}
+        <TextField
           value={answer}
           onChangeText={setAnswer}
+          placeholder="Cevabını yaz..."
           multiline
+          error={answerError || undefined}
         />
-        {answerError ? <Text style={styles.errorText}>{answerError}</Text> : null}
-        <AnimatedPressable
-          style={[styles.submitButton, submitting && styles.disabled]}
+        <Button
+          label={submitting ? "Gönderiliyor..." : "Cevapla"}
           onPress={handleSubmitAnswer}
-          disabled={submitting}
-        >
-          <Ionicons name="send" size={16} color="#fff" />
-          <Text style={styles.submitLabel}>{submitting ? "Gönderiliyor..." : "Cevapla"}</Text>
-        </AnimatedPressable>
+          variant="primary"
+          size="md"
+          fullWidth
+          loading={submitting}
+          icon="send"
+          iconPosition="right"
+        />
       </>
     );
   }
@@ -189,11 +195,15 @@ export default function DashboardScreen() {
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <FloatingHearts count={3} maxOpacity={0.08} />
 
-      {/* Profile link */}
-      <AnimatedPressable onPress={() => router.push("/profile")} style={styles.profileLink}>
-        <Ionicons name="person-circle-outline" size={18} color={colors.primary} />
-        <Text style={styles.profileLinkLabel}>Profil</Text>
-      </AnimatedPressable>
+      <View style={styles.profileRow}>
+        <IconButton
+          icon="person-circle-outline"
+          size="md"
+          variant="tinted"
+          tone="primary"
+          onPress={() => router.push("/profile")}
+        />
+      </View>
 
       {dashboardError ? (
         <ErrorBanner message={dashboardError} onRetry={loadData} />
@@ -208,10 +218,14 @@ export default function DashboardScreen() {
             ) : (
               <>
                 <Text style={styles.bigNumber}>—</Text>
-                <AnimatedPressable onPress={() => router.push("/profile")} style={styles.linkButton}>
-                  <Ionicons name="settings-outline" size={16} color={colors.primary} />
-                  <Text style={styles.linkLabel}>Profil sayfasından ilişki tarihini ayarlayın</Text>
-                </AnimatedPressable>
+                <Button
+                  label="Profil sayfasından ilişki tarihini ayarlayın"
+                  onPress={() => router.push("/profile")}
+                  variant="ghost"
+                  size="sm"
+                  icon="settings-outline"
+                  style={styles.linkBtn}
+                />
               </>
             )}
             <Text style={styles.text}>Yıldönümü ve özel günler bu panelden geri sayım kartları üretir.</Text>
@@ -224,30 +238,27 @@ export default function DashboardScreen() {
           {/* Nudge */}
           <GlassmorphicCard title="Seni Düşünüyorum" delay={160}>
             <Text style={styles.text}>Partnerine küçük bir hatırlatma gönder.</Text>
-            <AnimatedPressable
-              style={[styles.nudgeButton, nudgeSending && styles.disabled]}
+            <Button
+              label={nudgeSending ? "Gönderiliyor..." : "Seni Düşünüyorum"}
               onPress={handleSendNudge}
-              disabled={nudgeSending}
-            >
-              <Ionicons name="heart" size={18} color={colors.text} />
-              <Text style={styles.nudgeLabel}>
-                {nudgeSending ? "Gönderiliyor..." : "Seni Düşünüyorum"}
-              </Text>
-            </AnimatedPressable>
-            {nudgeMessage ? <Text style={styles.nudgeMessage}>{nudgeMessage}</Text> : null}
+              variant="warm"
+              size="md"
+              fullWidth
+              loading={nudgeSending}
+              icon="heart"
+            />
             <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
           </GlassmorphicCard>
 
           <GlassmorphicCard title="Özel Günler" delay={240}>
             {dashboard?.next_countdowns?.length ? (
               dashboard.next_countdowns.map((item) => (
-                <View
+                <ListRow
                   key={`${item.title}-${item.event_date}`}
-                  style={[styles.countdownRow, { borderLeftColor: countdownBorderColor(item.category), borderLeftWidth: 3 }]}
-                >
-                  <Text style={styles.countdownTitle}>{item.title}</Text>
-                  <AnimatedCounter value={item.days_until} suffix=" gün" textStyle={styles.countdownValue} />
-                </View>
+                  title={item.title}
+                  trailing={<AnimatedCounter value={item.days_until} suffix=" gün" textStyle={styles.countdownValue} />}
+                  style={{ ...styles.countdownRow, borderLeftColor: countdownBorderColor(item.category) }}
+                />
               ))
             ) : (
               <View style={styles.emptyCountdown}>
@@ -255,18 +266,26 @@ export default function DashboardScreen() {
                 <Text style={styles.text}>Henüz özel gün eklenmemiş.</Text>
               </View>
             )}
-            <AnimatedPressable onPress={() => router.push("/special-dates")} style={styles.linkButton}>
-              <Ionicons name="calendar-outline" size={16} color={colors.primary} />
-              <Text style={styles.linkLabel}>Özel Günleri Yönet</Text>
-            </AnimatedPressable>
+            <Button
+              label="Özel Günleri Yönet"
+              onPress={() => router.push("/special-dates")}
+              variant="ghost"
+              size="sm"
+              icon="calendar-outline"
+              style={styles.linkBtn}
+            />
           </GlassmorphicCard>
 
           <GlassmorphicCard title="Zaman Kapsülleri" delay={320}>
             <Text style={styles.text}>Geleceğe mesaj bırak, zamanı gelince aç.</Text>
-            <AnimatedPressable onPress={() => router.push("/capsules")} style={styles.linkButton}>
-              <Ionicons name="lock-closed-outline" size={16} color={colors.primary} />
-              <Text style={styles.linkLabel}>Kapsülleri Gör</Text>
-            </AnimatedPressable>
+            <Button
+              label="Kapsülleri Gör"
+              onPress={() => router.push("/capsules")}
+              variant="ghost"
+              size="sm"
+              icon="lock-closed-outline"
+              style={styles.linkBtn}
+            />
           </GlassmorphicCard>
         </>
       )}
@@ -284,28 +303,8 @@ const styles = StyleSheet.create({
     paddingBottom: 90,
     gap: 16,
   },
-  center: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    backgroundColor: colors.background,
-  },
-  // Profile link
-  profileLink: {
+  profileRow: {
     alignSelf: "flex-end",
-    paddingVertical: 6,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  profileLinkLabel: {
-    color: colors.primary,
-    fontWeight: "700",
-    fontSize: 13,
   },
   bigNumber: {
     color: colors.primary,
@@ -331,41 +330,11 @@ const styles = StyleSheet.create({
     color: colors.primary,
     fontWeight: "600",
   },
-  // F3.1 — Answer UI
-  answerInput: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: "#fff",
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    color: colors.text,
-    fontSize: 15,
-    minHeight: 60,
-    textAlignVertical: "top",
-  },
-  submitButton: {
-    backgroundColor: colors.primary,
-    borderRadius: 14,
-    paddingVertical: 12,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  submitLabel: {
-    color: "#fff",
-    fontWeight: "700",
-  },
-  disabled: {
-    opacity: 0.6,
-  },
   waitingText: {
     color: colors.accent,
     fontWeight: "600",
     fontStyle: "italic",
   },
-  // F3.1 — Reveal
   revealRow: {
     flexDirection: "row",
     gap: 10,
@@ -389,39 +358,11 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 22,
   },
-  // Nudge
-  nudgeButton: {
-    backgroundColor: colors.accent,
-    borderRadius: 14,
-    paddingVertical: 12,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 8,
-  },
-  nudgeLabel: {
-    color: colors.text,
-    fontWeight: "700",
-  },
-  nudgeMessage: {
-    color: colors.secondary,
-    fontWeight: "600",
-    textAlign: "center",
-    fontStyle: "italic",
-  },
-  // F4.2 — Countdown
   countdownRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: 10,
+    borderLeftWidth: 3,
     paddingLeft: 12,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
-  },
-  countdownTitle: {
-    color: colors.text,
-    fontWeight: "600",
   },
   countdownValue: {
     color: colors.secondary,
@@ -432,17 +373,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  // Shared link button
-  linkButton: {
-    paddingVertical: 10,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 6,
-  },
-  linkLabel: {
-    color: colors.primary,
-    fontWeight: "700",
-    fontSize: 14,
+  linkBtn: {
+    alignSelf: "center",
   },
 });

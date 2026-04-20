@@ -1,7 +1,19 @@
+import { StyleSheet } from "react-native";
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { BlurView } from "expo-blur";
 
-import { colors } from "../../src/constants/theme";
+import { colors, radius } from "../../src/constants/theme";
+
+function TabBarBackground() {
+  return (
+    <BlurView
+      intensity={60}
+      tint="light"
+      style={StyleSheet.absoluteFillObject}
+    />
+  );
+}
 
 export default function TabsLayout() {
   return (
@@ -9,9 +21,9 @@ export default function TabsLayout() {
       screenOptions={{
         headerStyle: { backgroundColor: colors.background },
         tabBarStyle: {
-          backgroundColor: colors.surface,
-          borderTopLeftRadius: 24,
-          borderTopRightRadius: 24,
+          backgroundColor: "transparent",
+          borderTopLeftRadius: radius.md,
+          borderTopRightRadius: radius.md,
           borderTopWidth: 0,
           height: 70,
           paddingBottom: 8,
@@ -22,9 +34,12 @@ export default function TabsLayout() {
           shadowOffset: { width: 0, height: -4 },
           shadowRadius: 12,
           elevation: 8,
+          overflow: "hidden",
         },
         tabBarLabelStyle: { fontSize: 11, fontWeight: "600" },
         tabBarActiveTintColor: colors.primary,
+        tabBarInactiveTintColor: colors.muted,
+        tabBarBackground: () => <TabBarBackground />,
       }}
     >
       <Tabs.Screen
