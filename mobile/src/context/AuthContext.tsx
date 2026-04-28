@@ -5,7 +5,12 @@ import * as Linking from "expo-linking";
 import { api } from "../api/client";
 import { supabase, supabaseEnabled } from "../lib/supabase";
 
-const PASSWORD_RESET_REDIRECT = "bizimanilarimiz://reset-password";
+const PASSWORD_RESET_WEB_URL =
+  "https://bizimanilarimiz.example.com/reset-password";
+
+function buildPasswordResetRedirect(): string {
+  return PASSWORD_RESET_WEB_URL;
+}
 
 export type SignUpResult =
   | { status: "signed_in" }
@@ -212,7 +217,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
     setError(null);
     const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: PASSWORD_RESET_REDIRECT,
+      redirectTo: buildPasswordResetRedirect(),
     });
     if (resetError) {
       const friendly = translateAuthError(resetError.message);
