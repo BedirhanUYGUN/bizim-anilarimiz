@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 
 import { api, ApiError } from "../../src/api/client";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
@@ -17,7 +18,7 @@ import { IconButton } from "../../src/components/ui/IconButton";
 import { TextField } from "../../src/components/ui/TextField";
 import { ListRow } from "../../src/components/ui/ListRow";
 import { useToast } from "../../src/components/ui/toast/useToast";
-import { colors } from "../../src/constants/theme";
+import { colors, spacing } from "../../src/constants/theme";
 import type { Dashboard, DailyQuestion, DailyQuestionResults } from "../../src/types/api";
 
 function countdownBorderColor(category: string): string {
@@ -29,6 +30,7 @@ function countdownBorderColor(category: string): string {
 }
 
 export default function DashboardScreen() {
+  const tabBarHeight = useBottomTabBarHeight();
   const toast = useToast();
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [question, setQuestion] = useState<DailyQuestion | null>(null);
@@ -183,7 +185,10 @@ export default function DashboardScreen() {
 
   if (loading) {
     return (
-      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <ScrollView
+        style={styles.screen}
+        contentContainerStyle={[styles.content, { paddingBottom: tabBarHeight + spacing.lg }]}
+      >
         <SkeletonLoader variant="card" style={{ marginBottom: 8 }} />
         <SkeletonLoader variant="card" style={{ marginBottom: 8 }} />
         <SkeletonLoader variant="card" />
@@ -192,7 +197,10 @@ export default function DashboardScreen() {
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={[styles.content, { paddingBottom: tabBarHeight + spacing.lg }]}
+    >
       <FloatingHearts count={3} maxOpacity={0.08} />
 
       <View style={styles.profileRow}>
@@ -300,7 +308,6 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
-    paddingBottom: 90,
     gap: 16,
   },
   profileRow: {

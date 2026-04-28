@@ -2,6 +2,7 @@ import { StyleSheet } from "react-native";
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { BlurView } from "expo-blur";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { colors, radius } from "../../src/constants/theme";
 
@@ -16,6 +17,12 @@ function TabBarBackground() {
 }
 
 export default function TabsLayout() {
+  const insets = useSafeAreaInsets();
+  // Gesture-nav cihazlarda insets.bottom > 0 — gesture çizgisinin üzerine binmesin.
+  // 3-button immersive modda insets.bottom = 0 — minimum 8 px padding korunur.
+  const tabPaddingBottom = Math.max(8, insets.bottom);
+  const tabBarHeight = 70 + Math.max(0, insets.bottom);
+
   return (
     <Tabs
       screenOptions={{
@@ -25,8 +32,8 @@ export default function TabsLayout() {
           borderTopLeftRadius: radius.md,
           borderTopRightRadius: radius.md,
           borderTopWidth: 0,
-          height: 70,
-          paddingBottom: 8,
+          height: tabBarHeight,
+          paddingBottom: tabPaddingBottom,
           paddingTop: 8,
           position: "absolute",
           shadowColor: "#000",

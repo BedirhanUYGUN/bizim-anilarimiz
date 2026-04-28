@@ -1,10 +1,12 @@
 import { useEffect, useRef } from "react";
+import { Platform, AppState, type AppStateStatus } from "react-native";
 import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import { useFonts } from "expo-font";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import type { Subscription } from "expo-notifications";
+import * as NavigationBar from "expo-navigation-bar";
 import {
   Fraunces_400Regular,
   Fraunces_400Regular_Italic,
@@ -105,6 +107,34 @@ export default function RootLayout() {
       });
     }
   }, [uiReady]);
+
+  // Android sticky-immersive: sistem nav bar gizli, alttan kaydırınca geçici overlay olarak görünür.
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+
+    async function applyImmersive() {
+      try {
+        await NavigationBar.setBehaviorAsync("overlay-swipe");
+        await NavigationBar.setVisibilityAsync("hidden");
+        await NavigationBar.setPositionAsync("absolute");
+        await NavigationBar.setBackgroundColorAsync("#00000000");
+      } catch {
+        /* OEM/API uyumsuzluğu — sessiz fallback */
+      }
+    }
+
+    applyImmersive();
+
+    // Uygulama foreground'a döndüğünde nav bar gizliliğini yeniden uygula.
+    function handleAppStateChange(nextState: AppStateStatus) {
+      if (nextState === "active") {
+        applyImmersive();
+      }
+    }
+
+    const subscription = AppState.addEventListener("change", handleAppStateChange);
+    return () => subscription.remove();
+  }, []);
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

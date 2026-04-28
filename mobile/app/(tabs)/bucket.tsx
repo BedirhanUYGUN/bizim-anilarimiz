@@ -14,7 +14,7 @@ import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { Button } from "../../src/components/ui/Button";
 import { Chip } from "../../src/components/ui/Chip";
 import { Sheet } from "../../src/components/ui/sheet/Sheet";
-import { colors } from "../../src/constants/theme";
+import { colors, spacing } from "../../src/constants/theme";
 import type { BucketItem, Memory } from "../../src/types/api";
 
 export default function BucketScreen() {
@@ -171,7 +171,7 @@ export default function BucketScreen() {
   return (
     <View style={styles.screen}>
       <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: tabBarHeight + spacing.lg }]}>
         <Text style={styles.heading}>Bucket List</Text>
 
         {error ? <ErrorBanner message={error} onRetry={loadItems} /> : null}
@@ -352,7 +352,7 @@ export default function BucketScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { padding: 20, gap: 14, paddingBottom: 100 },
+  content: { padding: 20, gap: 14 },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },
   mutedText: { color: colors.muted, lineHeight: 22 },
   errorText: { color: colors.primary, fontWeight: "600" },

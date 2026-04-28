@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { Link, router, useFocusEffect } from "expo-router";
 import { StyleSheet, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 import Animated, {
   Extrapolation,
   interpolate,
@@ -30,6 +31,7 @@ import type { Memory } from "../../src/types/api";
 const HEADER_HEIGHT = 120;
 
 export default function FeedScreen() {
+  const tabBarHeight = useBottomTabBarHeight();
   const [memories, setMemories] = useState<Memory[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -87,7 +89,7 @@ export default function FeedScreen() {
     <View style={styles.screen}>
       <Animated.ScrollView
         style={styles.scroll}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingBottom: tabBarHeight + spacing.lg }]}
         onScroll={scrollHandler}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
@@ -170,7 +172,6 @@ const styles = StyleSheet.create({
   },
   content: {
     paddingTop: spacing.lg,
-    paddingBottom: spacing.xxxl + spacing.lg,
   },
   header: {
     paddingHorizontal: spacing.lg,
