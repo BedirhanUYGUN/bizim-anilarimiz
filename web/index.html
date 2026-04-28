@@ -9,6 +9,14 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,600;1,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="assets/styles.css" />
+  <script>
+    (function () {
+      var hash = window.location.hash || "";
+      if (hash.indexOf("access_token=") !== -1 || hash.indexOf("type=recovery") !== -1) {
+        window.location.replace("/reset-password" + hash);
+      }
+    })();
+  </script>
 </head>
 <body>
   <header class="hero">
