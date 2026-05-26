@@ -2,6 +2,7 @@ import { useState } from "react";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { Image, ScrollView, StyleSheet, Text, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../src/api/client";
@@ -218,7 +219,12 @@ export default function CreateMemoryScreen() {
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.scrollContent}>
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        contentInsetAdjustmentBehavior="automatic"
+      >
       <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
 
       <View style={styles.topRow}>
@@ -290,7 +296,8 @@ export default function CreateMemoryScreen() {
           icon={uploading ? "cloud-upload-outline" : "save-outline"}
         />
       </GlassmorphicCard>
-    </ScrollView>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
@@ -298,6 +305,9 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  scroll: {
+    flex: 1,
   },
   scrollContent: {
     padding: 24,

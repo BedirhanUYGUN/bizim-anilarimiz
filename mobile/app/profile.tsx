@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { api, ApiError } from "../src/api/client";
 import { AnimatedCounter } from "../src/components/animated/AnimatedCounter";
@@ -140,24 +141,29 @@ export default function ProfileScreen() {
 
   if (loading) {
     return (
-      <View style={[styles.center, styles.content]}>
+      <SafeAreaView style={[styles.center, styles.content]} edges={["top", "bottom"]}>
         <SkeletonLoader variant="circle" height={64} />
         <SkeletonLoader variant="card" style={{ marginTop: 16 }} />
         <SkeletonLoader variant="card" style={{ marginTop: 12 }} />
-      </View>
+      </SafeAreaView>
     );
   }
 
   if (error && !profile) {
     return (
-      <View style={styles.center}>
+      <SafeAreaView style={styles.center} edges={["top", "bottom"]}>
         <ErrorBanner message={error} onRetry={loadData} />
-      </View>
+      </SafeAreaView>
     );
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        contentInsetAdjustmentBehavior="automatic"
+      >
       <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
         <Ionicons name="chevron-back" size={20} color={colors.primary} />
         <Text style={styles.backLabel}>Geri</Text>
@@ -334,12 +340,14 @@ export default function ProfileScreen() {
           </AnimatedPressable>
         </GlassmorphicCard>
       ) : null}
-    </ScrollView>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
+  scroll: { flex: 1 },
   content: { padding: 20, gap: 16, paddingBottom: 40 },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background, padding: 20 },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },

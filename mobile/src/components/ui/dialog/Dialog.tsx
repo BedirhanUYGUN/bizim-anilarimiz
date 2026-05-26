@@ -1,5 +1,6 @@
 import { Modal, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ZoomIn, ZoomOut } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { colors, elevation, opacity, radius, spacing, zIndex } from "../../../constants/theme";
 import { Button } from "../Button";
@@ -22,10 +23,18 @@ type Props = {
 };
 
 export function Dialog({ isOpen, onClose, title, description, tone = "default", primaryAction, secondaryAction }: Props) {
+  const insets = useSafeAreaInsets();
+
   return (
     <Modal visible={isOpen} transparent animationType="none" onRequestClose={onClose}>
       <Animated.View
-        style={styles.backdrop}
+        style={[
+          styles.backdrop,
+          {
+            paddingTop: spacing.lg + insets.top,
+            paddingBottom: spacing.lg + insets.bottom,
+          },
+        ]}
         entering={FadeIn.duration(180)}
         exiting={FadeOut.duration(180)}
       >

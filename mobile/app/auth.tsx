@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { FloatingHearts } from "../src/components/animated/FloatingHearts";
 import { PulsingHeart } from "../src/components/animated/PulsingHeart";
@@ -78,13 +79,14 @@ export default function AuthScreen() {
   const submitIcon = mode === "signIn" ? "log-in-outline" : "person-add-outline";
 
   return (
-    <View style={styles.screen}>
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
       <FloatingHearts count={4} maxOpacity={0.1} />
       <KeyboardAvoidingView
         style={styles.flex1}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
@@ -155,7 +157,7 @@ export default function AuthScreen() {
           </GlassmorphicCard>
         </ScrollView>
       </KeyboardAvoidingView>
-    </View>
+    </SafeAreaView>
   );
 }
 

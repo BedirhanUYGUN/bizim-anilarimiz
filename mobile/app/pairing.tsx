@@ -5,6 +5,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { api, ApiError } from "../src/api/client";
 import { FloatingHearts } from "../src/components/animated/FloatingHearts";
@@ -130,15 +131,15 @@ export default function PairingScreen() {
 
   if (loading) {
     return (
-      <View style={styles.screen}>
+      <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
         <FloatingHearts count={3} maxOpacity={0.08} />
         <SkeletonLoader variant="card" />
-      </View>
+      </SafeAreaView>
     );
   }
 
   return (
-    <View style={styles.screen}>
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
       <FloatingHearts count={3} maxOpacity={0.08} />
 
       {!showRecover ? (
@@ -257,7 +258,7 @@ export default function PairingScreen() {
         icon="log-out-outline"
         style={styles.centeredBtn}
       />
-    </View>
+    </SafeAreaView>
   );
 }
 

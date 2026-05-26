@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -149,17 +150,22 @@ export default function SpecialDatesScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
+      <SafeAreaView style={styles.center} edges={["top", "bottom"]}>
         <SkeletonLoader variant="card" />
         <SkeletonLoader variant="card" style={{ marginTop: 14 }} />
-      </View>
+      </SafeAreaView>
     );
   }
 
   const isFormVisible = showCreateForm || editingId !== null;
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        contentInsetAdjustmentBehavior="automatic"
+      >
       <View style={styles.headerRow}>
         <Ionicons name="calendar" size={28} color={colors.primary} />
         <Text style={styles.heading}>Özel Günler</Text>
@@ -291,12 +297,14 @@ export default function SpecialDatesScreen() {
           <Text style={styles.addButtonLabel}>Özel Gün Ekle</Text>
         </AnimatedPressable>
       )}
-    </ScrollView>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
+  scroll: { flex: 1 },
   content: { padding: 20, gap: 14 },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },

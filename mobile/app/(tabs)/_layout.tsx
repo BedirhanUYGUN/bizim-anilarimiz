@@ -1,52 +1,81 @@
-import { StyleSheet } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { colors, radius } from "../../src/constants/theme";
+import { colors, elevation, glass } from "../../src/constants/theme";
 
-function TabBarBackground() {
+const BAR_HEIGHT = 64;
+const BAR_SIDE_INSET = 18;
+const BAR_RADIUS = 28;
+
+function FloatingTabBackground({ bottomOffset }: { bottomOffset: number }) {
   return (
-    <BlurView
-      intensity={60}
-      tint="light"
-      style={StyleSheet.absoluteFillObject}
-    />
+    <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
+      <View
+        style={[
+          styles.floatingShadow,
+          {
+            left: BAR_SIDE_INSET,
+            right: BAR_SIDE_INSET,
+            bottom: bottomOffset,
+            height: BAR_HEIGHT,
+          },
+        ]}
+      >
+        <View style={styles.floatingClip}>
+          <BlurView
+            intensity={50}
+            tint="light"
+            style={StyleSheet.absoluteFillObject}
+          />
+          <View style={styles.floatingTint} />
+        </View>
+      </View>
+    </View>
   );
 }
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
-  // Gesture-nav cihazlarda insets.bottom > 0 — gesture çizgisinin üzerine binmesin.
-  // 3-button immersive modda insets.bottom = 0 — minimum 8 px padding korunur.
-  const tabPaddingBottom = Math.max(8, insets.bottom);
-  const tabBarHeight = 70 + Math.max(0, insets.bottom);
+  // Gesture-nav cihazlarda gesture çizgisinin üzerine binmesin;
+  // 3-button immersive modda minimum nefes payı bırak.
+  const bottomOffset = Math.max(14, insets.bottom + 6);
+  // useBottomTabBarHeight() bu değeri döndürür — ekranlar floating bar + boşluğu
+  // otomatik içerik padding'ine ekler, böylece sabit padding hack'ine gerek kalmaz.
+  const tabBarHeight = BAR_HEIGHT + bottomOffset;
+  // Edge-to-edge Android'de içerik status bar'ın altına çekiliyor; tüm tab
+  // ekranları için ortak üst safe area + nefes payı uygulanır.
+  const topInset = insets.top + 4;
 
   return (
+    <View style={[styles.root, { paddingTop: topInset }]}>
     <Tabs
       screenOptions={{
-        headerStyle: { backgroundColor: colors.background },
+        headerShown: false,
         tabBarStyle: {
-          backgroundColor: "transparent",
-          borderTopLeftRadius: radius.md,
-          borderTopRightRadius: radius.md,
-          borderTopWidth: 0,
-          height: tabBarHeight,
-          paddingBottom: tabPaddingBottom,
-          paddingTop: 8,
           position: "absolute",
-          shadowColor: "#000",
-          shadowOpacity: 0.08,
-          shadowOffset: { width: 0, height: -4 },
-          shadowRadius: 12,
-          elevation: 8,
-          overflow: "hidden",
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: tabBarHeight,
+          backgroundColor: "transparent",
+          borderTopWidth: 0,
+          elevation: 0,
+          paddingTop: 8,
+          paddingBottom: bottomOffset + 6,
+          paddingHorizontal: BAR_SIDE_INSET + 6,
+        },
+        tabBarItemStyle: {
+          paddingVertical: 4,
         },
         tabBarLabelStyle: { fontSize: 11, fontWeight: "600" },
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.muted,
-        tabBarBackground: () => <TabBarBackground />,
+        tabBarBackground: () => (
+          <FloatingTabBackground bottomOffset={bottomOffset} />
+        ),
       }}
     >
       <Tabs.Screen
@@ -86,5 +115,30 @@ export default function TabsLayout() {
         }}
       />
     </Tabs>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  floatingShadow: {
+    position: "absolute",
+    borderRadius: BAR_RADIUS,
+    backgroundColor: glass.background,
+    ...elevation.level3,
+  },
+  floatingClip: {
+    flex: 1,
+    borderRadius: BAR_RADIUS,
+    overflow: "hidden",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: glass.border,
+  },
+  floatingTint: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(255, 253, 251, 0.55)",
+  },
+});

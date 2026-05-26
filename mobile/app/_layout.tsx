@@ -5,6 +5,7 @@ import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import { useFonts } from "expo-font";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import type { Subscription } from "expo-notifications";
 import * as NavigationBar from "expo-navigation-bar";
 import {
@@ -108,27 +109,25 @@ export default function RootLayout() {
     }
   }, [uiReady]);
 
-  // Android sticky-immersive: sistem nav bar gizli, alttan kaydırınca geçici overlay olarak görünür.
+  // Keep Android system navigation visible so safe-area insets can protect content.
   useEffect(() => {
     if (Platform.OS !== "android") return;
 
-    async function applyImmersive() {
+    async function applyNavigationBar() {
       try {
-        await NavigationBar.setBehaviorAsync("overlay-swipe");
-        await NavigationBar.setVisibilityAsync("hidden");
-        await NavigationBar.setPositionAsync("absolute");
-        await NavigationBar.setBackgroundColorAsync("#00000000");
+        // Let the OS reserve the navigation area instead of overlaying content.
+        await NavigationBar.setVisibilityAsync("visible");
       } catch {
         /* OEM/API uyumsuzluğu — sessiz fallback */
       }
     }
 
-    applyImmersive();
+    applyNavigationBar();
 
-    // Uygulama foreground'a döndüğünde nav bar gizliliğini yeniden uygula.
+    // Re-apply when returning to the foreground.
     function handleAppStateChange(nextState: AppStateStatus) {
       if (nextState === "active") {
-        applyImmersive();
+        applyNavigationBar();
       }
     }
 
@@ -138,14 +137,16 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <SheetProvider>
-        <AuthProvider>
-          <DialogProvider>
-            {uiReady ? <AppContent /> : null}
-            <ToastHost />
-          </DialogProvider>
-        </AuthProvider>
-      </SheetProvider>
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <SheetProvider>
+          <AuthProvider>
+            <DialogProvider>
+              {uiReady ? <AppContent /> : null}
+              <ToastHost />
+            </DialogProvider>
+          </AuthProvider>
+        </SheetProvider>
+      </SafeAreaProvider>
     </GestureHandlerRootView>
   );
 }

@@ -5,6 +5,7 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { zIndex } from "../../constants/theme";
 import { IconButton } from "./IconButton";
@@ -16,6 +17,7 @@ type Props = {
 };
 
 export function ImageViewer({ uri, isOpen, onClose }: Props) {
+  const insets = useSafeAreaInsets();
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
 
@@ -52,7 +54,7 @@ export function ImageViewer({ uri, isOpen, onClose }: Props) {
             variant="tinted"
             tone="neutral"
             onPress={onClose}
-            style={styles.closeBtn}
+            style={{ ...styles.closeBtn, top: insets.top + 16 }}
           />
           {uri ? (
             <GestureDetector gesture={pinchGesture}>

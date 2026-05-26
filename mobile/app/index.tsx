@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { router } from "expo-router";
-import { ActivityIndicator, StyleSheet, View } from "react-native";
+import { ActivityIndicator, StyleSheet } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { api } from "../src/api/client";
 import { colors } from "../src/constants/theme";
@@ -28,9 +29,9 @@ export default function IndexScreen() {
   }, [session, loading]);
 
   return (
-    <View style={styles.screen}>
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
       <ActivityIndicator size="large" color={colors.primary} />
-    </View>
+    </SafeAreaView>
   );
 }
 

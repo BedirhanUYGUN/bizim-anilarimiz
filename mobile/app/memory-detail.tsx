@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useLocalSearchParams, router } from "expo-router";
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { SafeAreaView } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import Animated, { FadeInDown } from "react-native-reanimated";
@@ -319,27 +320,32 @@ export default function MemoryDetailScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
+      <SafeAreaView style={styles.center} edges={["top", "bottom"]}>
         <SkeletonLoader variant="card" />
         <SkeletonLoader variant="card" style={{ marginTop: 12 }} />
-      </View>
+      </SafeAreaView>
     );
   }
 
   if (!memory) {
     return (
-      <View style={styles.center}>
+      <SafeAreaView style={styles.center} edges={["top", "bottom"]}>
         <ErrorBanner message={error || "Anı bulunamadı."} onRetry={loadMemory} />
         <AnimatedPressable onPress={() => router.back()} style={styles.backButtonCenter}>
           <Ionicons name="chevron-back" size={18} color={colors.primary} />
           <Text style={styles.backLabel}>Geri Dön</Text>
         </AnimatedPressable>
-      </View>
+      </SafeAreaView>
     );
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        contentInsetAdjustmentBehavior="automatic"
+      >
       <View style={styles.topRow}>
         <AnimatedPressable onPress={() => router.back()} style={styles.backButton}>
           <Ionicons name="chevron-back" size={20} color={colors.primary} />
@@ -485,12 +491,14 @@ export default function MemoryDetailScreen() {
           />
         </View>
       </GlassmorphicCard>
-    </ScrollView>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
+  scroll: { flex: 1 },
   content: { padding: 20, gap: 16, paddingBottom: 40 },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background, gap: 16, padding: 20 },
   mutedText: { color: colors.muted, lineHeight: 22 },

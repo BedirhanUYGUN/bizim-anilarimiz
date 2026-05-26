@@ -7,6 +7,7 @@ import {
   type BottomSheetBackdropProps,
 } from "@gorhom/bottom-sheet";
 import type { BottomSheetModalMethods } from "@gorhom/bottom-sheet/lib/typescript/types";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { colors, radius, spacing, zIndex } from "../../../constants/theme";
 import { IconButton } from "../IconButton";
@@ -42,6 +43,7 @@ function SheetBackdrop(props: BottomSheetBackdropProps) {
 
 function SheetBase({ isOpen, onClose, snapPoints = ["50%"], title, children }: SheetProps, _ref: React.Ref<unknown>) {
   const modalRef = useRef<BottomSheetModalMethods>(null);
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     if (isOpen) {
@@ -64,7 +66,12 @@ function SheetBase({ isOpen, onClose, snapPoints = ["50%"], title, children }: S
       backgroundStyle={styles.background}
       handleIndicatorStyle={styles.handle}
     >
-      <BottomSheetView style={styles.contentContainer}>
+      <BottomSheetView
+        style={[
+          styles.contentContainer,
+          { paddingBottom: spacing.lg + insets.bottom },
+        ]}
+      >
         {title ? <SheetHeader title={title} onClose={onClose} /> : null}
         {children}
       </BottomSheetView>

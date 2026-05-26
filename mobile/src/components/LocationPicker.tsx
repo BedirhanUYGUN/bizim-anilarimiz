@@ -6,6 +6,7 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { colors } from "../constants/theme";
 import { AnimatedPressable } from "./AnimatedPressable";
@@ -124,7 +125,7 @@ export function LocationPicker({ value, onChange }: Props) {
       )}
 
       <Modal visible={visible} animationType="slide" presentationStyle="pageSheet">
-        <View style={styles.modalContainer}>
+        <SafeAreaView style={styles.modalContainer} edges={["top", "bottom"]}>
           <View style={styles.modalHeader}>
             <AnimatedPressable onPress={() => setVisible(false)} style={styles.modalHeaderButton}>
               <Text style={styles.cancelText}>İptal</Text>
@@ -160,7 +161,7 @@ export function LocationPicker({ value, onChange }: Props) {
               {centerCoord.latitude.toFixed(4)}, {centerCoord.longitude.toFixed(4)}
             </Text>
           </View>
-        </View>
+        </SafeAreaView>
       </Modal>
     </View>
   );

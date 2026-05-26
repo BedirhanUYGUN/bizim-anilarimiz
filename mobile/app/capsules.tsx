@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -108,16 +109,21 @@ export default function CapsulesScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
+      <SafeAreaView style={styles.center} edges={["top", "bottom"]}>
         <SkeletonLoader variant="card" />
         <SkeletonLoader variant="card" style={{ marginTop: 14 }} />
-      </View>
+      </SafeAreaView>
     );
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        contentInsetAdjustmentBehavior="automatic"
+      >
+        <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
 
       <View style={styles.headerRow}>
         <Ionicons name="time" size={28} color={colors.primary} />
@@ -238,12 +244,14 @@ export default function CapsulesScreen() {
           <Text style={styles.addButtonLabel}>Kapsül Oluştur</Text>
         </AnimatedPressable>
       )}
-    </ScrollView>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
+  scroll: { flex: 1 },
   content: { padding: 20, gap: 14 },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },
