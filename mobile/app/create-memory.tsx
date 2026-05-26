@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { Image, ScrollView, StyleSheet, Text, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -41,8 +42,16 @@ type Coordinate = {
 
 export default function CreateMemoryScreen() {
   const toast = useToast();
+  const { lat, lng } = useLocalSearchParams<{ lat?: string; lng?: string }>();
   const [text, setText] = useState("");
-  const [location, setLocation] = useState<Coordinate | null>(null);
+  const [location, setLocation] = useState<Coordinate | null>(() => {
+    // Haritadan gelen lat/lng query param'ı mount'ta LocationPicker'a aktarılır.
+    if (typeof lat !== "string" || typeof lng !== "string") return null;
+    const parsedLat = parseFloat(lat);
+    const parsedLng = parseFloat(lng);
+    if (Number.isNaN(parsedLat) || Number.isNaN(parsedLng)) return null;
+    return { latitude: parsedLat, longitude: parsedLng };
+  });
 
   // F2.1 — Media state
   const [selectedAssets, setSelectedAssets] = useState<SelectedAsset[]>([]);
@@ -220,10 +229,11 @@ export default function CreateMemoryScreen() {
 
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
-      <ScrollView
+      <KeyboardAwareScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
-        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        bottomOffset={20}
       >
       <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
 
@@ -296,7 +306,7 @@ export default function CreateMemoryScreen() {
           icon={uploading ? "cloud-upload-outline" : "save-outline"}
         />
       </GlassmorphicCard>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

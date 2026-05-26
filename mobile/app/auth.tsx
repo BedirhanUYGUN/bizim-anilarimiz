@@ -1,14 +1,7 @@
 import { useState } from "react";
 import { router } from "expo-router";
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { FloatingHearts } from "../src/components/animated/FloatingHearts";
@@ -31,6 +24,7 @@ export default function AuthScreen() {
   const [password, setPassword] = useState("");
   const [validationError, setValidationError] = useState("");
   const [status, setStatus] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   function switchMode(nextMode: AuthMode) {
     setMode(nextMode);
@@ -57,6 +51,7 @@ export default function AuthScreen() {
     }
 
     try {
+      setSubmitting(true);
       if (mode === "signIn") {
         await signIn(trimmedEmail, password);
         router.replace("/pairing");
@@ -72,6 +67,8 @@ export default function AuthScreen() {
       }
     } catch (submitError) {
       setStatus(submitError instanceof Error ? submitError.message : "İşlem tamamlanamadı.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -81,15 +78,12 @@ export default function AuthScreen() {
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
       <FloatingHearts count={4} maxOpacity={0.1} />
-      <KeyboardAvoidingView
+      <KeyboardAwareScrollView
         style={styles.flex1}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        bottomOffset={20}
       >
-        <ScrollView
-          contentInsetAdjustmentBehavior="automatic"
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-        >
           <View style={styles.logoContainer}>
             <View style={styles.logoCircle}>
               <PulsingHeart size={48} />
@@ -110,7 +104,7 @@ export default function AuthScreen() {
             <Text style={styles.text}>
               {mode === "signIn"
                 ? "E-posta ve şifrenle giriş yap."
-                : "Yeni hesap oluşturmak için e-posta ve şifre gir."}
+                : "E-posta ve şifre gir. Hesabını açmadan önce email doğrulama bağlantısına tıklaman gerekecek."}
             </Text>
 
             <TextField
@@ -141,7 +135,8 @@ export default function AuthScreen() {
               variant="primary"
               size="lg"
               fullWidth
-              loading={loading}
+              loading={loading || submitting}
+              disabled={loading || submitting}
               icon={submitIcon}
             />
 
@@ -151,12 +146,11 @@ export default function AuthScreen() {
               </Pressable>
             ) : null}
 
-            {loading ? <SkeletonLoader variant="text" /> : null}
+            {(loading || submitting) ? <SkeletonLoader variant="text" /> : null}
             {error ? <Text style={styles.error}>{error}</Text> : null}
             {status ? <Text style={styles.status}>{status}</Text> : null}
           </GlassmorphicCard>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

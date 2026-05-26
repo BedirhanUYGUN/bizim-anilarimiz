@@ -5,6 +5,7 @@ import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import { useFonts } from "expo-font";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import type { Subscription } from "expo-notifications";
 import * as NavigationBar from "expo-navigation-bar";
@@ -137,16 +138,18 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-        <SheetProvider>
-          <AuthProvider>
-            <DialogProvider>
-              {uiReady ? <AppContent /> : null}
-              <ToastHost />
-            </DialogProvider>
-          </AuthProvider>
-        </SheetProvider>
-      </SafeAreaProvider>
+      <KeyboardProvider>
+        <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+          <SheetProvider>
+            <AuthProvider>
+              <DialogProvider>
+                {uiReady ? <AppContent /> : null}
+                <ToastHost />
+              </DialogProvider>
+            </AuthProvider>
+          </SheetProvider>
+        </SafeAreaProvider>
+      </KeyboardProvider>
     </GestureHandlerRootView>
   );
 }

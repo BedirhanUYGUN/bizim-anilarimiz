@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { router } from "expo-router";
-import {
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { StyleSheet, Text, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { api, ApiError } from "../src/api/client";
@@ -141,6 +138,11 @@ export default function PairingScreen() {
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
       <FloatingHearts count={3} maxOpacity={0.08} />
+      <KeyboardAwareScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        bottomOffset={20}
+      >
 
       {!showRecover ? (
         <>
@@ -258,6 +260,7 @@ export default function PairingScreen() {
         icon="log-out-outline"
         style={styles.centeredBtn}
       />
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }
@@ -265,9 +268,12 @@ export default function PairingScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+    backgroundColor: colors.background,
+  },
+  scrollContent: {
+    flexGrow: 1,
     padding: 24,
     justifyContent: "center",
-    backgroundColor: colors.background,
     gap: 18,
   },
   body: {

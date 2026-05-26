@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
@@ -118,10 +119,11 @@ export default function CapsulesScreen() {
 
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
-      <ScrollView
+      <KeyboardAwareScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
-        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        bottomOffset={20}
       >
         <ConfettiHearts active={showConfetti} onComplete={() => setShowConfetti(false)} />
 
@@ -244,7 +246,7 @@ export default function CapsulesScreen() {
           <Text style={styles.addButtonLabel}>Kapsül Oluştur</Text>
         </AnimatedPressable>
       )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

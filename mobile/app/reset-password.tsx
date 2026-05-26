@@ -1,14 +1,7 @@
 import { useEffect, useState } from "react";
 import { router } from "expo-router";
-import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { StyleSheet, Text, TextInput } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -66,15 +59,12 @@ export default function ResetPasswordScreen() {
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
       <FloatingHearts count={4} maxOpacity={0.1} />
-      <KeyboardAvoidingView
+      <KeyboardAwareScrollView
         style={styles.flex1}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        bottomOffset={20}
       >
-        <ScrollView
-          contentInsetAdjustmentBehavior="automatic"
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-        >
           <GlassmorphicCard title="Yeni Şifre">
             <Text style={styles.text}>
               Yeni şifreni belirle. En az 6 karakter olmalı.
@@ -111,8 +101,7 @@ export default function ResetPasswordScreen() {
             {validationError ? <Text style={styles.validationError}>{validationError}</Text> : null}
             {status ? <Text style={styles.status}>{status}</Text> : null}
           </GlassmorphicCard>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }
