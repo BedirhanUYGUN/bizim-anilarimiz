@@ -1,20 +1,40 @@
-import * as Notifications from "expo-notifications";
+import Constants from "expo-constants";
 import { Platform } from "react-native";
 
 import { api } from "../api/client";
 
-// Show notification alerts when the app is in foreground
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
-});
+type NotificationsModule = typeof import("expo-notifications");
+type NotificationResponse = import("expo-notifications").NotificationResponse;
+type Notification = import("expo-notifications").Notification;
+type Subscription = import("expo-notifications").Subscription;
+
+// Expo Go SDK 53+ artık remote push'u desteklemiyor; modülü import etmek bile
+// load-time warning üretiyor. Bu yüzden Expo Go'da hiç yüklemiyoruz.
+const isExpoGo = Constants.executionEnvironment === "storeClient";
+
+let cachedModule: NotificationsModule | null = null;
+
+function loadNotifications(): NotificationsModule | null {
+  if (isExpoGo) return null;
+  if (cachedModule) return cachedModule;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  cachedModule = require("expo-notifications") as NotificationsModule;
+  cachedModule.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowAlert: true,
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+      shouldShowBanner: true,
+      shouldShowList: true,
+    }),
+  });
+  return cachedModule;
+}
 
 export async function registerForPushNotifications(): Promise<string | null> {
+  const Notifications = loadNotifications();
+  if (!Notifications) return null;
+
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
   let finalStatus = existingStatus;
 
@@ -27,10 +47,9 @@ export async function registerForPushNotifications(): Promise<string | null> {
     return null;
   }
 
-  // Android notification channel
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("default", {
-      name: "Varsayilan",
+      name: "Varsayılan",
       importance: Notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 250, 250],
     });
@@ -41,7 +60,6 @@ export async function registerForPushNotifications(): Promise<string | null> {
   });
   const token = tokenData.data;
 
-  // Register with backend (best-effort)
   try {
     await api.registerDevice({
       token,
@@ -56,13 +74,17 @@ export async function registerForPushNotifications(): Promise<string | null> {
 }
 
 export function addNotificationResponseListener(
-  callback: (response: Notifications.NotificationResponse) => void,
-) {
+  callback: (response: NotificationResponse) => void,
+): Subscription | null {
+  const Notifications = loadNotifications();
+  if (!Notifications) return null;
   return Notifications.addNotificationResponseReceivedListener(callback);
 }
 
 export function addNotificationReceivedListener(
-  callback: (notification: Notifications.Notification) => void,
-) {
+  callback: (notification: Notification) => void,
+): Subscription | null {
+  const Notifications = loadNotifications();
+  if (!Notifications) return null;
   return Notifications.addNotificationReceivedListener(callback);
 }
