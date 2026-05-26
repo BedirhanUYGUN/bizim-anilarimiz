@@ -21,7 +21,8 @@
       "typedRoutes": true
     },
     "android": {
-      "useNextNotificationsApi": true
+      "useNextNotificationsApi": true,
+      "usesCleartextTraffic": true
     }
   }
 }

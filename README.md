@@ -129,6 +129,26 @@ uvicorn app.main:app --reload
 
 Backend `http://localhost:8000` adresinde çalışacaktır.
 
+Fiziksel telefonla test ederken backend'i LAN üzerinden erişilebilir başlatın:
+
+```bash
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+Bilgisayarınızın yerel IP adresini bulun ve `mobile/.env` içindeki API adresini buna göre ayarlayın:
+
+```env
+EXPO_PUBLIC_API_URL=http://<bilgisayar-ip-adresi>:8000
+```
+
+Örnek: bilgisayar IP'niz `192.168.1.10` ise `EXPO_PUBLIC_API_URL=http://192.168.1.10:8000` kullanın. Telefon ve bilgisayar aynı Wi-Fi ağında olmalı. `.env` değiştikten sonra Expo dev server'ı yeniden başlatın; sorun devam ederse cache temizleyin:
+
+```bash
+npx expo start -c
+```
+
+Android native build (`npx expo run:android`) kullanıyorsanız `mobile/app.json` içindeki `android.usesCleartextTraffic` ayarı HTTP geliştirme backend'i için açık olmalıdır. Bu ayar değiştikten sonra uygulamayı yeniden build edin.
+
 > **Not:** Supabase bilgileri girilmezse backend otomatik olarak geliştirme modunda (in-memory) çalışır. Supabase hesabı olmadan da deneyebilirsiniz.
 
 ### 5. Mobil uygulamayı çalıştırın
