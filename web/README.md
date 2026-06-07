@@ -3,7 +3,8 @@
 Static web layer for `bizimanilarimiz.example.com`. Serves two purposes:
 
 1. **Password reset landing** (`/reset-password`) — Supabase sends users here after clicking the reset email. The page completes the token exchange in-browser, updates the password, then offers a deep link back to the app.
-2. **App landing page** (`/`) — Simple marketing page with a deep link CTA to open the app.
+2. **Email confirmation landing** (`/auth-confirm`) — Supabase sends new users here after clicking the signup confirmation email. The page validates the callback, signs out, and sends the user back to the app to log in.
+3. **App landing page** (`/`) — Simple marketing page with a deep link CTA to open the app.
 
 ## Cloudflare Pages Setup
 
@@ -24,7 +25,7 @@ python -m http.server 8000
 # then open http://localhost:8000
 ```
 
-For `reset-password.html` to work locally, you need a real Supabase reset link (the `#access_token=...` fragment). You can generate one from Supabase Auth > Users > Send recovery email.
+For `reset-password.html` or `auth-confirm.html` to work locally, you need a real Supabase auth link (`#access_token=...` or `?code=...`). You can generate one from Supabase Auth.
 
 ## Public Keys
 
