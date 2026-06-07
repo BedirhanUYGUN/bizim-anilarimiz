@@ -4,9 +4,23 @@
     "slug": "bizim-anilarimiz",
     "scheme": "bizimanilarimiz",
     "orientation": "portrait",
+    "icon": "./assets/images/app-icon.png",
     "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/images/brand-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#fff7f1"
+    },
     "plugins": [
       "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/brand-logo.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#fff7f1"
+        }
+      ],
       [
         "expo-notifications",
         {
@@ -15,14 +29,21 @@
       ],
       "@react-native-community/datetimepicker",
       "expo-font",
-      "expo-navigation-bar"
+      "expo-navigation-bar",
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true
     },
     "android": {
+      "googleServicesFile": "./google-services.json",
       "useNextNotificationsApi": true,
-      "usesCleartextTraffic": true
+      "usesCleartextTraffic": true,
+      "package": "com.novagraph.bizimanilarimiz",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/app-icon.png",
+        "backgroundColor": "#fff7f1"
+      }
     }
   }
 }
