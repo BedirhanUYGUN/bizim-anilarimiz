@@ -7,6 +7,7 @@ import { useFonts } from "expo-font";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { Subscription } from "expo-notifications";
 import * as NavigationBar from "expo-navigation-bar";
 import {
@@ -21,10 +22,13 @@ import {
 } from "@expo-google-fonts/inter";
 
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
+import { ThemeProvider, useTheme } from "../src/context/ThemeContext";
 import {
   registerForPushNotifications,
   addNotificationResponseListener,
 } from "../src/lib/notifications";
+import { captureException, installGlobalErrorHandlers } from "../src/lib/observability";
+import { queryClient } from "../src/lib/queryClient";
 import { DialogProvider } from "../src/components/ui/dialog/DialogProvider";
 import { SheetProvider } from "../src/components/ui/sheet/SheetProvider";
 import { ToastHost } from "../src/components/ui/toast/ToastHost";
@@ -33,35 +37,48 @@ SplashScreen.preventAutoHideAsync().catch(() => {
   /* ignore — splash may already be hidden */
 });
 
-function AppContent() {
-  const { session, passwordRecoveryMode } = useAuth();
+function AppContent({ fontsReady }: { fontsReady: boolean }) {
+  const { status, isAuthenticated } = useAuth();
+  const { effectiveMode, colors } = useTheme();
   const responseListener = useRef<Subscription | null>(null);
   const pushRegistered = useRef(false);
+  const splashHidden = useRef(false);
 
+  // Hide splash only when both fonts are ready AND auth hydration is complete.
+  const authBooting = status === "idle" || status === "hydrating";
   useEffect(() => {
-    if (passwordRecoveryMode) {
-      router.replace("/reset-password");
+    if (fontsReady && !authBooting && !splashHidden.current) {
+      splashHidden.current = true;
+      SplashScreen.hideAsync().catch(() => {
+        /* ignore — splash may already be hidden */
+      });
     }
-  }, [passwordRecoveryMode]);
+  }, [fontsReady, authBooting]);
 
   // Register for push when user is authenticated (once per login).
   // Skip during password recovery — user is mid-reset, not a normal login.
   useEffect(() => {
-    if (session && !passwordRecoveryMode && !pushRegistered.current) {
+    if (isAuthenticated && status !== "recovering" && !pushRegistered.current) {
       pushRegistered.current = true;
-      registerForPushNotifications();
+      registerForPushNotifications().catch((error) => {
+        captureException(error, { area: "push-registration" });
+        if (__DEV__) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.warn(`Push notification setup failed: ${message}`);
+        }
+      });
     }
-    if (!session) {
+    if (!isAuthenticated) {
       pushRegistered.current = false;
     }
-  }, [session, passwordRecoveryMode]);
+  }, [isAuthenticated, status]);
 
   // Handle notification taps (navigate to relevant screen)
   useEffect(() => {
     responseListener.current = addNotificationResponseListener((response) => {
       const data = response.notification.request.content.data as Record<string, string> | undefined;
       if (data?.type === "think_of_you") {
-        router.push("/(tabs)/dashboard");
+        router.push("/(protected)/(tabs)/dashboard");
       }
     });
 
@@ -72,19 +89,16 @@ function AppContent() {
 
   return (
     <>
-      <StatusBar style="dark" />
-      <Stack screenOptions={{ headerShown: false }}>
+      <StatusBar style={effectiveMode === "dark" ? "light" : "dark"} />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: colors.background },
+        }}
+      >
         <Stack.Screen name="index" />
-        <Stack.Screen name="auth" />
-        <Stack.Screen name="forgot-password" />
-        <Stack.Screen name="reset-password" />
-        <Stack.Screen name="pairing" />
-        <Stack.Screen name="create-memory" />
-        <Stack.Screen name="special-dates" />
-        <Stack.Screen name="capsules" />
-        <Stack.Screen name="profile" />
-        <Stack.Screen name="memory-detail" />
-        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="(auth)" />
+        <Stack.Screen name="(protected)" />
       </Stack>
     </>
   );
@@ -100,15 +114,14 @@ export default function RootLayout() {
     Inter_600SemiBold,
   });
 
-  const uiReady = fontsLoaded || Boolean(fontError);
+  const fontsReady = fontsLoaded || Boolean(fontError);
 
   useEffect(() => {
-    if (uiReady) {
-      SplashScreen.hideAsync().catch(() => {
-        /* ignore — splash may already be hidden */
-      });
+    installGlobalErrorHandlers();
+    if (fontError) {
+      captureException(fontError, { area: "fonts" });
     }
-  }, [uiReady]);
+  }, [fontError]);
 
   // Keep Android system navigation visible so safe-area insets can protect content.
   useEffect(() => {
@@ -118,8 +131,8 @@ export default function RootLayout() {
       try {
         // Let the OS reserve the navigation area instead of overlaying content.
         await NavigationBar.setVisibilityAsync("visible");
-      } catch {
-        /* OEM/API uyumsuzluğu — sessiz fallback */
+      } catch (error) {
+        captureException(error, { area: "navigation-bar" });
       }
     }
 
@@ -140,14 +153,18 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
         <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-          <SheetProvider>
-            <AuthProvider>
-              <DialogProvider>
-                {uiReady ? <AppContent /> : null}
-                <ToastHost />
-              </DialogProvider>
-            </AuthProvider>
-          </SheetProvider>
+          <QueryClientProvider client={queryClient}>
+            <ThemeProvider>
+              <SheetProvider>
+                <AuthProvider>
+                  <DialogProvider>
+                    <AppContent fontsReady={fontsReady} />
+                    <ToastHost />
+                  </DialogProvider>
+                </AuthProvider>
+              </SheetProvider>
+            </ThemeProvider>
+          </QueryClientProvider>
         </SafeAreaProvider>
       </KeyboardProvider>
     </GestureHandlerRootView>

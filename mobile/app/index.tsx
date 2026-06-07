@@ -1,45 +1,23 @@
-import { useEffect } from "react";
-import { router } from "expo-router";
-import { ActivityIndicator, StyleSheet } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { Redirect } from "expo-router";
 
-import { api } from "../src/api/client";
-import { colors } from "../src/constants/theme";
 import { useAuth } from "../src/context/AuthContext";
 
+/**
+ * Root index — immediately redirects based on auth status.
+ * Route guards in (auth)/_layout.tsx and (protected)/_layout.tsx
+ * handle all subsequent navigation decisions.
+ */
 export default function IndexScreen() {
-  const { session, loading } = useAuth();
+  const { isAuthenticated, isBooting } = useAuth();
 
-  useEffect(() => {
-    if (loading) return;
+  // While auth is hydrating, stay put — splash screen covers the app.
+  if (isBooting) {
+    return null;
+  }
 
-    if (!session) {
-      router.replace("/auth");
-      return;
-    }
+  if (isAuthenticated) {
+    return <Redirect href="/(protected)/(tabs)/feed" />;
+  }
 
-    api
-      .getCouple()
-      .then(() => {
-        router.replace("/(tabs)/feed");
-      })
-      .catch(() => {
-        router.replace("/pairing");
-      });
-  }, [session, loading]);
-
-  return (
-    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
-      <ActivityIndicator size="large" color={colors.primary} />
-    </SafeAreaView>
-  );
+  return <Redirect href="/(auth)/auth" />;
 }
-
-const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    backgroundColor: colors.background,
-  },
-});

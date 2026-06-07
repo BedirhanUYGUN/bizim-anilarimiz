@@ -1,16 +1,26 @@
+import { useMemo } from "react";
 import { StyleSheet, View } from "react-native";
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { colors, elevation, glass } from "../../src/constants/theme";
+import { elevation } from "../../../src/constants/theme";
+import { useTheme } from "../../../src/context/ThemeContext";
 
 const BAR_HEIGHT = 64;
 const BAR_SIDE_INSET = 18;
 const BAR_RADIUS = 28;
 
-function FloatingTabBackground({ bottomOffset }: { bottomOffset: number }) {
+function FloatingTabBackground({
+  bottomOffset,
+  styles,
+  effectiveMode,
+}: {
+  bottomOffset: number;
+  styles: ReturnType<typeof makeStyles>;
+  effectiveMode: "light" | "dark";
+}) {
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
       <View
@@ -27,7 +37,7 @@ function FloatingTabBackground({ bottomOffset }: { bottomOffset: number }) {
         <View style={styles.floatingClip}>
           <BlurView
             intensity={50}
-            tint="light"
+            tint={effectiveMode === "dark" ? "dark" : "light"}
             style={StyleSheet.absoluteFillObject}
           />
           <View style={styles.floatingTint} />
@@ -38,15 +48,12 @@ function FloatingTabBackground({ bottomOffset }: { bottomOffset: number }) {
 }
 
 export default function TabsLayout() {
+  const themeCtx = useTheme();
+  const { colors, effectiveMode } = themeCtx;
+  const styles = useMemo(() => makeStyles(themeCtx), [themeCtx]);
   const insets = useSafeAreaInsets();
-  // Gesture-nav cihazlarda gesture çizgisinin üzerine binmesin;
-  // 3-button immersive modda minimum nefes payı bırak.
   const bottomOffset = Math.max(14, insets.bottom + 6);
-  // useBottomTabBarHeight() bu değeri döndürür — ekranlar floating bar + boşluğu
-  // otomatik içerik padding'ine ekler, böylece sabit padding hack'ine gerek kalmaz.
   const tabBarHeight = BAR_HEIGHT + bottomOffset;
-  // Edge-to-edge Android'de içerik status bar'ın altına çekiliyor; tüm tab
-  // ekranları için ortak üst safe area + nefes payı uygulanır.
   const topInset = insets.top + 4;
 
   return (
@@ -74,7 +81,11 @@ export default function TabsLayout() {
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.muted,
         tabBarBackground: () => (
-          <FloatingTabBackground bottomOffset={bottomOffset} />
+          <FloatingTabBackground
+            bottomOffset={bottomOffset}
+            styles={styles}
+            effectiveMode={effectiveMode}
+          />
         ),
       }}
     >
@@ -99,7 +110,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="bucket"
         options={{
-          title: "Hedefler",
+          title: "Yapılacaklar",
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="checkbox-outline" size={size} color={color} />
           ),
@@ -119,26 +130,32 @@ export default function TabsLayout() {
   );
 }
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  floatingShadow: {
-    position: "absolute",
-    borderRadius: BAR_RADIUS,
-    backgroundColor: glass.background,
-    ...elevation.level3,
-  },
-  floatingClip: {
-    flex: 1,
-    borderRadius: BAR_RADIUS,
-    overflow: "hidden",
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: glass.border,
-  },
-  floatingTint: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(255, 253, 251, 0.55)",
-  },
-});
+function makeStyles(t: ReturnType<typeof useTheme>) {
+  const { colors, glass, effectiveMode } = t;
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: colors.background,
+    },
+    floatingShadow: {
+      position: "absolute",
+      borderRadius: BAR_RADIUS,
+      backgroundColor: glass.background,
+      ...elevation.level3,
+    },
+    floatingClip: {
+      flex: 1,
+      borderRadius: BAR_RADIUS,
+      overflow: "hidden",
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: glass.border,
+    },
+    floatingTint: {
+      ...StyleSheet.absoluteFillObject,
+      backgroundColor:
+        effectiveMode === "dark"
+          ? "rgba(36, 27, 24, 0.45)"
+          : "rgba(255, 253, 251, 0.55)",
+    },
+  });
+}
