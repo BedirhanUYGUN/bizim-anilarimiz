@@ -33,9 +33,6 @@
 
 | Endpoint | Durum | Mobile Ekran |
 |----------|-------|-------------|
-| `GET /daily-question/today` | **Working** | `dashboard.tsx` |
-| `POST /daily-question/{instance_id}/answer` | **Working** | `dashboard.tsx` (cevap formu) |
-| `GET /daily-question/{instance_id}/results` | **Working** | `dashboard.tsx` (reveal karti) |
 | `GET /bucket-list` | **Working** | `bucket.tsx` |
 | `POST /bucket-list` | **Working** | `bucket.tsx` (FAB + overlay form) |
 | `PATCH /bucket-list/{item_id}` | **Working** | `bucket.tsx` (duzenleme overlay) |
@@ -50,8 +47,11 @@
 
 ## Ozet
 
-- **Toplam endpoint:** 28
-- **Backend'de calisan:** 28/28 (tumu)
-- **Mobile'da bagli:** 28/28 (100%)
+- **Toplam endpoint:** 25
+- **Backend'de calisan:** 25/25 (tumu)
+- **Mobile'da bagli:** 25/25 (100%)
 
-Tum backend endpoint'leri implement edilmis ve calisir durumda. Tum 28 endpoint mobile'da bagli. F3.4 ile push notification ve device token kaydi eklendi.
+Tum backend endpoint'leri implement edilmis ve calisir durumda. Tum 25 endpoint mobile'da bagli. F3.4 ile push notification ve device token kaydi eklendi.
+
+Observability endpoint'i:
+- `POST /client-errors` — mobile/web client hata raporlarini kabul eder, `X-Request-ID` ile backend loglarina baglar.

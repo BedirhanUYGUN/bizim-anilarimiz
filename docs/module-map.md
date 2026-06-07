@@ -6,17 +6,17 @@ Her ana modul icin sorumluluk, sahip oldugu dosyalar, dis bagimliliklari ve dikk
 
 ## Auth Modulu
 
-**Amac:** Email OTP ile kullanici girisi, token dogrulama, profil olusturma.
+**Amac:** Email + sifre ile kullanici girisi, email dogrulama, token dogrulama, profil olusturma.
 
 **Dosyalar:**
 - `backend/app/api/routes/auth.py` — `POST /auth/session/supabase`
 - `backend/app/core/security.py` — Bearer token extraction, user resolution
-- `mobile/app/auth.tsx` — OTP giris ekrani
+- `mobile/app/auth.tsx` — email + sifre giris/kayit ekrani
 - `mobile/src/context/AuthContext.tsx` — Session state management
 - `mobile/src/lib/supabase.ts` — Supabase client init
 
 **Dis Bagimliliklari:**
-- Supabase Auth servisi (OTP gonderim, token dogrulama)
+- Supabase Auth servisi (email dogrulama, sifre sifirlama, token dogrulama)
 - `profiles` tablosu (upsert)
 
 **Impact Alanlari:**
@@ -70,7 +70,7 @@ Her ana modul icin sorumluluk, sahip oldugu dosyalar, dis bagimliliklari ve dikk
 
 ## Engagement (Etkilesim) Modulu
 
-**Amac:** Gunun sorusu, bucket list, dashboard, ozel gunler, zaman kapsulleri, nudge.
+**Amac:** Bucket list, dashboard, ozel gunler, zaman kapsulleri, nudge.
 
 **Dosyalar:**
 - `backend/app/api/routes/engagement.py` — Tum engagement endpoint'leri
@@ -81,14 +81,13 @@ Her ana modul icin sorumluluk, sahip oldugu dosyalar, dis bagimliliklari ve dikk
 
 **Dis Bagimliliklari:**
 - `couple_id` (cift izolasyonu)
-- pg_cron (`assign_daily_questions`, `queue_nostalgia_notifications`)
+- pg_cron (`queue_nostalgia_notifications`)
 - `notifications_log` tablosu (push gonderim icin — henuz aktif degil)
 
 **Impact Alanlari:**
 - En buyuk modul — 6 farkli feature tek route dosyasinda
 - Dashboard bircok feature'in ozet verisini gosteriyor — feature degisiklikleri dashboard'u etkiler
 - `SectionCard` birden fazla ekranda kullaniliyor
-- Daily question ve bucket list'in mobil CRUD UI'lari eksik (F3.1, F3.2)
 - Kapsul ve ozel gun ekranlari tamamen eksik (F4.1, F4.2)
 
 ---
@@ -116,8 +115,13 @@ Her ana modul icin sorumluluk, sahip oldugu dosyalar, dis bagimliliklari ve dikk
 **Amac:** Veritabani semasi, RLS politikalari, pg_cron isler.
 
 **Dosyalar:**
-- `supabase/migrations/20260321232000_init.sql` — Tum tablolar, RLS, indexler, seed
-- `supabase/migrations/20260321233000_jobs.sql` — pg_cron fonksiyonlari
+- `supabase/migrations/01_core_schema.sql` — Tum tablolar, RLS, indexler, seed
+- `supabase/migrations/02_scheduled_jobs.sql` — pg_cron fonksiyonlari
+- `supabase/migrations/03_storage_policies.sql` — Storage bucket ve RLS policy'leri
+- `supabase/migrations/04_pair_invites_invitee_email.sql` — Davet e-posta alani
+- `supabase/migrations/05_memory_delete_policies.sql` — Ani silme policy'leri
+- `supabase/migrations/06_solo_memories.sql` — Eslesme oncesi solo ani destegi
+- `supabase/migrations/07_drop_daily_questions.sql` — Kaldirilan gunluk soru semasini temizleme
 
 **Dis Bagimliliklari:**
 - `SupabaseStore` tum sorgulari bu semaya karsi calistirir
@@ -134,7 +138,7 @@ Her ana modul icin sorumluluk, sahip oldugu dosyalar, dis bagimliliklari ve dikk
 
 ```
 Auth ──→ Profile ──→ Couple ──→ Memories
-                         │──→ Engagement (daily-q, bucket, capsule, special-dates, nudge)
+                         │──→ Engagement (bucket, capsule, special-dates, nudge)
                          │──→ Dashboard (aggregated view)
 
 Supabase ←── SupabaseStore ←── Route Handlers ←── Mobile Screens

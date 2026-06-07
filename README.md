@@ -36,10 +36,6 @@ Birlikte yaşadığınız anları fotoğraf, video ve notlarla kaydedin. Her şe
 
 Tüm anılarınız harita üzerinde pinlerle görünür. Hangi şehirde ne yaşadığınızı, nerede kahvaltı ettiğinizi, tatilde hangi köşeleri keşfettiğinizi bir bakışta görün.
 
-### Günün Sorusu
-
-Her gün ikinize de aynı soru gelir. _"İlk buluşmamızdan aklında kalan en güzel detay ne?"_ gibi. Güzel tarafı: ikisi de cevaplamadan sonuçlar açılmaz. Cevapları karşılaştırmak her seferinde eğlenceli.
-
 ### Bucket List
 
 Birlikte yapmak istediğiniz her şeyi listeleyin. Gidilecek yerler, deneyimler, hayaller... Bir hedefi tamamladığınızda fotoğraflı kanıtla işaretleyin — bucket list böylece aynı zamanda bir anı defterine dönüşür.
@@ -68,9 +64,10 @@ Bir yıl önce bugün ne yaşamıştınız? Uygulama bunu hatırlar ve size bild
 
 ## Nasıl Çalışır?
 
-1. **Giriş yapın** — Email adresinizle tek kullanımlık kod (OTP) alırsınız, şifre yok
-2. **Eşleşin** — 6 haneli bir davet kodu oluşturun, partneriniz bu kodu girerek eşleşsin
-3. **Başlayın** — Artık ikinize özel alanınız hazır, anı paylaşmaya başlayabilirsiniz
+1. **Hesap oluşturun** — Email adresiniz ve şifrenizle kayıt olun
+2. **Emailinizi doğrulayın** — Gelen doğrulama bağlantısına tıklayın, ardından uygulamada giriş yapın
+3. **Eşleşin** — 6 haneli bir davet kodu oluşturun, partneriniz bu kodu girerek eşleşsin
+4. **Başlayın** — Artık ikinize özel alanınız hazır, anı paylaşmaya başlayabilirsiniz
 
 Tüm verileriniz çift bazlı izole edilir. Kimse sizin anılarınıza erişemez.
 
@@ -97,9 +94,13 @@ cd Darling-Memory
 Supabase'de yeni bir proje oluşturun. SQL Editor'a gidin ve `supabase/migrations/` altındaki dosyaları sırasıyla çalıştırın:
 
 ```
-20260321232000_init.sql
-20260321233000_jobs.sql
-20260322000000_storage_policies.sql
+01_core_schema.sql
+02_scheduled_jobs.sql
+03_storage_policies.sql
+04_pair_invites_invitee_email.sql
+05_memory_delete_policies.sql
+06_solo_memories.sql
+07_drop_daily_questions.sql
 ```
 
 Dashboard'dan **Project URL**, **anon key**, **service role key** ve **JWT secret** bilgilerini alın.
@@ -139,6 +140,7 @@ Bilgisayarınızın yerel IP adresini bulun ve `mobile/.env` içindeki API adres
 
 ```env
 EXPO_PUBLIC_API_URL=http://<bilgisayar-ip-adresi>:8000
+EXPO_PUBLIC_AUTH_WEB_BASE_URL=https://bizimanilarimiz.example.com
 ```
 
 Örnek: bilgisayar IP'niz `192.168.1.10` ise `EXPO_PUBLIC_API_URL=http://192.168.1.10:8000` kullanın. Telefon ve bilgisayar aynı Wi-Fi ağında olmalı. `.env` değiştikten sonra Expo dev server'ı yeniden başlatın; sorun devam ederse cache temizleyin:
