@@ -23,3 +23,12 @@ coverage/
 # Local Claude Code settings (may contain tokens/keys)
 .claude/settings.local.json
 
+# Team mode runtime artifacts (contracts, phase logs)
+.claude/team-runs/
+
+# Python build artifacts
+*.egg-info/
+
+# Firebase config (lokal tutulur, repo'ya girmez)
+mobile/google-services.json
+

@@ -4,3 +4,7 @@
 
 expo-env.d.ts
 # @end expo-cli
+
+# Prebuild çıktıları — app.json tek kaynak (CNG); EAS build bunları yok sayıp remote prebuild yapar
+/android
+/ios
