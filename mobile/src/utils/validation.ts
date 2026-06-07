@@ -30,3 +30,7 @@ export function isFutureDate(value: string): boolean {
   const target = new Date(value + "T00:00:00");
   return target > today;
 }
+
+export function isAtLeastOneHourFromNow(d: Date): boolean {
+  return d.getTime() > Date.now() + 60 * 60 * 1000;
+}
