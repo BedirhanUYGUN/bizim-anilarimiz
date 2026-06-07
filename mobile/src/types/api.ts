@@ -18,7 +18,8 @@ export type MemoryComment = {
 
 export type Memory = {
   id: string;
-  couple_id: string;
+  couple_id?: string | null;
+  owner_id?: string | null;
   author_id: string;
   text?: string | null;
   happened_at: string;
@@ -30,47 +31,64 @@ export type Memory = {
   updated_at: string;
 };
 
+// Backend Pydantic `NotificationType` Literal ile birebir senkron
+// (kaynak: backend/app/schemas/common.py).
+export type NotificationType =
+  | "nostalgia"
+  | "think_of_you"
+  | "capsule"
+  | "memory_activity"
+  | "bucket_activity";
+
+export type NotificationLog = {
+  id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  created_at: string;
+};
+
+export type RelationshipCounter = {
+  years: number;
+  months: number;      // kalan tam ay (0-11)
+  days: number;        // kalan gün (yıl ve ay çıkarıldıktan sonra)
+  total_days: number;  // toplam gün sayısı
+  hours: number;       // toplam saat
+};
+
 export type Dashboard = {
-  couple_id: string;
-  relationship_counter?: {
-    years: number;
-    days: number;
-    hours: number;
-  } | null;
-  next_countdowns: Array<{
+  couple_id: string | null;
+  relationship_counter?: RelationshipCounter | null;
+  next_countdowns: {
     title: string;
     event_date: string;
     days_until: number;
-    category: string;
-  }>;
+    category: SpecialDateCategory;
+    next_occurrence_date?: string | null;
+  }[];
   last_memory_preview?: string | null;
-  notifications: Array<{
-    id: string;
-    type: string;
-    title: string;
-    body: string;
-    created_at: string;
-  }>;
+  notifications: NotificationLog[];
+};
+
+// D-007: Couple yanıtındaki üyeler artık `PublicCoupleMember` shape'i
+// (sadece public alanlar: id, full_name, avatar_url, timezone, joined_at).
+// Email, notification preferences vb. partner için ifşa edilmez.
+export type PublicCoupleMember = {
+  id: string;
+  full_name: string | null;
+  avatar_url: string | null;
+  timezone: string | null;
+  joined_at: string | null; // ISO datetime
 };
 
 export type Couple = {
   id: string;
   status: "pending" | "active" | "archived";
-  relationship_start_date?: string | null;
-  members: Array<{
-    id: string;
-    full_name?: string | null;
-    avatar_url?: string | null;
-    timezone: string;
-  }>;
-};
-
-export type DailyQuestion = {
-  instance_id: string;
-  prompt: string;
-  prompt_date: string;
-  answered_by_me: boolean;
-  answered_by_partner: boolean;
+  relationship_start_date: string | null;
+  // D-008: backend `CoupleResponse` create/update timestampleri da döndürür.
+  created_at: string;
+  updated_at: string;
+  members: PublicCoupleMember[];
 };
 
 export type BucketItem = {
@@ -83,19 +101,12 @@ export type BucketItem = {
   latitude?: number | null;
   longitude?: number | null;
   status: "planned" | "completed" | "archived";
+  // Couple üyelerinden hangisinin oluşturduğu — kart üzerinde avatar gösterimi için
+  created_by: string;
   proof_memory_id?: string | null;
   completed_at?: string | null;
   created_at: string;
   updated_at: string;
-};
-
-// F3.1
-export type DailyQuestionResults = {
-  instance_id: string;
-  prompt: string;
-  reveal: boolean;
-  my_answer: string | null;
-  partner_answer: string | null;
 };
 
 // F3.2
@@ -109,33 +120,35 @@ export type BucketItemCreate = {
 };
 
 export type BucketItemUpdate = {
+  type?: "place" | "activity";
   title?: string;
   description?: string | null;
   target_date?: string | null;
-  status?: "planned" | "archived";
   latitude?: number | null;
   longitude?: number | null;
 };
 
 // F4.2
+export type SpecialDateCategory = "anniversary" | "birthday" | "special";
+
 export type SpecialDate = {
   id: string;
   title: string;
   event_date: string;
-  category: string;
+  category: SpecialDateCategory;
   created_at: string;
 };
 
 export type SpecialDateCreate = {
   title: string;
   event_date: string;
-  category?: string;
+  category?: SpecialDateCategory;
 };
 
 export type SpecialDateUpdate = {
   title?: string;
   event_date?: string;
-  category?: string;
+  category?: SpecialDateCategory;
 };
 
 // F4.1
@@ -145,14 +158,21 @@ export type FutureCapsule = {
   open_at: string;
   status: "locked" | "available" | "opened";
   media_path: string | null;
-  unlocked_payload: string | null;
+  // Kapsül açıldıktan sonra dolu, kilitliyken null. Backend "payload" alanı.
+  payload: string | null;
   created_at: string;
 };
 
 export type CapsuleCreate = {
   title: string;
-  encrypted_payload: string;
+  payload: string;
   open_at: string;
+  media_path?: string | null;
+};
+
+export type FutureCapsuleUpdate = {
+  title?: string;
+  open_at?: string;
   media_path?: string | null;
 };
 
@@ -161,7 +181,7 @@ export type UploadPresignRequest = {
   file_name: string;
   content_type: string;
   folder: "memories" | "avatars" | "capsules" | "bucket-proofs";
-  content_length?: number;
+  content_length: number;
 };
 
 export type UploadPresignResponse = {
@@ -180,6 +200,10 @@ export type Profile = {
   avatar_url?: string | null;
   timezone: string;
   notification_enabled: boolean;
+  notify_nostalgia: boolean;
+  notify_capsules: boolean;
+  notify_memory_activity: boolean;
+  notify_bucket_activity: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -189,6 +213,17 @@ export type ProfileUpdate = {
   avatar_url?: string | null;
   timezone?: string | null;
   notification_enabled?: boolean | null;
+  notify_nostalgia?: boolean | null;
+  notify_capsules?: boolean | null;
+  notify_memory_activity?: boolean | null;
+  notify_bucket_activity?: boolean | null;
+};
+
+export type MemoryUpdate = {
+  text?: string | null;
+  happened_at?: string;
+  latitude?: number | null;
+  longitude?: number | null;
 };
 
 // Memory Map
@@ -200,7 +235,8 @@ export type MemoryMapPoint = {
   happened_at: string;
 };
 
-// Nudge
+// Nudge — backend `NudgeResponse.type` şu an serbest string (örn. "think_of_you").
+// Notification logu kayda geçtiğinde `NotificationType` ile birleşebilir.
 export type NudgeResponse = {
   id: string;
   type: string;
@@ -212,6 +248,28 @@ export type NudgeResponse = {
 // Pair Invite
 export type PairInviteCreate = {
   invitee_email: string;
+  attach_existing_memories?: boolean;
+};
+
+// D-006: Backend `PairInviteResponse` ile birebir.
+// `attach_existing_memories` Faz 2'de eklendi — solo anıların couple'a
+// iliştirilmesi opt-in olduğu için davet kaydında saklanır.
+export type PairInviteResponse = {
+  id: string;
+  code: string;
+  invitee_email: string | null;
+  attach_existing_memories: boolean;
+  expires_at: string;
+  created_at: string;
+};
+
+// D-006: Bootstrap session yanıtı. `POST /auth/session/supabase` çıktısı.
+export type SessionResponse = {
+  user_id: string;
+  email: string | null;
+  profile_completed: boolean;
+  created_at: string;
+  auth_mode: "supabase" | "development-fallback";
 };
 
 export type PairInviteRecover = {
@@ -226,6 +284,19 @@ export type PairInviteRecoverResponse = {
 // Couple Update
 export type CoupleUpdate = {
   relationship_start_date?: string | null;
+  // Sadece "archived" — bağlantıyı kes akışı için.
+  status?: "archived";
+};
+
+// Couple restore (D3)
+export type RestorableReason = "no_archived_couple" | "partner_re_paired" | "self_re_paired";
+
+export type RestorableCouple = {
+  restorable: boolean;
+  archived_couple_id: string | null;
+  partner: PublicCoupleMember | null;
+  archived_at: string | null;
+  reason: RestorableReason | null;
 };
 
 // Device Token (F3.4)
@@ -242,4 +313,3 @@ export type DeviceTokenResponse = {
   app_version?: string | null;
   created_at: string;
 };
-

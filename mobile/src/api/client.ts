@@ -5,42 +5,122 @@ import type {
   CapsuleCreate,
   Couple,
   CoupleUpdate,
-  DailyQuestion,
-  DailyQuestionResults,
   Dashboard,
   DeviceTokenRequest,
   DeviceTokenResponse,
   FutureCapsule,
+  FutureCapsuleUpdate,
   Memory,
   MemoryComment,
   MemoryMapPoint,
+  MemoryUpdate,
   NudgeResponse,
+  PairInviteCreate,
+  PairInviteResponse,
   Profile,
   ProfileUpdate,
+  RestorableCouple,
+  SessionResponse,
   SpecialDate,
   SpecialDateCreate,
   SpecialDateUpdate,
   UploadPresignRequest,
   UploadPresignResponse,
 } from "../types/api";
+import { captureException, createRequestId } from "../lib/observability";
 
-const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 export const DEMO_USER_ID = "demo-alice";
 let accessToken = process.env.EXPO_PUBLIC_SUPABASE_ACCESS_TOKEN ?? null;
-let onUnauthorized: (() => void) | null = null;
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const DEV_FALLBACK_ENABLED =
+  (process.env.EXPO_PUBLIC_AUTH_DEV_FALLBACK_ENABLED ?? "").trim().toLowerCase() === "true";
 
-// 1A — Custom error class
+// ─── authReady barrier ──────────────────────────────────────────────────────
+// Every request() awaits this before sending. AuthContext calls markReady()
+// once the auth state machine leaves hydrating/idle. The hydration timeout
+// safeguard lives in AuthContext's mount effect (not here) so it can be
+// properly scoped to the initial hydration phase and cleaned up on unmount.
+
+let authReady: Promise<void>;
+let resolveAuthReady: () => void;
+
+function resetAuthReady() {
+  authReady = new Promise<void>((res) => {
+    resolveAuthReady = res;
+  });
+}
+resetAuthReady();
+
+// ─── Single-flight 401 refresh ──────────────────────────────────────────────
+
+let refreshPromise: Promise<string | null> | null = null;
+let refreshHandler: (() => Promise<string | null>) | null = null;
+let onSessionLost: (() => void) | null = null;
+
+async function ensureRefresh(): Promise<string | null> {
+  if (refreshPromise) return refreshPromise;
+  if (!refreshHandler) return null;
+  refreshPromise = (async () => {
+    try {
+      const token = await refreshHandler!();
+      return token;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+// ─── apiAuth — AuthContext calls these on status transitions ────────────────
+
+export const apiAuth = {
+  setAccessToken(token: string | null): void {
+    accessToken = token;
+  },
+  markReady(): void {
+    resolveAuthReady();
+  },
+  resetReady(): void {
+    resetAuthReady();
+  },
+  setRefreshHandler(fn: (() => Promise<string | null>) | null): void {
+    refreshHandler = fn;
+  },
+  setOnSessionLost(cb: (() => void) | null): void {
+    onSessionLost = cb;
+  },
+};
+
+// ─── Error class ────────────────────────────────────────────────────────────
+
 export class ApiError extends Error {
   status: number;
   detail: string;
+  requestId?: string;
 
-  constructor(status: number, detail: string) {
+  constructor(status: number, detail: string, requestId?: string) {
     super(detail);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.requestId = requestId;
+  }
+}
+
+function logApiFailure(path: string, detail: string, status?: number, requestId?: string) {
+  // M-047: yalnızca development modunda console'a yaz. Production'da gürültü
+  // yapmasın; gerçek hatalar zaten captureException ile gönderiliyor.
+  if (__DEV__) {
+    console.warn("[api]", {
+      path,
+      status: status ?? "network",
+      detail,
+      requestId,
+    });
   }
 }
 
@@ -64,39 +144,141 @@ async function parseErrorDetail(response: Response): Promise<string> {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // 1B — Timeout with AbortController
+function buildHeaders(extraHeaders?: HeadersInit): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  } else if (DEV_FALLBACK_ENABLED) {
+    headers["X-User-Id"] = DEMO_USER_ID;
+  }
+  if (extraHeaders) {
+    Object.assign(headers, extraHeaders);
+  }
+  return headers;
+}
+
+type RequestOptions = {
+  silentStatuses?: number[];
+};
+
+// Internal marker so the 401-retry path does not loop.
+type InternalInit = RequestInit & { __isRetry?: boolean };
+
+// ─── Shared auth-retry helper ────────────────────────────────────────────────
+// Used by both request() and exportMemoriesZip() to avoid duplicating the
+// single-flight refresh logic.
+
+async function withAuthRetry(doFetch: () => Promise<Response>): Promise<Response> {
+  const response = await doFetch();
+  if (response.status === 401) {
+    const newToken = await ensureRefresh();
+    if (newToken) {
+      accessToken = newToken;
+      // M-019: doFetch closure'ı yenilenen accessToken'i okur. Retry tek bir
+      // fetch çalıştırır; ikinci 401 gelirse loop'a girmemek için recursive
+      // çağrı YOK. Bu yeni 401 token'in refresh sonrası bile geçersiz olduğu
+      // anlamına geldiği için session-lost olarak işle.
+      const retryResponse = await doFetch();
+      if (retryResponse.status === 401) {
+        onSessionLost?.();
+      }
+      return retryResponse;
+    }
+    onSessionLost?.();
+  }
+  return response;
+}
+
+async function awaitReadyOrAbort(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+  await Promise.race([
+    authReady,
+    new Promise<void>((_, reject) => {
+      signal.addEventListener(
+        "abort",
+        () => reject(new DOMException("Aborted", "AbortError")),
+        { once: true },
+      );
+    }),
+  ]);
+}
+
+async function request<T>(path: string, init?: InternalInit, options?: RequestOptions): Promise<T> {
+  const requestId = createRequestId();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
+  // Y-5: authReady barrier'i AbortSignal'a duyarlı bekle. Aksi halde signOut
+  // sonrası kapanan barrier'da, devam eden istekler kilitlenip timeout'a kadar
+  // bekleyebilir. Race ile timeout abort signal'i bekleme döngüsünü de keser.
+  try {
+    await awaitReadyOrAbort(controller.signal);
+  } catch (err) {
+    clearTimeout(timeoutId);
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new ApiError(0, "İstek iptal edildi.", requestId);
+    }
+    throw err;
+  }
+
+  const isRetry = Boolean(init?.__isRetry);
+
+  async function doFetch(): Promise<Response> {
+    return fetch(`${API_URL}${path}`, {
+      ...init,
+      __isRetry: undefined,
+      signal: controller.signal,
+      headers: buildHeaders({
+        ...(init?.headers as Record<string, string> | undefined),
+        "X-Request-ID": requestId,
+      }),
+    } as RequestInit);
+  }
+
   let response: Response;
   try {
-    response = await fetch(`${API_URL}${path}`, {
-      ...init,
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-        "X-User-Id": DEMO_USER_ID,
-        ...(init?.headers ?? {}),
-      },
-    });
+    if (isRetry) {
+      // Already a retry — call fetch directly, no further refresh loop.
+      response = await doFetch();
+    } else {
+      response = await withAuthRetry(doFetch);
+    }
   } catch (err: unknown) {
     if (err instanceof Error && err.name === "AbortError") {
-      throw new ApiError(0, "Bağlantı zaman aşımına uğradı.");
+      logApiFailure(path, "Bağlantı zaman aşımına uğradı.", undefined, requestId);
+      captureException(err, { area: "api", path, requestId, reason: "timeout" });
+      throw new ApiError(0, "Bağlantı zaman aşımına uğradı.", requestId);
     }
-    throw new ApiError(0, "Ağ bağlantısı kurulamadı. İnternet bağlantınızı kontrol edin.");
+    logApiFailure(path, "Ağ bağlantısı kurulamadı. İnternet bağlantınızı kontrol edin.", undefined, requestId);
+    captureException(err, { area: "api", path, requestId, reason: "network" });
+    throw new ApiError(0, "Ağ bağlantısı kurulamadı. İnternet bağlantınızı kontrol edin.", requestId);
   } finally {
     clearTimeout(timeoutId);
   }
 
   if (!response.ok) {
-    // 1C — 401/403 auto-logout
-    if ((response.status === 401 || response.status === 403) && onUnauthorized) {
-      onUnauthorized();
+    const responseRequestId = response.headers.get("X-Request-ID") ?? requestId;
+    // 403 triggers session-lost without attempting a refresh (access denied, not expired).
+    if (response.status === 403) {
+      onSessionLost?.();
     }
     const detail = await parseErrorDetail(response);
-    throw new ApiError(response.status, detail);
+    if (!options?.silentStatuses?.includes(response.status)) {
+      logApiFailure(path, detail, response.status, responseRequestId);
+    }
+    if (response.status >= 500) {
+      captureException(new ApiError(response.status, detail, responseRequestId), {
+        area: "api",
+        path,
+        requestId: responseRequestId,
+        status: response.status,
+      });
+    }
+    throw new ApiError(response.status, detail, responseRequestId);
   }
 
   if (response.status === 204) {
@@ -107,24 +289,50 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // ── Legacy shims kept for one commit; AuthContext now uses apiAuth directly.
+  // These will be removed once AuthContext migration is complete.
   setAccessToken(token: string | null) {
-    accessToken = token;
+    apiAuth.setAccessToken(token);
   },
   setOnUnauthorized(cb: (() => void) | null) {
-    onUnauthorized = cb;
+    apiAuth.setOnSessionLost(cb);
   },
+
+  /**
+   * Anılarımı dışa aktar (ZIP). Auth barrier + single-flight refresh applied,
+   * same as request().
+   */
+  async exportMemoriesZip(): Promise<Blob> {
+    await authReady;
+
+    async function doFetch(): Promise<Response> {
+      return fetch(`${API_URL}/memories/export`, { headers: buildHeaders() });
+    }
+
+    const response = await withAuthRetry(doFetch);
+
+    if (!response.ok) {
+      if (response.status === 403) {
+        onSessionLost?.();
+      }
+      const detail = await parseErrorDetail(response);
+      throw new ApiError(response.status, detail);
+    }
+    return response.blob();
+  },
+
   bootstrapSession(payload?: {
     access_token?: string | null;
     user_id?: string;
     email?: string;
     full_name?: string;
   }) {
-    return request("/auth/session/supabase", {
+    return request<SessionResponse>("/auth/session/supabase", {
       method: "POST",
       body: JSON.stringify(
         payload ?? {
           access_token: accessToken,
-          user_id: DEMO_USER_ID,
+          user_id: DEV_FALLBACK_ENABLED ? DEMO_USER_ID : undefined,
           email: "alice@example.com",
           full_name: "Alice",
         },
@@ -143,10 +351,19 @@ export const api = {
   getCouple() {
     return request<Couple>("/couple");
   },
-  createInvite(inviteeEmail: string) {
-    return request<{ code: string; invitee_email: string; expires_at: string }>("/pair-invites", {
+  async getOptionalCouple() {
+    try {
+      return await request<Couple>("/couple", undefined, { silentStatuses: [404] });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  },
+  createInvite(payload: PairInviteCreate) {
+    // Backend `PairInviteResponse` döner (id + code + invitee_email + expires_at + created_at).
+    return request<PairInviteResponse>("/pair-invites", {
       method: "POST",
-      body: JSON.stringify({ invitee_email: inviteeEmail }),
+      body: JSON.stringify(payload),
     });
   },
   recoverInvite(email: string) {
@@ -164,12 +381,15 @@ export const api = {
   listMemories() {
     return request<Memory[]>("/memories");
   },
+  listMemoriesPaged(limit: number, offset: number) {
+    return request<Memory[]>(`/memories?limit=${limit}&offset=${offset}`);
+  },
   createMemory(payload: {
     text?: string;
     happened_at?: string;
     latitude?: number;
     longitude?: number;
-    media?: Array<{ storage_path: string; media_type: "photo" | "video"; thumbnail_path?: string | null }>;
+    media?: { storage_path: string; media_type: "photo" | "video"; thumbnail_path?: string | null }[];
   }) {
     return request<Memory>("/memories", {
       method: "POST",
@@ -179,25 +399,9 @@ export const api = {
   getDashboard() {
     return request<Dashboard>("/dashboard");
   },
-  getDailyQuestion() {
-    return request<DailyQuestion>("/daily-question/today");
-  },
   listBucketItems() {
     return request<BucketItem[]>("/bucket-list");
   },
-
-  // F3.1 — Daily Question
-  answerDailyQuestion(instanceId: string, answer: string) {
-    return request(`/daily-question/${instanceId}/answer`, {
-      method: "POST",
-      body: JSON.stringify({ answer }),
-    });
-  },
-  getDailyResults(instanceId: string) {
-    return request<DailyQuestionResults>(`/daily-question/${instanceId}/results`);
-  },
-
-  // F3.2 — Bucket List CRUD
   createBucketItem(data: BucketItemCreate) {
     return request<BucketItem>("/bucket-list", {
       method: "POST",
@@ -216,13 +420,20 @@ export const api = {
       body: JSON.stringify({ proof_memory_id: proofMemoryId }),
     });
   },
+  uncompleteBucketItem(id: string) {
+    return request<BucketItem>(`/bucket-list/${id}/uncomplete`, { method: "POST" });
+  },
+  archiveBucketItem(id: string) {
+    return request<BucketItem>(`/bucket-list/${id}/archive`, { method: "POST" });
+  },
+  unarchiveBucketItem(id: string) {
+    return request<BucketItem>(`/bucket-list/${id}/unarchive`, { method: "POST" });
+  },
   deleteBucketItem(id: string) {
     return request<{ message: string }>(`/bucket-list/${id}`, {
       method: "DELETE",
     });
   },
-
-  // F4.1 — Future Capsules
   createCapsule(data: CapsuleCreate) {
     return request<FutureCapsule>("/future-capsules", {
       method: "POST",
@@ -233,10 +444,8 @@ export const api = {
     return request<FutureCapsule[]>("/future-capsules");
   },
   unlockCapsule(id: string) {
-    return request<FutureCapsule>(`/future-capsules/${id}/unlock`);
+    return request<FutureCapsule>(`/future-capsules/${id}/unlock`, { method: "POST" });
   },
-
-  // F4.2 — Special Dates
   listSpecialDates() {
     return request<SpecialDate[]>("/special-dates");
   },
@@ -257,21 +466,23 @@ export const api = {
       method: "DELETE",
     });
   },
-
-  // F2.1 — Upload Presign
   createUploadPresign(data: UploadPresignRequest) {
     return request<UploadPresignResponse>("/uploads/presign", {
       method: "POST",
       body: JSON.stringify(data),
     });
   },
-
-  // Memory detail + comments
   getMemory(id: string) {
     return request<Memory>(`/memories/${id}`);
   },
   deleteMemory(id: string) {
     return request<void>(`/memories/${id}`, { method: "DELETE" });
+  },
+  updateMemory(id: string, patch: MemoryUpdate) {
+    return request<Memory>(`/memories/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
   },
   addComment(memoryId: string, body: string) {
     return request<MemoryComment>(`/memories/${memoryId}/comments`, {
@@ -281,7 +492,7 @@ export const api = {
   },
   addMemoryMedia(
     memoryId: string,
-    media: Array<{ storage_path: string; media_type: "photo" | "video"; thumbnail_path?: string | null }>,
+    media: { storage_path: string; media_type: "photo" | "video"; thumbnail_path?: string | null }[],
   ) {
     return request<Memory>(`/memories/${memoryId}/media`, {
       method: "POST",
@@ -293,30 +504,61 @@ export const api = {
       method: "DELETE",
     });
   },
-
-  // Memory Map
   getMemoryMap() {
     return request<MemoryMapPoint[]>("/memories/map");
   },
-
-  // Couple update
   updateCouple(data: CoupleUpdate) {
     return request<Couple>("/couple", {
       method: "PATCH",
       body: JSON.stringify(data),
     });
   },
-
-  // Nudge
+  getRestorableCouple() {
+    return request<RestorableCouple>("/couple/restorable");
+  },
+  restoreCouple() {
+    return request<Couple>("/couple/restore", { method: "POST" });
+  },
   sendNudge() {
     return request<NudgeResponse>("/nudges/think-of-you", { method: "POST" });
   },
-
-  // Device token (F3.4)
   registerDevice(data: DeviceTokenRequest) {
     return request<DeviceTokenResponse>("/devices", {
       method: "POST",
       body: JSON.stringify(data),
+    });
+  },
+  unregisterDevice(token: string) {
+    return request<void>(`/devices/${encodeURIComponent(token)}`, { method: "DELETE" });
+  },
+  listBucketItemsPaged(limit: number, offset: number) {
+    return request<BucketItem[]>(`/bucket-list?limit=${limit}&offset=${offset}`);
+  },
+  listSpecialDatesPaged(limit: number, offset: number) {
+    return request<SpecialDate[]>(`/special-dates?limit=${limit}&offset=${offset}`);
+  },
+  listCapsulesPaged(limit: number, offset: number) {
+    return request<FutureCapsule[]>(`/future-capsules?limit=${limit}&offset=${offset}`);
+  },
+  updateCapsule(id: string, patch: FutureCapsuleUpdate) {
+    return request<FutureCapsule>(`/future-capsules/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+  deleteCapsule(id: string) {
+    return request<{ message: string }>(`/future-capsules/${id}`, {
+      method: "DELETE",
+    });
+  },
+  deleteMemoryComment(memoryId: string, commentId: string) {
+    return request<{ message: string }>(`/memories/${memoryId}/comments/${commentId}`, {
+      method: "DELETE",
+    });
+  },
+  deleteAccount() {
+    return request<{ message: string }>("/me", {
+      method: "DELETE",
     });
   },
 };

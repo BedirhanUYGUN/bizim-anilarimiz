@@ -11,10 +11,13 @@ type Subscription = import("expo-notifications").Subscription;
 // Expo Go SDK 53+ artık remote push'u desteklemiyor; modülü import etmek bile
 // load-time warning üretiyor. Bu yüzden Expo Go'da hiç yüklemiyoruz.
 const isExpoGo = Constants.executionEnvironment === "storeClient";
+const pushNotificationsEnabled =
+  (process.env.EXPO_PUBLIC_PUSH_NOTIFICATIONS_ENABLED ?? "").trim().toLowerCase() === "true";
 
 let cachedModule: NotificationsModule | null = null;
 
 function loadNotifications(): NotificationsModule | null {
+  if (!pushNotificationsEnabled) return null;
   if (isExpoGo) return null;
   if (cachedModule) return cachedModule;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -55,10 +58,19 @@ export async function registerForPushNotifications(): Promise<string | null> {
     });
   }
 
-  const tokenData = await Notifications.getExpoPushTokenAsync({
-    projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID ?? undefined,
-  });
-  const token = tokenData.data;
+  let token: string;
+  try {
+    const tokenData = await Notifications.getExpoPushTokenAsync({
+      projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID ?? undefined,
+    });
+    token = tokenData.data;
+  } catch (error) {
+    if (__DEV__) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`Push notification registration skipped: ${message}`);
+    }
+    return null;
+  }
 
   try {
     await api.registerDevice({
@@ -87,4 +99,19 @@ export function addNotificationReceivedListener(
   const Notifications = loadNotifications();
   if (!Notifications) return null;
   return Notifications.addNotificationReceivedListener(callback);
+}
+
+export async function getExpoPushToken(): Promise<string | null> {
+  const Notifications = loadNotifications();
+  if (!Notifications) return null;
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status !== "granted") return null;
+    const tokenData = await Notifications.getExpoPushTokenAsync({
+      projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID ?? undefined,
+    });
+    return tokenData.data;
+  } catch {
+    return null;
+  }
 }
