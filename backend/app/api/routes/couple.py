@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.api.deps import get_current_user_id, get_data_store
+from app.api.rate_limit import limiter
 from app.schemas.couple import (
     CoupleResponse,
     CoupleUpdateRequest,
     PairInviteCreateRequest,
-    PairInviteRedeemRequest,
     PairInviteRecoverRequest,
     PairInviteRecoverResponse,
+    PairInviteRedeemRequest,
     PairInviteResponse,
+    RestorableCoupleResponse,
 )
 from app.services.store import StoreProtocol
 
@@ -18,13 +20,19 @@ router = APIRouter(tags=["couple"])
 
 
 @router.post("/pair-invites", response_model=PairInviteResponse)
+@limiter.limit("10/hour")
 async def create_pair_invite(
+    request: Request,
     payload: PairInviteCreateRequest,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> PairInviteResponse:
     return PairInviteResponse.model_validate(
-        store.create_pair_invite(user_id, payload.invitee_email)
+        store.create_pair_invite(
+            user_id,
+            payload.invitee_email,
+            attach_existing_memories=payload.attach_existing_memories,
+        )
     )
 
 
@@ -46,7 +54,9 @@ async def recover_pair_invite(
 
 
 @router.post("/pair-invites/redeem", response_model=CoupleResponse)
+@limiter.limit("5/minute")
 async def redeem_pair_invite(
+    request: Request,
     payload: PairInviteRedeemRequest,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
@@ -71,3 +81,19 @@ async def update_couple(
     return CoupleResponse.model_validate(
         store.update_couple(user_id, payload.model_dump(exclude_unset=True))
     )
+
+
+@router.get("/couple/restorable", response_model=RestorableCoupleResponse)
+async def get_restorable_couple(
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> RestorableCoupleResponse:
+    return RestorableCoupleResponse.model_validate(store.get_restorable_couple(user_id))
+
+
+@router.post("/couple/restore", response_model=CoupleResponse)
+async def restore_couple(
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> CoupleResponse:
+    return CoupleResponse.model_validate(store.restore_couple(user_id))

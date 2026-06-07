@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import calendar
+import secrets
+import string
+import threading
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
 from uuid import uuid4
@@ -8,7 +12,18 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.core.config import get_settings
+from app.core.observability import trace_public_methods
 from app.schemas.common import CountdownCard, RelationshipCounter
+
+
+# S-005: 10 karakter, üst-case alfanumerik. 36^10 ≈ 3.6e15 — slowapi 5/min
+# brute-force koruması ile birlikte enumeration pratik dışı.
+_INVITE_CODE_LENGTH = 10
+_INVITE_CODE_ALPHABET = string.ascii_uppercase + string.digits
+
+
+def generate_invite_code() -> str:
+    return "".join(secrets.choice(_INVITE_CODE_ALPHABET) for _ in range(_INVITE_CODE_LENGTH))
 
 
 def utcnow() -> datetime:
@@ -19,19 +34,214 @@ def generate_id() -> str:
     return str(uuid4())
 
 
-DAILY_PROMPTS = [
-    "Ilk bulusmamizdan aklinda kalan en guzel detay ne?",
-    "Bugun birlikte yapabilsek en cok ne yapmak isterdin?",
-    "Bende en cok sevdigin davranis ne?",
-    "Bir sonraki tatilde nereye gitmek istersin?",
-    "Bu hafta birbirimiz icin neyi daha iyi yapabiliriz?",
-    "Bizimle ilgili unutmak istemedigin bir ani hangisi?",
-]
+NOTIFICATION_PREFERENCE_DEFAULTS: dict[str, bool] = {
+    "notify_nostalgia": True,
+    "notify_capsules": True,
+    "notify_memory_activity": True,
+    "notify_bucket_activity": True,
+}
+
+
+def public_member_view(
+    profile: dict[str, Any] | None, joined_at: Any = None
+) -> dict[str, Any] | None:
+    """D-007 — Partner görünümü için profil projeksiyonu.
+
+    `CoupleResponse.members` ve `RestorableCoupleResponse.partner` için kullanılır.
+    `email`, `notify_*`, `notification_enabled`, profile timestamp'leri bilerek
+    DIŞARI çıkarılır — saldırı yüzeyi azalır, KVKK uyumu sağlanır.
+
+    Pydantic `PublicCoupleMember` zaten extra alanları bırakır; bu helper
+    store seviyesinde de simetri kurar (log/debug çıktılarında, store doğrudan
+    çağrıldığı testlerde private alanlar görünmesin).
+    """
+    if profile is None:
+        return None
+    return {
+        "id": profile.get("id"),
+        "full_name": profile.get("full_name"),
+        "avatar_url": profile.get("avatar_url"),
+        "timezone": profile.get("timezone"),
+        "joined_at": joined_at,
+    }
+
+
+# F2: Pydantic ProfileUpdateRequest extra=allow değil; ama doğrudan store
+# çağrılarına (ör. test, BackgroundTask) defansif ikinci katman: email/created_at
+# gibi sistem alanları PATCH payload'ından dışlanır.
+_ALLOWED_PROFILE_UPDATE_KEYS = {
+    "full_name",
+    "avatar_url",
+    "timezone",
+    "notification_enabled",
+    "notify_nostalgia",
+    "notify_capsules",
+    "notify_memory_activity",
+    "notify_bucket_activity",
+}
+
+
+# B-011: per-memory toplam media count limiti. MemoryCreateRequest.media (10) +
+# MemoryMediaAppendRequest.media (10) ile birlikte: tek anı en fazla 30 medya.
+MEMORY_MEDIA_MAX_TOTAL = 30
+
+# B-012: per-memory hourly comment cap. Saatlik 50'yi aşan yorumlar 429 ile
+# reddedilir. Spam/troll davranışını sınırlar; couple üyeliği zaten erişimi
+# sınırladığı için pratikte düşük etki ama kötüye kullanım için savunma.
+MEMORY_COMMENT_HOURLY_CAP = 50
+
+# B-026: per-couple per-day nudge cap. 5dk hızlı-spam koruması ile birlikte:
+# 24 saatte 10 dürtme her iki tarafa da yeterli. Cap aşılırsa 429.
+NUDGE_DAILY_CAP_PER_COUPLE = 10
+
+
+def relationship_breakdown(start_date: date, now_date: date) -> tuple[int, int, int]:
+    """Takvim bazlı (tam yıl, kalan tam ay, kalan gün) ayrıştırması — ek bağımlılık yok.
+
+    Manuel borç mantığı: gün < başlangıç günü ise önceki ayın uzunluğu kadar gün
+    borç alınır; başlangıç günü önceki ayda yoksa (29/30/31) borç başlangıç gününe
+    clamp'lenir — aksi halde gün negatife düşerdi. Ay (gün borcundan sonra)
+    negatife düşerse yıldan 12 ay borç alınır. B-033'teki leap-year duyarlı tam
+    yıl semantiği korunur. Sonuçlar `dateutil.relativedelta` ile büyük ölçüde
+    aynıdır; ay sonu başlangıçlarının clamp'lendiği bazı sınır günlerinde küçük
+    farklar olabilir, her durumda 0 <= gün < 31 ve 0 <= ay < 12 garanti edilir.
+    """
+    if now_date < start_date:
+        return 0, 0, 0
+    years = now_date.year - start_date.year
+    months = now_date.month - start_date.month
+    days = now_date.day - start_date.day
+    if days < 0:
+        prev_year, prev_month = now_date.year, now_date.month - 1
+        if prev_month == 0:
+            prev_year, prev_month = prev_year - 1, 12
+        days += max(calendar.monthrange(prev_year, prev_month)[1], start_date.day)
+        months -= 1
+    if months < 0:
+        months += 12
+        years -= 1
+    return years, months, days
+
+
+def relationship_years(start_date: date, now_date: date) -> int:
+    """B-033 — Tam yıl sayısı, leap year duyarlı.
+
+    `delta.days // 365` artık yıllarda 1 günü yutar; takvim bazlı ayrıştırmanın
+    yıl bileşeni kullanılır (tek kaynak: `relationship_breakdown`).
+    """
+    return relationship_breakdown(start_date, now_date)[0]
+
+
+def build_relationship_counter(start_date: date, now: datetime) -> RelationshipCounter:
+    """Dashboard ilişki sayacı — InMemoryStore ve SupabaseStore ortak kullanır.
+
+    `total_days` başlangıçtan bugüne toplam gün (eski `days` semantiği),
+    `days` ise yıl/ay çıkarıldıktan sonra kalan gün. `hours` davranışı korunur.
+    """
+    delta = now - datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc)
+    years, months, days = relationship_breakdown(start_date, now.date())
+    return RelationshipCounter(
+        years=years,
+        months=months,
+        days=days,
+        total_days=delta.days,
+        hours=int(delta.total_seconds() // 3600),
+    )
+
+
+# B-014: Bucket item PATCH yüzeyi için merkezi whitelist. status (state-machine
+# transition) PATCH'ten hariç; bucket_list/{id}/complete|archive|... ayrı yüzeylerden
+# yönetilir. Future-proof: yeni alan eklenirken hem InMemoryStore hem SupabaseStore
+# tek noktadan güncellenir.
+_ALLOWED_BUCKET_UPDATE_FIELDS = {
+    "type",
+    "title",
+    "description",
+    "target_date",
+    "latitude",
+    "longitude",
+}
+# title/type için None = "değiştirme" (zorunlu alanlar). Diğerleri explicit-null
+# ile temizlenebilir.
+_BUCKET_UPDATE_REQUIRED_FIELDS = {"type", "title"}
+
+
+def _next_recurrence(event_date: date, today: date) -> date:
+    """Bir (ay, gün) çiftinin bugünden veya sonrasından ilk geleceğini bulur.
+
+    Şubat 29 doğan biri için: artık olmayan yıllarda Şubat 28'e düşürülür.
+    Bu davranış kullanıcının yıl içinde her zaman bir tarih görmesini sağlar;
+    aksi halde 4 yılda bir görünür olurdu. Genel takvim/countdown uygulama
+    konvansiyonu ile uyumlu.
+    """
+
+    def _shift_to_year(year: int) -> date:
+        month, day = event_date.month, event_date.day
+        if month == 2 and day == 29:
+            try:
+                return date(year, 2, 29)
+            except ValueError:
+                return date(year, 2, 28)
+        return date(year, month, day)
+
+    candidate = _shift_to_year(today.year)
+    if candidate < today:
+        candidate = _shift_to_year(today.year + 1)
+    return candidate
+
+
+def compute_countdown(special_date: dict[str, Any], today: date) -> dict[str, Any] | None:
+    """CountdownCard payload üretir; geçmişte kalmış `special` ise None döner."""
+    event_date_value = special_date["event_date"]
+    category = special_date["category"]
+    if category in ("anniversary", "birthday"):
+        next_occurrence = _next_recurrence(event_date_value, today)
+        return {
+            "title": special_date["title"],
+            "event_date": event_date_value,
+            "days_until": (next_occurrence - today).days,
+            "category": category,
+            "next_occurrence_date": next_occurrence,
+        }
+    # category == "special": tek seferlik. Geçmiş ise dashboard listesinden düş.
+    days_until = (event_date_value - today).days
+    if days_until < 0:
+        return None
+    return {
+        "title": special_date["title"],
+        "event_date": event_date_value,
+        "days_until": days_until,
+        "category": category,
+        "next_occurrence_date": None,
+    }
+
+
+def ensure_scoped_storage_path(
+    storage_path: str | None,
+    *,
+    bucket: str,
+    allowed_scope_ids: list[str],
+) -> None:
+    if not storage_path:
+        return
+    if not any(storage_path.startswith(f"{bucket}/{scope_id}/") for scope_id in allowed_scope_ids):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Depolama yolu izin verilen {bucket} alanlarından birinde olmalı.",
+        )
+
+
+def ensure_couple_storage_path(storage_path: str | None, *, bucket: str, couple_id: str) -> None:
+    ensure_scoped_storage_path(storage_path, bucket=bucket, allowed_scope_ids=[couple_id])
+
+
+def ensure_memory_media_paths(media: list[dict[str, Any]], *, scope_ids: list[str]) -> None:
+    for item in media:
+        ensure_scoped_storage_path(item.get("storage_path"), bucket="memories", allowed_scope_ids=scope_ids)
+        ensure_scoped_storage_path(item.get("thumbnail_path"), bucket="memories", allowed_scope_ids=scope_ids)
 
 
 class StoreProtocol(Protocol):
-    def verify_access_token(self, access_token: str) -> dict[str, Any]: ...
-
     def ensure_profile(
         self, user_id: str, email: str | None = None, full_name: str | None = None
     ) -> dict[str, Any]: ...
@@ -40,13 +250,22 @@ class StoreProtocol(Protocol):
 
     def update_profile(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
+    def delete_account(self, user_id: str) -> None: ...
+
     def register_device(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+    def unregister_device(self, user_id: str, token: str) -> None: ...
 
     def get_active_couple_id(self, user_id: str) -> str | None: ...
 
     def get_couple(self, user_id: str) -> dict[str, Any]: ...
 
-    def create_pair_invite(self, user_id: str, invitee_email: str) -> dict[str, Any]: ...
+    def create_pair_invite(
+        self,
+        user_id: str,
+        invitee_email: str,
+        attach_existing_memories: bool = False,
+    ) -> dict[str, Any]: ...
 
     def redeem_pair_invite(self, user_id: str, code: str) -> dict[str, Any]: ...
 
@@ -54,15 +273,23 @@ class StoreProtocol(Protocol):
 
     def update_couple(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
+    def get_restorable_couple(self, user_id: str) -> dict[str, Any] | None: ...
+
+    def restore_couple(self, user_id: str) -> dict[str, Any]: ...
+
     def create_memory(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
     def list_memories(self, user_id: str, limit: int, offset: int) -> list[dict[str, Any]]: ...
 
     def get_memory(self, user_id: str, memory_id: str) -> dict[str, Any]: ...
 
-    def delete_memory(self, memory_id: str, couple_id: str) -> bool: ...
+    def delete_memory(self, user_id: str, memory_id: str) -> bool: ...
+
+    def update_memory(self, user_id: str, memory_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]: ...
+
+    def delete_memory_comment(self, user_id: str, memory_id: str, comment_id: str) -> None: ...
 
     def add_memory_media(self, user_id: str, memory_id: str, media: list[dict[str, Any]]) -> dict[str, Any]: ...
 
@@ -70,15 +297,11 @@ class StoreProtocol(Protocol):
 
     def memories_map(self, user_id: str) -> list[dict[str, Any]]: ...
 
+    def export_memories(self, user_id: str) -> tuple[list[dict[str, Any]], dict[str, bytes]]: ...
+
     def create_upload_presign(self, user_id: str, file_name: str, folder: str) -> dict[str, Any]: ...
 
-    def get_today_question(self, user_id: str) -> dict[str, Any]: ...
-
-    def answer_daily_question(self, user_id: str, instance_id: str, answer: str) -> None: ...
-
-    def get_daily_results(self, user_id: str, instance_id: str) -> dict[str, Any]: ...
-
-    def list_bucket_items(self, user_id: str) -> list[dict[str, Any]]: ...
+    def list_bucket_items(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]: ...
 
     def create_bucket_item(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -86,9 +309,15 @@ class StoreProtocol(Protocol):
 
     def complete_bucket_item(self, user_id: str, item_id: str, proof_memory_id: str) -> dict[str, Any]: ...
 
+    def uncomplete_bucket_item(self, user_id: str, item_id: str) -> dict[str, Any]: ...
+
+    def archive_bucket_item(self, user_id: str, item_id: str) -> dict[str, Any]: ...
+
+    def unarchive_bucket_item(self, user_id: str, item_id: str) -> dict[str, Any]: ...
+
     def delete_bucket_item(self, user_id: str, item_id: str) -> None: ...
 
-    def list_special_dates(self, user_id: str) -> list[dict[str, Any]]: ...
+    def list_special_dates(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]: ...
 
     def create_special_date(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -98,9 +327,15 @@ class StoreProtocol(Protocol):
 
     def create_future_capsule(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
-    def list_future_capsules(self, user_id: str) -> list[dict[str, Any]]: ...
+    def list_future_capsules(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]: ...
 
     def unlock_future_capsule(self, user_id: str, capsule_id: str) -> dict[str, Any]: ...
+
+    def update_future_capsule(
+        self, user_id: str, capsule_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]: ...
+
+    def delete_future_capsule(self, user_id: str, capsule_id: str) -> None: ...
 
     def create_nudge(self, user_id: str) -> dict[str, Any]: ...
 
@@ -109,6 +344,7 @@ class StoreProtocol(Protocol):
     def build_dashboard(self, user_id: str) -> dict[str, Any]: ...
 
 
+@trace_public_methods
 @dataclass
 class InMemoryStore:
     profiles: dict[str, dict[str, Any]]
@@ -116,15 +352,18 @@ class InMemoryStore:
     invites: dict[str, dict[str, Any]]
     couples: dict[str, dict[str, Any]]
     memories: dict[str, dict[str, Any]]
-    daily_instances: dict[str, dict[str, Any]]
-    daily_answers: dict[str, dict[str, Any]]
     bucket_items: dict[str, dict[str, Any]]
     special_dates: dict[str, dict[str, Any]]
     future_capsules: dict[str, dict[str, Any]]
     notifications: dict[str, list[dict[str, Any]]]
-
-    def verify_access_token(self, access_token: str) -> dict[str, Any]:
-        raise HTTPException(status_code=501, detail="Supabase auth is not configured.")
+    # D4: invite redemption GET-check-INSERT sırasını seri hale getirir.
+    _redeem_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    # D5: redeem brute-force koruması. Kullanıcı başına son 1 saatteki deneme
+    # timestamp'leri tutulur; 10'u aşan istekler 429 ile reddedilir.
+    # S-005 enumeration mask'i ile kombinasyonda kod alanını pratik dışı kılar.
+    _redeem_attempts: dict[str, list[datetime]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     def ensure_profile(
         self, user_id: str, email: str | None = None, full_name: str | None = None
@@ -138,10 +377,13 @@ class InMemoryStore:
                 "avatar_url": None,
                 "timezone": "Europe/Istanbul",
                 "notification_enabled": True,
+                **NOTIFICATION_PREFERENCE_DEFAULTS,
                 "created_at": now,
                 "updated_at": now,
             }
         else:
+            for key, value in NOTIFICATION_PREFERENCE_DEFAULTS.items():
+                self.profiles[user_id].setdefault(key, value)
             if email and not self.profiles[user_id]["email"]:
                 self.profiles[user_id]["email"] = email
             if full_name and not self.profiles[user_id]["full_name"]:
@@ -152,31 +394,119 @@ class InMemoryStore:
     def get_profile(self, user_id: str) -> dict[str, Any]:
         profile = self.profiles.get(user_id)
         if not profile:
-            raise HTTPException(status_code=404, detail="Profile not found.")
+            raise HTTPException(status_code=404, detail="Profil bulunamadı.")
         return profile
 
     def update_profile(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # J1: route exclude_unset=True kullanır; payload boş gelirse PATCH no-op.
+        if not payload:
+            raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
+        # F2: schema'yı bypass eden çağrılar email/created_at gibi alanları yazamasın.
+        sanitized = {k: v for k, v in payload.items() if k in _ALLOWED_PROFILE_UPDATE_KEYS}
         profile = self.get_profile(user_id)
-        for key, value in payload.items():
-            if value is not None:
-                profile[key] = value
+        # bool prefs için None = "değiştirme"; nullable string'ler (full_name,
+        # avatar_url, timezone) için explicit None = "temizle" demektir.
+        _boolean_keys = {
+            "notification_enabled",
+            "notify_nostalgia",
+            "notify_capsules",
+            "notify_memory_activity",
+            "notify_bucket_activity",
+        }
+        for key, value in sanitized.items():
+            if value is None and key in _boolean_keys:
+                continue
+            profile[key] = value
         profile["updated_at"] = utcnow()
         return profile
 
+    def delete_account(self, user_id: str) -> None:
+        """F5 / KVKK — Hesap silme. Cascade temizlik (InMemoryStore).
+
+        Akış:
+        1. Profil yoksa 404. Profil varsa → aktif couple varsa önce archive
+           (left_at, status=archived) — restore akışıyla parite. Karşı tarafın
+           verisi (anılar, bucket, capsule) couple'a bağlı olarak korunur ama
+           bu kullanıcı için artık erişilemez. Eski Membership Privacy davranışı
+           (S-009 storage rename) update_couple üzerinden tetiklenir.
+        2. Bu kullanıcının yazdığı tüm anıları sil (memory_id orphan olduğu için
+           transferring yerine delete — couple üyesi artık yok).
+        3. Bucket items: silinmez (couple'a aittir, partner kullanmaya devam
+           eder). Yaratıcı id'si kalır ama partner devam edebilir.
+        4. Pair invites: kullanıcının yarattığı veya kabul ettiği davetleri sil.
+        5. Cihazlar (push tokens): sil — kullanıcı artık push almaz.
+        6. Nudge / bildirimler: bu couple'a ait kayıtlar duruyor; recipient/sender
+           yok olduğu için zaten erişilemez. Cleanup nightly cron işi.
+        7. Profili sil (en son).
+        """
+        if user_id not in self.profiles:
+            raise HTTPException(status_code=404, detail="Profil bulunamadı.")
+
+        # 1) Aktif couple varsa arşivle (left_at, status=archived).
+        active_couple_id = self.get_active_couple_id(user_id)
+        if active_couple_id:
+            # update_couple ile parite: hem status hem membership left_at set edilir.
+            self.update_couple(user_id, {"status": "archived"})
+
+        # 2) Bu kullanıcının yazdığı tüm anıları sil (storage path cleanup yok —
+        # InMemoryStore dev/test only; gerçek storage SupabaseStore'da temizlenir).
+        memory_ids_to_delete = [
+            mid for mid, memory in self.memories.items() if memory.get("author_id") == user_id
+        ]
+        for mid in memory_ids_to_delete:
+            del self.memories[mid]
+
+        # 3) Bu kullanıcının yarattığı veya kabul ettiği davetleri sil.
+        invite_ids_to_delete = [
+            inv_id
+            for inv_id, invite in self.invites.items()
+            if invite.get("created_by") == user_id or invite.get("accepted_by") == user_id
+        ]
+        for inv_id in invite_ids_to_delete:
+            del self.invites[inv_id]
+
+        # 4) Push token'ları sil.
+        self.devices.pop(user_id, None)
+
+        # 5) Profili sil.
+        del self.profiles[user_id]
+
     def register_device(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        token = payload["token"]
+        # S-008: token hijack koruması. SupabaseStore ile parite — başka bir
+        # kullanıcının kayıtlı token'ını talep eden bir istek 409 ile reddedilir.
+        # Eski kullanıcı `unregister_device` ile token'ı bırakana kadar yeni
+        # kullanıcıya yasak. Aksi halde saldırgan ele geçirdiği push token'ı
+        # kendi hesabına bağlayıp kurbanın bildirimlerini alabilir.
+        for owner_id, devices in self.devices.items():
+            if owner_id == user_id:
+                continue
+            if any(entry["token"] == token for entry in devices):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Bu cihaz başka bir hesaba bağlı. Önce eski hesaptan çıkış yapın.",
+                )
         device = {
             "id": generate_id(),
-            "token": payload["token"],
+            "token": token,
             "platform": payload["platform"],
             "app_version": payload.get("app_version"),
             "created_at": utcnow(),
         }
         self.devices.setdefault(user_id, [])
+        # Aynı kullanıcının önceki kaydını yenisi ile değiştir (meta refresh).
         self.devices[user_id] = [
-            entry for entry in self.devices[user_id] if entry["token"] != device["token"]
+            entry for entry in self.devices[user_id] if entry["token"] != token
         ]
         self.devices[user_id].append(device)
         return device
+
+    def unregister_device(self, user_id: str, token: str) -> None:
+        # F3: kullanıcı cihazdan çıkış yapınca push gelmesin. İdempotent:
+        # token bulunmasa bile sessizce başarılı dön (mobil "logout retry"
+        # akışında kullanıcıyı hatayla karşılaştırmamak için).
+        existing = self.devices.get(user_id, [])
+        self.devices[user_id] = [entry for entry in existing if entry["token"] != token]
 
     def get_active_couple_id(self, user_id: str) -> str | None:
         for couple_id, couple in self.couples.items():
@@ -184,25 +514,126 @@ class InMemoryStore:
                 return couple_id
         return None
 
+    def _partner_ids(self, couple_id: str, user_id: str) -> list[str]:
+        couple = self.couples[couple_id]
+        return [member_id for member_id in couple["member_ids"] if member_id != user_id]
+
+    def _allows_notification(self, user_id: str, preference_key: str) -> bool:
+        profile = self.profiles.get(user_id)
+        if not profile:
+            return False
+        return bool(profile.get("notification_enabled", True)) and bool(profile.get(preference_key, True))
+
+    def _create_partner_notification(
+        self,
+        *,
+        couple_id: str,
+        sender_id: str,
+        preference_key: str,
+        notification_type: str,
+        title: str,
+        body: str,
+        related_memory_id: str | None = None,
+    ) -> None:
+        now = utcnow()
+        for recipient_id in self._partner_ids(couple_id, sender_id):
+            if not self._allows_notification(recipient_id, preference_key):
+                continue
+            self.notifications.setdefault(couple_id, []).append(
+                {
+                    "id": generate_id(),
+                    "couple_id": couple_id,
+                    "recipient_profile_id": recipient_id,
+                    "type": notification_type,
+                    "title": title,
+                    "body": body,
+                    "related_memory_id": related_memory_id,
+                    "created_at": now,
+                }
+            )
+
+    def _member_joined_at(self, couple: dict[str, Any], member_id: str) -> datetime | None:
+        """D-007 yardımcısı — üyenin couple'a katıldığı an.
+
+        Migration `couple_members.joined_at` kolonu (default `now()`) ile
+        eşleşir. InMemoryStore tarihsel olarak per-member timestamp tutmuyordu;
+        membership kaydında `joined_at` varsa onu, yoksa `couple.created_at` ile
+        fallback yapıyoruz (couple yaratımı = ikinci üyenin katılım anı).
+        """
+        memberships = couple.get("memberships", {})
+        joined = memberships.get(member_id, {}).get("joined_at")
+        return joined if joined is not None else couple.get("created_at")
+
+    def _public_members(self, couple: dict[str, Any]) -> list[dict[str, Any]]:
+        """D-007 — `CoupleResponse.members` için public projeksiyon listesi."""
+        return [
+            public_member_view(
+                self.get_profile(member_id),
+                joined_at=self._member_joined_at(couple, member_id),
+            )
+            for member_id in couple["member_ids"]
+        ]
+
     def get_couple(self, user_id: str) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
-            raise HTTPException(status_code=404, detail="Active couple not found.")
+            raise HTTPException(status_code=404, detail="Aktif bağlantı bulunamadı.")
         couple = self.couples[couple_id]
         return {
             **couple,
-            "members": [self.get_profile(member_id) for member_id in couple["member_ids"]],
+            "members": self._public_members(couple),
         }
 
-    def create_pair_invite(self, user_id: str, invitee_email: str) -> dict[str, Any]:
+    def create_pair_invite(
+        self,
+        user_id: str,
+        invitee_email: str,
+        attach_existing_memories: bool = False,
+    ) -> dict[str, Any]:
         if self.get_active_couple_id(user_id):
-            raise HTTPException(status_code=400, detail="User already belongs to an active couple.")
+            raise HTTPException(status_code=400, detail="Zaten aktif bir bağlantın var.")
+        normalized_invitee = invitee_email.lower().strip()
+
+        # B-008: kendine davet engeli. Hem profile.email hem de invitee_email
+        # eşleşmesi reddedilir (e-mail varyasyonu olabilir).
+        creator_profile = self.profiles.get(user_id)
+        creator_email = (creator_profile.get("email") or "").lower().strip() if creator_profile else ""
+        if creator_email and creator_email == normalized_invitee:
+            raise HTTPException(status_code=400, detail="Kendinize davet gönderemezsiniz.")
+        matching_profile_id = next(
+            (pid for pid, profile in self.profiles.items() if (profile.get("email") or "").lower().strip() == normalized_invitee),
+            None,
+        )
+        if matching_profile_id == user_id:
+            raise HTTPException(status_code=400, detail="Kendinize davet gönderemezsiniz.")
+
+        # B-010 idempotency: aynı kullanıcı için aktif davet varsa onu döndür.
+        # Birden fazla aktif davet üretmek partner bağlama akışını karıştırır.
+        existing = next(
+            (
+                entry
+                for entry in self.invites.values()
+                if entry["created_by"] == user_id
+                and not entry["accepted_by"]
+                and entry["expires_at"] >= utcnow()
+            ),
+            None,
+        )
+        if existing is not None:
+            # Mevcut daveti güncellenmiş invitee_email ile senkronize et.
+            # B-021: attach_existing_memories de güncel çağrıdaki opt-in değerine
+            # senkronlanır (kullanıcı UI'da toggle'ı değiştirip yeniden çağırabilir).
+            existing["invitee_email"] = normalized_invitee
+            existing["attach_existing_memories"] = attach_existing_memories
+            return existing
+
         now = utcnow()
         invite = {
             "id": generate_id(),
-            "code": uuid4().hex[:6].upper(),
+            "code": generate_invite_code(),
             "created_by": user_id,
-            "invitee_email": invitee_email.lower().strip(),
+            "invitee_email": normalized_invitee,
+            "attach_existing_memories": attach_existing_memories,
             "accepted_by": None,
             "created_at": now,
             "expires_at": now + timedelta(hours=get_settings().invite_ttl_hours),
@@ -223,58 +654,239 @@ class InMemoryStore:
             None,
         )
         if not invite:
-            raise HTTPException(status_code=404, detail="No active invite found for this email.")
+            raise HTTPException(status_code=404, detail="Bu e-posta için aktif davet bulunamadı.")
         return {"code": invite["code"], "expires_at": invite["expires_at"]}
 
     def redeem_pair_invite(self, user_id: str, code: str) -> dict[str, Any]:
-        if self.get_active_couple_id(user_id):
-            raise HTTPException(status_code=400, detail="Invitee already belongs to an active couple.")
-        invite = next((entry for entry in self.invites.values() if entry["code"] == code.upper()), None)
-        if not invite:
-            raise HTTPException(status_code=404, detail="Invite code not found.")
-        if invite["accepted_by"]:
-            raise HTTPException(status_code=400, detail="Invite code already used.")
-        if invite["expires_at"] < utcnow():
-            raise HTTPException(status_code=400, detail="Invite code expired.")
-        if invite["created_by"] == user_id:
-            raise HTTPException(status_code=400, detail="You cannot redeem your own invite.")
-        if self.get_active_couple_id(invite["created_by"]):
-            raise HTTPException(status_code=400, detail="Invite creator already matched with someone else.")
+        # D4: GET-check-INSERT sırasını serialize et. Threading veya async
+        # geçişinde TOCTOU race oluşmaz; tek invite iki kez accepted olamaz.
+        with self._redeem_lock:
+            # D5: kullanıcı başına saatte 10 redeem girişimi sınırı. S-005
+            # enumeration mask'i ile birlikte brute-force pratik dışı kalır.
+            now = utcnow()
+            window_start = now - timedelta(hours=1)
+            attempts = [ts for ts in self._redeem_attempts.get(user_id, []) if ts >= window_start]
+            if len(attempts) >= 10:
+                self._redeem_attempts[user_id] = attempts
+                raise HTTPException(
+                    status_code=429,
+                    detail="Çok fazla davet denemesi. Lütfen sonra tekrar dene.",
+                )
+            attempts.append(now)
+            self._redeem_attempts[user_id] = attempts
+            if self.get_active_couple_id(user_id):
+                raise HTTPException(status_code=400, detail="Zaten aktif bir bağlantın var.")
+            invite = next((entry for entry in self.invites.values() if entry["code"] == code.upper()), None)
+            # S-005: enumeration oracle korumasını garantilemek için "geçersiz kod"
+            # ailesindeki tüm dallar (yok / süresi dolmuş / kullanılmış /
+            # creator zaten couple'a sahip) tek generic 400 mesajına maskelenir.
+            # Saldırgan status code veya detay üzerinden kodun durumunu
+            # ayırt edemez. Self-redeem ayrı kalır: saldırgan zaten kendi kodunu
+            # bildiği için enumeration sızıntısı oluşmaz. SupabaseStore ile parite.
+            generic_invalid = HTTPException(
+                status_code=400, detail="Geçersiz veya süresi dolmuş davet kodu."
+            )
+            if not invite:
+                raise generic_invalid
+            if invite["created_by"] == user_id:
+                raise HTTPException(status_code=400, detail="Kendi davetinizi kullanamazsınız.")
+            if invite["accepted_by"]:
+                raise generic_invalid
+            if invite["expires_at"] < utcnow():
+                raise generic_invalid
+            if self.get_active_couple_id(invite["created_by"]):
+                raise generic_invalid
 
+            now = utcnow()
+            couple_id = generate_id()
+            self.couples[couple_id] = {
+                "id": couple_id,
+                "status": "active",
+                "relationship_start_date": None,
+                "member_ids": [invite["created_by"], user_id],
+                # D-007: couple_members.joined_at simetrisi. Her iki üye redeem
+                # anında katıldığı için aynı timestamp paylaşılır; ileride solo
+                # → couple geçişi farklı bir kullanıcı için ayrı joined_at
+                # gerektirirse buradan extend edilebilir.
+                "memberships": {
+                    invite["created_by"]: {"joined_at": now, "left_at": None},
+                    user_id: {"joined_at": now, "left_at": None},
+                },
+                "created_at": now,
+                "updated_at": now,
+            }
+            invite["accepted_by"] = user_id
+            invite["accepted_at"] = now
+            # B-021 / S-018: solo anıların couple'a iliştirilmesi opt-in.
+            # Davet sahibi create_pair_invite sırasında attach_existing_memories=True
+            # set ettiyse aktarılır; aksi halde anılar kişisel kalır.
+            # SupabaseStore ile parite (supabase_store.py:redeem_pair_invite).
+            if invite.get("attach_existing_memories"):
+                self._attach_solo_memories_to_couple(invite["created_by"], couple_id)
+            return self.get_couple(user_id)
+
+    def _attach_solo_memories_to_couple(self, owner_id: str, couple_id: str) -> None:
         now = utcnow()
-        couple_id = generate_id()
-        self.couples[couple_id] = {
-            "id": couple_id,
-            "status": "active",
-            "relationship_start_date": None,
-            "member_ids": [invite["created_by"], user_id],
-            "created_at": now,
-            "updated_at": now,
-        }
-        invite["accepted_by"] = user_id
-        invite["accepted_at"] = now
-        return self.get_couple(user_id)
+        for memory in self.memories.values():
+            if memory.get("owner_id") == owner_id and memory.get("couple_id") is None:
+                memory["couple_id"] = couple_id
+                memory["updated_at"] = now
 
     def update_couple(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # J1: boş PATCH no-op; route exclude_unset=True ile çağırır.
+        if not payload:
+            raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
-            raise HTTPException(status_code=404, detail="Active couple not found.")
+            raise HTTPException(status_code=404, detail="Aktif bağlantı bulunamadı.")
         couple = self.couples[couple_id]
+        previous_status = couple["status"]
+        # Skip-None sweep: explicit null = "alanı temizle" (örn.
+        # relationship_start_date'i sıfırla). Schema dışı anahtarlar zaten
+        # CoupleUpdateRequest tarafından elenir; burada sadece allowed key seti
+        # kullanılır (defansif).
+        _allowed_keys = {"relationship_start_date", "status"}
         for key, value in payload.items():
-            if value is not None:
-                couple[key] = value
-        couple["updated_at"] = utcnow()
-        return self.get_couple(user_id)
+            if key not in _allowed_keys:
+                continue
+            # status için None değer "değiştirme" demektir.
+            if key == "status" and value is None:
+                continue
+            couple[key] = value
+        now = utcnow()
+        couple["updated_at"] = now
+        # D1: active→archived geçişinde membership rows'unu kapat. Supabase'te
+        # couple_members(profile_id) where left_at is null unique index'i
+        # active üyelik için tek satır şartı koyar; archived couple'ın member
+        # satırları temizlenmezse aynı kullanıcı yeni bir couple'a katılamaz.
+        if previous_status == "active" and couple["status"] == "archived":
+            memberships = couple.setdefault("memberships", {})
+            for member_id in couple["member_ids"]:
+                membership = memberships.get(member_id) or {}
+                if membership.get("left_at") is None:
+                    # joined_at korunur — sadece left_at güncellenir (D-007).
+                    membership["left_at"] = now
+                    membership.setdefault("joined_at", couple.get("created_at"))
+                    memberships[member_id] = membership
+        return {
+            **couple,
+            "members": self._public_members(couple),
+        }
+
+    def _find_most_recent_archived_couple(self, user_id: str) -> dict[str, Any] | None:
+        candidates: list[tuple[datetime, dict[str, Any]]] = []
+        for couple in self.couples.values():
+            if couple.get("status") != "archived":
+                continue
+            if user_id not in couple.get("member_ids", []):
+                continue
+            membership = couple.get("memberships", {}).get(user_id, {})
+            left_at = membership.get("left_at")
+            if left_at is None:
+                continue
+            candidates.append((left_at, couple))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda pair: pair[0], reverse=True)
+        return candidates[0][1]
+
+    def get_restorable_couple(self, user_id: str) -> dict[str, Any] | None:
+        couple = self._find_most_recent_archived_couple(user_id)
+        if not couple:
+            return {
+                "restorable": False,
+                "archived_couple_id": None,
+                "partner": None,
+                "archived_at": None,
+                "reason": "no_archived_couple",
+            }
+
+        memberships = couple.get("memberships", {})
+        member_ids = couple["member_ids"]
+        partner_id = next((mid for mid in member_ids if mid != user_id), None)
+        # D-007: Ex-partner görünümü public projeksiyonla döner; email/notify_*
+        # alanları RestorableCoupleResponse'a sızmaz.
+        partner_public = (
+            public_member_view(
+                self.get_profile(partner_id),
+                joined_at=self._member_joined_at(couple, partner_id),
+            )
+            if partner_id
+            else None
+        )
+        # archived_at: en yeni üye left_at değeri (ikisi normalde aynı an set edilir).
+        left_ats = [memberships.get(mid, {}).get("left_at") for mid in member_ids]
+        archived_at = max((ts for ts in left_ats if ts is not None), default=None)
+
+        if self.get_active_couple_id(user_id) is not None:
+            return {
+                "restorable": False,
+                "archived_couple_id": couple["id"],
+                "partner": partner_public,
+                "archived_at": archived_at,
+                "reason": "self_re_paired",
+            }
+        if partner_id and self.get_active_couple_id(partner_id) is not None:
+            return {
+                "restorable": False,
+                "archived_couple_id": couple["id"],
+                "partner": partner_public,
+                "archived_at": archived_at,
+                "reason": "partner_re_paired",
+            }
+        return {
+            "restorable": True,
+            "archived_couple_id": couple["id"],
+            "partner": partner_public,
+            "archived_at": archived_at,
+            "reason": None,
+        }
+
+    def restore_couple(self, user_id: str) -> dict[str, Any]:
+        # D3: redeem ile aynı lock'u paylaşarak iki concurrent restore/redeem
+        # girişiminin partial unique index'i ihlal etmesini engelle.
+        with self._redeem_lock:
+            couple = self._find_most_recent_archived_couple(user_id)
+            if not couple:
+                raise HTTPException(status_code=404, detail="Geri yüklenecek arşivlenmiş bağlantı yok.")
+            partner_id = next((mid for mid in couple["member_ids"] if mid != user_id), None)
+            if self.get_active_couple_id(user_id) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Şu an başka biriyle eşleşmişsin. Önce o bağlantıyı arşivle.",
+                )
+            if partner_id and self.get_active_couple_id(partner_id) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Eski partnerin başka biriyle eşleşmiş, geri yüklenemez.",
+                )
+            memberships = couple.setdefault("memberships", {})
+            for member_id in couple["member_ids"]:
+                membership = memberships.get(member_id) or {}
+                if membership.get("left_at") is not None:
+                    # joined_at korunur; yalnızca left_at sıfırlanır.
+                    membership["left_at"] = None
+                    membership.setdefault("joined_at", couple.get("created_at"))
+                    memberships[member_id] = membership
+            couple["status"] = "active"
+            couple["updated_at"] = utcnow()
+            # redeem_pair_invite ile simetri: arşiv süresince oluşturulan solo
+            # anılar geri yüklemeden sonra couple'a iliştirilsin.
+            self._attach_solo_memories_to_couple(user_id, couple["id"])
+            for member_id in couple["member_ids"]:
+                if member_id != user_id:
+                    self._attach_solo_memories_to_couple(member_id, couple["id"])
+            return self.get_couple(user_id)
 
     def create_memory(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)
-        if not couple_id:
-            raise HTTPException(status_code=400, detail="Pair with someone before posting memories.")
         if not payload.get("text") and not payload.get("media"):
-            raise HTTPException(status_code=400, detail="A memory needs text or at least one media item.")
+            raise HTTPException(status_code=400, detail="Bir anı için yazı ya da en az bir medya gerekli.")
 
         now = utcnow()
         memory_id = generate_id()
+        storage_scope_ids = [couple_id] if couple_id else [user_id]
+        ensure_memory_media_paths(payload.get("media", []), scope_ids=storage_scope_ids)
         media = [
             {
                 "id": generate_id(),
@@ -290,6 +902,7 @@ class InMemoryStore:
         memory = {
             "id": memory_id,
             "couple_id": couple_id,
+            "owner_id": user_id,
             "author_id": user_id,
             "text": payload.get("text"),
             "happened_at": payload.get("happened_at") or now,
@@ -301,36 +914,113 @@ class InMemoryStore:
             "updated_at": now,
         }
         self.memories[memory_id] = memory
+        if couple_id:
+            sender_name = self.profiles.get(user_id, {}).get("full_name") or "Partnerin"
+            self._create_partner_notification(
+                couple_id=couple_id,
+                sender_id=user_id,
+                preference_key="notify_memory_activity",
+                notification_type="memory_activity",
+                title="Yeni anı paylaşıldı",
+                body=f"{sender_name} yeni bir anı paylaştı.",
+                related_memory_id=memory_id,
+            )
         return memory
 
     def _ensure_memory_access(self, user_id: str, memory_id: str) -> dict[str, Any]:
         memory = self.memories.get(memory_id)
         if not memory:
-            raise HTTPException(status_code=404, detail="Memory not found.")
-        if memory["couple_id"] != self.get_active_couple_id(user_id):
-            raise HTTPException(status_code=403, detail="You cannot access this memory.")
+            raise HTTPException(status_code=404, detail="Anı bulunamadı.")
+        active_couple_id = self.get_active_couple_id(user_id)
+        is_couple_memory = memory.get("couple_id") and memory["couple_id"] == active_couple_id
+        is_solo_owner_memory = memory.get("couple_id") is None and memory.get("owner_id") == user_id
+        if not is_couple_memory and not is_solo_owner_memory:
+            raise HTTPException(status_code=403, detail="Bu anıya erişemezsin.")
         return memory
 
     def list_memories(self, user_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
-        if not couple_id:
-            return []
-        memories = [item for item in self.memories.values() if item["couple_id"] == couple_id]
+        memories = [
+            item
+            for item in self.memories.values()
+            if (couple_id and item.get("couple_id") == couple_id)
+            or (item.get("couple_id") is None and item.get("owner_id") == user_id)
+        ]
         memories.sort(key=lambda item: item["happened_at"], reverse=True)
         return memories[offset : offset + limit]
+
+    def export_memories(
+        self, user_id: str
+    ) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
+        # InMemoryStore production'da kullanılmaz; export sadece metadata döner
+        # (medya binary'leri Supabase storage'da, dev modunda yok).
+        memories = self.list_memories(user_id, limit=100_000, offset=0)
+        return memories, {}
 
     def get_memory(self, user_id: str, memory_id: str) -> dict[str, Any]:
         return self._ensure_memory_access(user_id, memory_id)
 
-    def delete_memory(self, memory_id: str, couple_id: str) -> bool:
-        memory = self.memories.get(memory_id)
-        if not memory or memory["couple_id"] != couple_id:
-            return False
+    def delete_memory(self, user_id: str, memory_id: str) -> bool:
+        try:
+            memory = self._ensure_memory_access(user_id, memory_id)
+        except HTTPException as exc:
+            # 404 (anı yok) ve 403 (erişim yok) için False döner; route bunu
+            # 404 olarak yeniden raise eder.
+            if exc.status_code in {403, 404}:
+                return False
+            raise
+        # RLS migration 06 ile simetri: silme yetkisi yalnızca yazara aittir.
+        # Couple üyeliği erişim için yeterli ama silme için değildir.
+        if memory["author_id"] != user_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Bu anıyı sadece oluşturan kişi silebilir.",
+            )
         del self.memories[memory_id]
         return True
 
+    def update_memory(
+        self, user_id: str, memory_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        # J1: boş PATCH no-op (defansif; route exclude_unset=True yapar).
+        if not payload:
+            raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
+        # delete_memory ile simetri: cross-couple / non-existent durumları 404'e
+        # maskele ki erişim yetkisi olmayan kullanıcıya anı varlığı sızmasın.
+        try:
+            memory = self._ensure_memory_access(user_id, memory_id)
+        except HTTPException as exc:
+            if exc.status_code in {403, 404}:
+                raise HTTPException(status_code=404, detail="Anı bulunamadı.")
+            raise
+        if memory["author_id"] != user_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Bu anıyı sadece oluşturan kişi düzenleyebilir.",
+            )
+        # Paket 2 pattern: schema-allowed key whitelist + explicit-null
+        # pass-through (text/latitude/longitude için temizleme).
+        for key in ("text", "happened_at", "latitude", "longitude"):
+            if key in payload:
+                memory[key] = payload[key]
+        memory["updated_at"] = utcnow()
+        return memory
+
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]:
         memory = self._ensure_memory_access(user_id, memory_id)
+        # B-012: per-memory hourly comment cap. Son 1 saatte 50'den fazla yorum
+        # girişi 429 ile reddedilir.
+        window_start = utcnow() - timedelta(hours=1)
+        recent = sum(
+            1
+            for c in memory["comments"]
+            if c.get("created_at") and c["created_at"] >= window_start
+        )
+        if recent >= MEMORY_COMMENT_HOURLY_CAP:
+            raise HTTPException(
+                status_code=429,
+                detail="Bu anıya çok sık yorum yapılıyor. Lütfen biraz bekle.",
+            )
         comment = {
             "id": generate_id(),
             "memory_id": memory_id,
@@ -342,10 +1032,42 @@ class InMemoryStore:
         memory["updated_at"] = utcnow()
         return comment
 
+    def delete_memory_comment(
+        self, user_id: str, memory_id: str, comment_id: str
+    ) -> None:
+        """A9 — Yorum silme. Sadece yazarı silebilir; couple üyeliği erişimin
+        gerek koşulu, yetkili silme için yeterli değildir.
+        """
+        memory = self._ensure_memory_access(user_id, memory_id)
+        index = next(
+            (i for i, c in enumerate(memory["comments"]) if c["id"] == comment_id),
+            None,
+        )
+        if index is None:
+            raise HTTPException(status_code=404, detail="Yorum bulunamadı.")
+        comment = memory["comments"][index]
+        if comment.get("author_id") != user_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Bu yorumu sadece yazan kişi silebilir.",
+            )
+        memory["comments"].pop(index)
+        memory["updated_at"] = utcnow()
+
     def add_memory_media(
         self, user_id: str, memory_id: str, media: list[dict[str, Any]]
     ) -> dict[str, Any]:
         memory = self._ensure_memory_access(user_id, memory_id)
+        # B-011: per-memory toplam media count limiti (30). Append başına 10 olan
+        # şema limiti ile birlikte: kullanıcı 30'u aşmak için en az 3 ayrı çağrı
+        # yapmalı; her çağrı reddedilir. UI ve storage maliyetini sınırlar.
+        if len(memory["media"]) + len(media) > MEMORY_MEDIA_MAX_TOTAL:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Bir anıda en fazla {MEMORY_MEDIA_MAX_TOTAL} medya olabilir.",
+            )
+        storage_scope_ids = [memory["couple_id"]] if memory.get("couple_id") else [user_id]
+        ensure_memory_media_paths(media, scope_ids=storage_scope_ids)
         now = utcnow()
         for item in media:
             memory["media"].append(
@@ -369,7 +1091,27 @@ class InMemoryStore:
             None,
         )
         if media_index is None:
-            raise HTTPException(status_code=404, detail="Media not found.")
+            raise HTTPException(status_code=404, detail="Medya bulunamadı.")
+
+        # Issue 10 guard: bu memory bir bucket completion'da proof ise ve
+        # silinmek istenen media bu memory'nin son fotoğrafıysa → 409.
+        target = memory["media"][media_index]
+        is_proof_for_bucket = any(
+            entry.get("proof_memory_id") == memory_id
+            for entry in self.bucket_items.values()
+        )
+        if is_proof_for_bucket and target["media_type"] == "photo":
+            remaining_photos = [
+                m
+                for i, m in enumerate(memory["media"])
+                if i != media_index and m["media_type"] == "photo"
+            ]
+            if not remaining_photos:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Bu fotoğraf bir hedefin kanıtı. Önce hedefi geri al ya da başka bir kanıt seç.",
+                )
+
         memory["media"].pop(media_index)
         memory["updated_at"] = utcnow()
         return {"message": "Media deleted."}
@@ -388,7 +1130,12 @@ class InMemoryStore:
         ]
 
     def create_upload_presign(self, user_id: str, file_name: str, folder: str) -> dict[str, Any]:
-        couple_id = self.get_active_couple_id(user_id) or "solo"
+        # InMemoryStore dev/test only; file_name Pydantic schema'sında zaten
+        # whitelist'leniyor. Yine de path traversal'a karşı son kontrol.
+        import re as _re
+        if not _re.match(r"^[A-Za-z0-9._\-]{1,200}$", file_name):
+            raise HTTPException(status_code=400, detail="Geçersiz dosya adı.")
+        couple_id = self.get_active_couple_id(user_id) or user_id
         storage_path = f"{folder}/{couple_id}/{generate_id()}-{file_name}"
         return {
             "upload_url": f"https://example.supabase.local/storage/v1/object/sign/{storage_path}",
@@ -396,78 +1143,18 @@ class InMemoryStore:
             "expires_in_seconds": 900,
         }
 
-    def get_today_question(self, user_id: str) -> dict[str, Any]:
-        couple_id = self.get_active_couple_id(user_id)
-        if not couple_id:
-            raise HTTPException(status_code=404, detail="Active couple not found.")
-        couple = self.couples[couple_id]
-        today = date.today()
-        instance_key = f"{couple_id}:{today.isoformat()}"
-        if instance_key not in self.daily_instances:
-            self.daily_instances[instance_key] = {
-                "instance_id": generate_id(),
-                "couple_id": couple_id,
-                "prompt": DAILY_PROMPTS[today.toordinal() % len(DAILY_PROMPTS)],
-                "prompt_date": today,
-            }
-        instance = self.daily_instances[instance_key]
-        answers = self.daily_answers.get(instance["instance_id"], {})
-        partner_ids = [mid for mid in couple["member_ids"] if mid != user_id]
-        partner_id = partner_ids[0] if partner_ids else None
-        return {
-            **instance,
-            "answered_by_me": user_id in answers,
-            "answered_by_partner": bool(partner_id and partner_id in answers),
-        }
-
-    def answer_daily_question(self, user_id: str, instance_id: str, answer: str) -> None:
-        instance = next(
-            (item for item in self.daily_instances.values() if item["instance_id"] == instance_id),
-            None,
-        )
-        if not instance:
-            raise HTTPException(status_code=404, detail="Question instance not found.")
-        if instance["couple_id"] != self.get_active_couple_id(user_id):
-            raise HTTPException(status_code=403, detail="You cannot answer this question.")
-        self.daily_answers.setdefault(instance_id, {})
-        self.daily_answers[instance_id][user_id] = {"answer": answer, "created_at": utcnow()}
-
-    def get_daily_results(self, user_id: str, instance_id: str) -> dict[str, Any]:
-        instance = next(
-            (item for item in self.daily_instances.values() if item["instance_id"] == instance_id),
-            None,
-        )
-        if not instance:
-            raise HTTPException(status_code=404, detail="Question instance not found.")
-        couple_id = self.get_active_couple_id(user_id)
-        if instance["couple_id"] != couple_id:
-            raise HTTPException(status_code=403, detail="You cannot access these results.")
-        couple = self.couples[couple_id]
-
-        answers = self.daily_answers.get(instance_id, {})
-        reveal = len(answers) >= 2
-        partner_ids = [mid for mid in couple["member_ids"] if mid != user_id]
-        partner_id = partner_ids[0] if partner_ids else None
-        return {
-            "instance_id": instance_id,
-            "prompt": instance["prompt"],
-            "reveal": reveal,
-            "my_answer": answers.get(user_id, {}).get("answer"),
-            "partner_answer": answers.get(partner_id, {}).get("answer") if reveal and partner_id else None,
-        }
-
-    def list_bucket_items(self, user_id: str) -> list[dict[str, Any]]:
+    def list_bucket_items(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
             return []
         items = [item for item in self.bucket_items.values() if item["couple_id"] == couple_id]
         items.sort(key=lambda item: item["created_at"], reverse=True)
-        return items
+        return items[offset : offset + limit]
 
     def create_bucket_item(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
-            raise HTTPException(status_code=400, detail="Pair with someone before creating bucket items.")
+            raise HTTPException(status_code=400, detail="Önce partnerinle eşleş, sonra hedef ekle.")
         now = utcnow()
         item = {
             "id": generate_id(),
@@ -486,52 +1173,152 @@ class InMemoryStore:
             "updated_at": now,
         }
         self.bucket_items[item["id"]] = item
+        sender_name = self.profiles.get(user_id, {}).get("full_name") or "Partnerin"
+        self._create_partner_notification(
+            couple_id=couple_id,
+            sender_id=user_id,
+            preference_key="notify_bucket_activity",
+            notification_type="bucket_activity",
+            title="Yeni hedef eklendi",
+            body=f"{sender_name} yeni bir hedef ekledi.",
+        )
+        return item
+
+    def _assert_bucket_transition(
+        self,
+        user_id: str,
+        item_id: str,
+        *,
+        allowed_from: set[str],
+        conflict_messages: dict[str, str],
+    ) -> dict[str, Any]:
+        item = self.bucket_items.get(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Hedef bulunamadı.")
+        if item["couple_id"] != self.get_active_couple_id(user_id):
+            raise HTTPException(status_code=403, detail="Bu hedefi düzenleyemezsin.")
+        if item["status"] not in allowed_from:
+            msg = conflict_messages.get(item["status"], "Bu durum geçişi yapılamaz.")
+            raise HTTPException(status_code=409, detail=msg)
         return item
 
     def update_bucket_item(self, user_id: str, item_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # J1: boş PATCH no-op.
+        if not payload:
+            raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
         item = self.bucket_items.get(item_id)
         if not item:
-            raise HTTPException(status_code=404, detail="Bucket item not found.")
+            raise HTTPException(status_code=404, detail="Hedef bulunamadı.")
         if item["couple_id"] != self.get_active_couple_id(user_id):
-            raise HTTPException(status_code=403, detail="You cannot update this bucket item.")
+            raise HTTPException(status_code=403, detail="Bu hedefi düzenleyemezsin.")
+        # B-014: merkezi whitelist (`_ALLOWED_BUCKET_UPDATE_FIELDS`) + required-key
+        # set. Defansif: status alanı Pydantic katmanında elenmiş olmalı; yine de
+        # store seviyesinde sessizce yok say (schema-bypass eden çağrılara karşı).
+        # Skip-None sweep: nullable alanlar explicit-null ile temizlenebilir;
+        # type/title için None = "değiştirme".
         for key, value in payload.items():
-            if value is not None:
-                item[key] = value
+            if key not in _ALLOWED_BUCKET_UPDATE_FIELDS:
+                continue
+            if value is None and key in _BUCKET_UPDATE_REQUIRED_FIELDS:
+                continue
+            item[key] = value
         item["updated_at"] = utcnow()
         return item
 
     def complete_bucket_item(self, user_id: str, item_id: str, proof_memory_id: str) -> dict[str, Any]:
-        item = self.update_bucket_item(user_id, item_id, {})
+        item = self._assert_bucket_transition(
+            user_id,
+            item_id,
+            allowed_from={"planned"},
+            conflict_messages={
+                "completed": "Bu hedef zaten tamamlandı.",
+                "archived": "Arşivlenmiş hedef tamamlanamaz. Önce arşivden çıkar.",
+            },
+        )
         memory = self._ensure_memory_access(user_id, proof_memory_id)
+        # B-016: proof memory couple_id eşleşmesi zorlanır. Solo dönemde
+        # oluşturulan (couple_id=null) bir anı, couple bucket item'ına kanıt
+        # olarak kabul edilmez — aksi halde anılar farklı görünürlük yüzeyine
+        # sızar (couple üyeleri solo anıyı bucket detail'de görür).
+        if memory.get("couple_id") != item["couple_id"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Kanıt anı bu bağlantıya ait olmalı. Önce anıyı bağlantıya aktar.",
+            )
         has_photo = any(media["media_type"] == "photo" for media in memory["media"])
         if not has_photo:
-            raise HTTPException(status_code=400, detail="Completing a bucket item requires a proof photo.")
+            raise HTTPException(status_code=400, detail="Hedefi tamamlamak için kanıt fotoğrafı gerekli.")
+        now = utcnow()
         item["status"] = "completed"
         item["proof_memory_id"] = proof_memory_id
-        item["completed_at"] = utcnow()
+        item["completed_at"] = now
+        item["updated_at"] = now
+        return item
+
+    def uncomplete_bucket_item(self, user_id: str, item_id: str) -> dict[str, Any]:
+        item = self._assert_bucket_transition(
+            user_id,
+            item_id,
+            allowed_from={"completed"},
+            conflict_messages={
+                "planned": "Bu hedef zaten planlı.",
+                "archived": "Arşivlenmiş hedef geri alınamaz.",
+            },
+        )
+        item["status"] = "planned"
+        item["proof_memory_id"] = None
+        item["completed_at"] = None
+        item["updated_at"] = utcnow()
+        return item
+
+    def archive_bucket_item(self, user_id: str, item_id: str) -> dict[str, Any]:
+        item = self._assert_bucket_transition(
+            user_id,
+            item_id,
+            allowed_from={"planned"},
+            conflict_messages={
+                "completed": "Tamamlanmış hedef arşivlenemez. Önce geri al.",
+                "archived": "Bu hedef zaten arşivde.",
+            },
+        )
+        item["status"] = "archived"
+        item["updated_at"] = utcnow()
+        return item
+
+    def unarchive_bucket_item(self, user_id: str, item_id: str) -> dict[str, Any]:
+        item = self._assert_bucket_transition(
+            user_id,
+            item_id,
+            allowed_from={"archived"},
+            conflict_messages={
+                "planned": "Bu hedef zaten aktif.",
+                "completed": "Tamamlanmış hedef geri yüklenmez.",
+            },
+        )
+        item["status"] = "planned"
         item["updated_at"] = utcnow()
         return item
 
     def delete_bucket_item(self, user_id: str, item_id: str) -> None:
         item = self.bucket_items.get(item_id)
         if not item:
-            raise HTTPException(status_code=404, detail="Bucket item not found.")
+            raise HTTPException(status_code=404, detail="Hedef bulunamadı.")
         if item["couple_id"] != self.get_active_couple_id(user_id):
-            raise HTTPException(status_code=403, detail="You cannot delete this bucket item.")
+            raise HTTPException(status_code=403, detail="Bu hedefi silemezsin.")
         del self.bucket_items[item_id]
 
-    def list_special_dates(self, user_id: str) -> list[dict[str, Any]]:
+    def list_special_dates(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
             return []
         dates = [item for item in self.special_dates.values() if item["couple_id"] == couple_id]
         dates.sort(key=lambda item: item["event_date"])
-        return dates
+        return dates[offset : offset + limit]
 
     def create_special_date(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
-            raise HTTPException(status_code=400, detail="Pair with someone before adding special dates.")
+            raise HTTPException(status_code=400, detail="Önce partnerinle eşleş, sonra özel gün ekle.")
         special_date = {
             "id": generate_id(),
             "couple_id": couple_id,
@@ -544,38 +1331,73 @@ class InMemoryStore:
         return special_date
 
     def update_special_date(self, user_id: str, date_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # J1: boş PATCH no-op.
+        if not payload:
+            raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
         couple_id = self.get_active_couple_id(user_id)
         sd = self.special_dates.get(date_id)
         if not sd or sd["couple_id"] != couple_id:
-            raise HTTPException(status_code=404, detail="Special date not found.")
+            raise HTTPException(status_code=404, detail="Özel gün bulunamadı.")
+        # B2 store-level cross-field validation: yalnızca event_date değişiyorsa
+        # Pydantic mevcut category'yi bilemez. Etkin category = payload['category']
+        # varsa o, yoksa mevcut satırınki.
+        effective_category = payload.get("category") if payload.get("category") is not None else sd["category"]
+        effective_event_date = payload.get("event_date") if payload.get("event_date") is not None else sd["event_date"]
+        if (
+            effective_category in ("anniversary", "birthday")
+            and effective_event_date > date.today()
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Yıl dönümü ve doğum günü tarihi gelecekte olamaz.",
+            )
+        # Whitelist: schema-allowed key seti. SpecialDate alanlarının hiçbiri
+        # nullable değil; None = "değiştirme".
+        _allowed_keys = {"title", "event_date", "category"}
         for key, value in payload.items():
-            if value is not None:
-                sd[key] = value
+            if key not in _allowed_keys:
+                continue
+            if value is None:
+                continue
+            sd[key] = value
         return sd
 
     def delete_special_date(self, user_id: str, date_id: str) -> None:
         couple_id = self.get_active_couple_id(user_id)
         sd = self.special_dates.get(date_id)
         if not sd or sd["couple_id"] != couple_id:
-            raise HTTPException(status_code=404, detail="Special date not found.")
+            raise HTTPException(status_code=404, detail="Özel gün bulunamadı.")
         del self.special_dates[date_id]
 
     def create_future_capsule(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
-            raise HTTPException(status_code=400, detail="Pair with someone before creating capsules.")
+            raise HTTPException(status_code=400, detail="Önce partnerinle eşleş, sonra zaman kapsülü oluştur.")
+        ensure_couple_storage_path(payload.get("media_path"), bucket="capsules", couple_id=couple_id)
+        # S-011: API surface "payload" anahtarını kullanır. Schema zaten
+        # min_length=8 ile zorunlu kılar; KeyError programcı hatası olur.
+        body = payload["payload"]
         capsule = {
             "id": generate_id(),
             "couple_id": couple_id,
             "created_by": user_id,
             "title": payload["title"],
-            "encrypted_payload": payload["encrypted_payload"],
+            "payload": body,
             "open_at": payload["open_at"],
             "media_path": payload.get("media_path"),
             "status": "locked",
             "created_at": utcnow(),
         }
         self.future_capsules[capsule["id"]] = capsule
+        sender_name = self.profiles.get(user_id, {}).get("full_name") or "Partnerin"
+        self._create_partner_notification(
+            couple_id=couple_id,
+            sender_id=user_id,
+            preference_key="notify_capsules",
+            notification_type="capsule",
+            title="Yeni zaman kapsülü",
+            body=f"{sender_name} yeni bir zaman kapsülü hazırladı.",
+        )
         return self._capsule_view(capsule)
 
     def _capsule_view(self, capsule: dict[str, Any], include_payload: bool = False) -> dict[str, Any]:
@@ -586,40 +1408,125 @@ class InMemoryStore:
             "open_at": capsule["open_at"],
             "status": "available" if available else capsule["status"],
             "media_path": capsule.get("media_path"),
-            "unlocked_payload": capsule["encrypted_payload"] if include_payload and available else None,
+            "payload": capsule["payload"] if include_payload and available else None,
             "created_at": capsule["created_at"],
         }
 
-    def list_future_capsules(self, user_id: str) -> list[dict[str, Any]]:
+    def list_future_capsules(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
             return []
         capsules = [item for item in self.future_capsules.values() if item["couple_id"] == couple_id]
         capsules.sort(key=lambda item: item["open_at"])
-        return [self._capsule_view(item) for item in capsules]
+        return [self._capsule_view(item) for item in capsules[offset : offset + limit]]
 
     def unlock_future_capsule(self, user_id: str, capsule_id: str) -> dict[str, Any]:
         capsule = self.future_capsules.get(capsule_id)
         if not capsule:
-            raise HTTPException(status_code=404, detail="Capsule not found.")
+            raise HTTPException(status_code=404, detail="Kapsül bulunamadı.")
         if capsule["couple_id"] != self.get_active_couple_id(user_id):
-            raise HTTPException(status_code=403, detail="You cannot unlock this capsule.")
+            raise HTTPException(status_code=403, detail="Bu kapsülü açamazsın.")
         if capsule["open_at"] > utcnow():
-            raise HTTPException(status_code=400, detail="Capsule is still locked.")
-        capsule["status"] = "opened"
+            raise HTTPException(status_code=400, detail="Kapsül henüz açılmaya hazır değil.")
+        # İdempotent: zaten açılmış kapsülde opened_at'i koru (audit izi).
+        if capsule.get("status") != "opened":
+            capsule["status"] = "opened"
+            capsule.setdefault("opened_at", utcnow())
         return self._capsule_view(capsule, include_payload=True)
+
+    def _assert_capsule_locked_for_mutation(
+        self, capsule: dict[str, Any], *, action: str
+    ) -> None:
+        """C4 — Yalnızca `locked` durumdaki kapsüller düzenlenir veya silinir.
+
+        `_capsule_view` runtime'da `open_at <= now()` ise `locked` durumunu
+        `available`'a yükseltir; dolayısıyla "açılmaya hazır" kapsüller de
+        burada kilitsiz sayılır (idempotent: aynı surface'i kullanıyoruz).
+        """
+        effective_locked = (
+            capsule.get("status") == "locked" and capsule["open_at"] > utcnow()
+        )
+        if not effective_locked:
+            if action == "update":
+                detail = "Açılmış veya açılmaya hazır kapsül düzenlenemez."
+            else:
+                detail = "Açılmış veya açılmaya hazır kapsül silinemez."
+            raise HTTPException(status_code=409, detail=detail)
+
+    def update_future_capsule(
+        self, user_id: str, capsule_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """C4 — Locked kapsülün title / open_at / media_path düzenlemesi.
+
+        Couple üyeliği gereklidir (her iki partner düzenleyebilir). Encrypted
+        body (`payload`) ve `status` PATCH yüzeyinden hariç (schema extra=forbid).
+        """
+        if not payload:
+            raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
+        capsule = self.future_capsules.get(capsule_id)
+        if not capsule:
+            raise HTTPException(status_code=404, detail="Kapsül bulunamadı.")
+        if capsule["couple_id"] != self.get_active_couple_id(user_id):
+            raise HTTPException(status_code=403, detail="Bu kapsülü düzenleyemezsin.")
+        self._assert_capsule_locked_for_mutation(capsule, action="update")
+
+        if "media_path" in payload:
+            ensure_couple_storage_path(
+                payload["media_path"], bucket="capsules", couple_id=capsule["couple_id"]
+            )
+        # Whitelist + skip-None: title/open_at için None="değiştirme";
+        # media_path için None="temizle".
+        _allowed_keys = {"title", "open_at", "media_path"}
+        for key, value in payload.items():
+            if key not in _allowed_keys:
+                continue
+            if value is None and key in {"title", "open_at"}:
+                continue
+            capsule[key] = value
+        return self._capsule_view(capsule)
+
+    def delete_future_capsule(self, user_id: str, capsule_id: str) -> None:
+        """C4 — Locked kapsülün silinmesi (her iki partner)."""
+        capsule = self.future_capsules.get(capsule_id)
+        if not capsule:
+            raise HTTPException(status_code=404, detail="Kapsül bulunamadı.")
+        if capsule["couple_id"] != self.get_active_couple_id(user_id):
+            raise HTTPException(status_code=403, detail="Bu kapsülü silemezsin.")
+        self._assert_capsule_locked_for_mutation(capsule, action="delete")
+        del self.future_capsules[capsule_id]
 
     def create_nudge(self, user_id: str) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
-            raise HTTPException(status_code=404, detail="Active couple not found.")
+            raise HTTPException(status_code=404, detail="Aktif bağlantı bulunamadı.")
         couple = self.couples[couple_id]
         partner_ids = [mid for mid in couple["member_ids"] if mid != user_id]
         if not partner_ids:
-            raise HTTPException(status_code=400, detail="A partner is required to send a nudge.")
+            raise HTTPException(status_code=400, detail="Dürtmek için partnerin gerekli.")
+        # G1: 5dk içinde aynı couple için ikinci think_of_you spam sayılır.
+        # App-layer rate limit (Redis yok — düşük trafikte yeterli).
+        rate_threshold = utcnow() - timedelta(minutes=5)
+        # B-026: ek olarak 24 saatlik couple başına dürtme tavanı.
+        daily_threshold = utcnow() - timedelta(hours=24)
+        daily_count = 0
+        for entry in self.notifications.get(couple_id, []):
+            if entry.get("type") != "think_of_you":
+                continue
+            created_at = entry.get("created_at")
+            if isinstance(created_at, datetime) and created_at >= rate_threshold:
+                raise HTTPException(status_code=429, detail="Çok sık dürtüyorsun, biraz bekle.")
+            if isinstance(created_at, datetime) and created_at >= daily_threshold:
+                daily_count += 1
+        if daily_count >= NUDGE_DAILY_CAP_PER_COUPLE:
+            raise HTTPException(
+                status_code=429,
+                detail="Günlük dürtme limitine ulaşıldı. Yarın tekrar deneyebilirsin.",
+            )
         sender_name = self.profiles.get(user_id, {}).get("full_name") or "Partnerin"
         notification = {
             "id": generate_id(),
+            "couple_id": couple_id,
+            "recipient_profile_id": partner_ids[0],
             "type": "think_of_you",
             "title": "Seni düşünüyorum",
             "body": f"{sender_name} seni düşünüyor.",
@@ -634,31 +1541,35 @@ class InMemoryStore:
     def build_dashboard(self, user_id: str) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)
         if not couple_id:
-            raise HTTPException(status_code=404, detail="Active couple not found.")
+            memories = [
+                item
+                for item in self.memories.values()
+                if item.get("couple_id") is None and item.get("owner_id") == user_id
+            ]
+            memories.sort(key=lambda item: item["happened_at"], reverse=True)
+            last_memory = memories[0] if memories else None
+            return {
+                "couple_id": None,
+                "relationship_counter": None,
+                "next_countdowns": [],
+                "last_memory_preview": last_memory["text"] if last_memory else None,
+                "notifications": [],
+            }
         couple = self.couples[couple_id]
         relationship_counter = None
         start_date = couple.get("relationship_start_date")
         if start_date:
-            now = utcnow()
-            delta = now - datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc)
-            relationship_counter = RelationshipCounter(
-                years=delta.days // 365,
-                days=delta.days,
-                hours=int(delta.total_seconds() // 3600),
-            )
+            # B-033 + yıl/ay/gün ayrıştırması: ortak helper, SupabaseStore ile aynı.
+            relationship_counter = build_relationship_counter(start_date, utcnow())
 
         today = date.today()
         dates = [item for item in self.special_dates.values() if item["couple_id"] == couple_id]
-        dates.sort(key=lambda item: item["event_date"])
-        cards = [
-            CountdownCard(
-                title=item["title"],
-                event_date=item["event_date"],
-                days_until=(item["event_date"] - today).days,
-                category=item["category"],
-            )
-            for item in dates
-        ]
+        cards: list[CountdownCard] = []
+        for item in dates:
+            payload = compute_countdown(item, today)
+            if payload is None:
+                continue
+            cards.append(CountdownCard(**payload))
         cards.sort(key=lambda card: card.days_until)
         memories = [item for item in self.memories.values() if item["couple_id"] == couple_id]
         memories.sort(key=lambda item: item["happened_at"], reverse=True)
@@ -678,8 +1589,6 @@ DEV_STORE = InMemoryStore(
     invites={},
     couples={},
     memories={},
-    daily_instances={},
-    daily_answers={},
     bucket_items={},
     special_dates={},
     future_capsules={},
@@ -694,10 +1603,17 @@ def get_store() -> StoreProtocol:
     global SUPABASE_STORE
 
     settings = get_settings()
-    if settings.supabase_url and settings.supabase_service_role_key and settings.supabase_anon_key:
+    if settings.supabase_url and settings.supabase_secret_key and settings.supabase_publishable_key:
         if SUPABASE_STORE is None:
             from app.services.supabase_store import SupabaseStore
 
             SUPABASE_STORE = SupabaseStore(settings)
         return SUPABASE_STORE
+    if settings.is_production:
+        # Production guard: InMemoryStore fallback yasak; Supabase env'leri
+        # eksikse Settings doğrulaması zaten başlatmayı reddetmeli — buraya
+        # ulaşıldıysa yapılandırma tutarsız demektir.
+        raise RuntimeError(
+            "Production ortamında Supabase yapılandırması zorunludur; InMemoryStore kullanılamaz."
+        )
     return DEV_STORE

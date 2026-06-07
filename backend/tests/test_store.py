@@ -1,11 +1,29 @@
 from __future__ import annotations
 
+import calendar
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
-from app.services.store import InMemoryStore
+from app.schemas.couple import CoupleUpdateRequest, PairInviteRedeemRequest
+from app.schemas.engagement import (
+    BucketListItemCreateRequest,
+    BucketListItemUpdateRequest,
+    FutureCapsuleCreateRequest,
+    SpecialDateCreateRequest,
+    SpecialDateUpdateRequest,
+)
+from app.schemas.memory import MemoryCreateRequest, MemoryUpdateRequest
+from app.schemas.profile import ProfileUpdateRequest
+from app.services.store import (
+    InMemoryStore,
+    build_relationship_counter,
+    generate_invite_code,
+    relationship_breakdown,
+    utcnow,
+)
 
 
 @pytest.fixture()
@@ -16,8 +34,6 @@ def store() -> InMemoryStore:
         invites={},
         couples={},
         memories={},
-        daily_instances={},
-        daily_answers={},
         bucket_items={},
         special_dates={},
         future_capsules={},
@@ -49,6 +65,25 @@ def test_pair_invite_flow_creates_active_couple(store: InMemoryStore) -> None:
     assert {member["id"] for member in couple["members"]} == {"alice", "bob"}
 
 
+def test_redeem_invite_moves_creator_solo_memories_into_couple(store: InMemoryStore) -> None:
+    """B-021 — attach_existing_memories=True ile redeem davet sahibinin solo
+    anılarını yeni couple'a iliştirir (opt-in path)."""
+    bootstrap_profiles(store)
+    memory = store.create_memory("alice", {"text": "Prepared surprise", "media": []})
+    assert memory["couple_id"] is None
+
+    invite = store.create_pair_invite(
+        "alice", "bob@example.com", attach_existing_memories=True
+    )
+    couple = store.redeem_pair_invite("bob", invite["code"])
+
+    alice_memories = store.list_memories("alice", limit=10, offset=0)
+    bob_memories = store.list_memories("bob", limit=10, offset=0)
+    assert alice_memories[0]["id"] == memory["id"]
+    assert alice_memories[0]["couple_id"] == couple["id"]
+    assert bob_memories[0]["id"] == memory["id"]
+
+
 def test_invite_stores_invitee_email(store: InMemoryStore) -> None:
     bootstrap_profiles(store)
     invite = store.create_pair_invite("alice", "bob@example.com")
@@ -71,10 +106,13 @@ def test_cannot_create_invite_when_already_coupled(store: InMemoryStore) -> None
 
 
 def test_redeem_invalid_code_raises_404(store: InMemoryStore) -> None:
+    """S-005 — invalid/expired kod → 400 generic mesaj. Eski 404 davranışı
+    enumeration oracle koruması için 400'e maskelendi (test adı tarihsel)."""
     bootstrap_profiles(store)
     with pytest.raises(HTTPException) as exc_info:
-        store.redeem_pair_invite("bob", "NONEXISTENT")
-    assert exc_info.value.status_code == 404
+        store.redeem_pair_invite("bob", "NONEXISTABC")
+    assert exc_info.value.status_code == 400
+    assert "Geçersiz veya süresi dolmuş" in exc_info.value.detail
 
 
 def test_recover_pair_invite_returns_code(store: InMemoryStore) -> None:
@@ -115,6 +153,174 @@ def test_update_couple_fields(store: InMemoryStore) -> None:
     assert couple["relationship_start_date"] == today
 
 
+def test_update_couple_archive_returns_archived_payload(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    archived = store.update_couple("alice", {"status": "archived"})
+    assert archived["status"] == "archived"
+    # Sonrasında active couple sorgusu 404 vermeli
+    with pytest.raises(HTTPException) as exc_info:
+        store.get_couple("alice")
+    assert exc_info.value.status_code == 404
+
+
+def test_update_couple_returns_public_member_projection(store: InMemoryStore) -> None:
+    """D2 + D-007 — PATCH /couple member listesi dolu döndürmeli, AMA `email` ve
+    `notify_*` gibi private alanlar sızdırılmamalı (PublicCoupleMember projeksiyonu)."""
+    bootstrap_couple(store)
+    today = date.today()
+    couple = store.update_couple("alice", {"relationship_start_date": today})
+
+    assert len(couple["members"]) == 2
+    member_ids = {member["id"] for member in couple["members"]}
+    assert member_ids == {"alice", "bob"}
+    member_names = {member["full_name"] for member in couple["members"]}
+    assert member_names == {"Alice", "Bob"}
+    # D-007: public projeksiyon sözleşmesi — hassas alanlar dışarıda.
+    for member in couple["members"]:
+        assert "email" not in member
+        assert "notify_nostalgia" not in member
+        assert "notify_capsules" not in member
+        assert "notify_memory_activity" not in member
+        assert "notify_bucket_activity" not in member
+        assert "notification_enabled" not in member
+        # joined_at couple bağlamı; profil created_at değil.
+        assert "joined_at" in member
+        assert member["joined_at"] is not None
+
+
+def test_update_couple_archived_sets_left_at_on_members(store: InMemoryStore) -> None:
+    """D1 — active→archived geçişinde member rows'unun left_at'i set olmalı."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+
+    before = utcnow()
+    store.update_couple("alice", {"status": "archived"})
+    after = utcnow()
+
+    memberships = store.couples[couple_id].get("memberships", {})
+    assert set(memberships.keys()) == {"alice", "bob"}
+    for member_id in ("alice", "bob"):
+        left_at = memberships[member_id]["left_at"]
+        assert left_at is not None
+        assert before <= left_at <= after
+
+
+def test_update_couple_no_op_archive_does_not_re_touch_left_at(store: InMemoryStore) -> None:
+    """D1 defansif — archive→archive ikinci çağrı orijinal left_at'i ezmemeli."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    store.update_couple("alice", {"status": "archived"})
+    first_left_at = store.couples[couple_id]["memberships"]["alice"]["left_at"]
+
+    # Aynı archive payload'ı tekrar gönderildiğinde get_active_couple_id None döner;
+    # bu yüzden ikinci update_couple çağrısı zaten 404 verir. left_at bozulmaz.
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_couple("alice", {"status": "archived"})
+    assert exc_info.value.status_code == 404
+
+    second_left_at = store.couples[couple_id]["memberships"]["alice"]["left_at"]
+    assert second_left_at == first_left_at
+
+
+def test_supabase_swap_couple_scope_in_path_archive_and_restore() -> None:
+    """S-009 Faz 4 — archive ↔ restore arası storage path swap helper'ı.
+
+    Archive yönü: `{bucket}/{couple_id}/...` → `{bucket}/archived-{couple_id}/...`
+    Restore yönü: tam tersi. Beklenen formatta olmayan path → None (defansif).
+    """
+    from app.services.supabase_store import SupabaseStore
+
+    swap = SupabaseStore._swap_couple_scope_in_path
+    couple_id = "11111111-1111-1111-1111-111111111111"
+
+    # Archive yönü
+    assert swap(
+        f"memories/{couple_id}/abc-photo.jpg", couple_id=couple_id, archive=True
+    ) == f"memories/archived-{couple_id}/abc-photo.jpg"
+    assert swap(
+        f"capsules/{couple_id}/xyz-clip.mp4", couple_id=couple_id, archive=True
+    ) == f"capsules/archived-{couple_id}/xyz-clip.mp4"
+
+    # Restore yönü
+    assert swap(
+        f"memories/archived-{couple_id}/abc-photo.jpg",
+        couple_id=couple_id,
+        archive=False,
+    ) == f"memories/{couple_id}/abc-photo.jpg"
+
+    # Path bu couple'a ait değil → None (idempotent skip).
+    assert (
+        swap("memories/other-uuid/abc-photo.jpg", couple_id=couple_id, archive=True)
+        is None
+    )
+    # Restore çağrısı aktif path üzerinde → None (zaten restored).
+    assert (
+        swap(
+            f"memories/{couple_id}/abc-photo.jpg",
+            couple_id=couple_id,
+            archive=False,
+        )
+        is None
+    )
+    # Boş / malformed path → None.
+    assert swap("", couple_id=couple_id, archive=True) is None
+    assert swap("memories", couple_id=couple_id, archive=True) is None
+    assert swap(f"memories/{couple_id}", couple_id=couple_id, archive=True) is None
+
+
+def test_redeem_invite_after_archive_succeeds(store: InMemoryStore) -> None:
+    """D1 — couple archive'landıktan sonra A yeni bir davet redeem edebilmeli."""
+    bootstrap_couple(store)
+    old_couple_id = store.get_active_couple_id("alice")
+    store.update_couple("alice", {"status": "archived"})
+
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    new_invite = store.create_pair_invite("carol", "alice@example.com")
+    new_couple = store.redeem_pair_invite("alice", new_invite["code"])
+
+    assert new_couple["id"] != old_couple_id
+    assert new_couple["status"] == "active"
+    assert {m["id"] for m in new_couple["members"]} == {"alice", "carol"}
+
+    old_memberships = store.couples[old_couple_id].get("memberships", {})
+    assert old_memberships["alice"]["left_at"] is not None
+    assert old_memberships["bob"]["left_at"] is not None
+
+
+def test_redeem_invite_idempotent_under_double_call(store: InMemoryStore) -> None:
+    """D4 + Paket 1 sözleşmesi — Aynı kodla ikinci redeem çağrısı 409 verir
+    (kullanılmış davet net olarak ayrıştırılır)."""
+    bootstrap_profiles(store)
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    invite = store.create_pair_invite("alice", "bob@example.com")
+
+    store.redeem_pair_invite("bob", invite["code"])
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.redeem_pair_invite("carol", invite["code"])
+    # S-005: kullanılmış kod → 400 generic mesaj (eski 409 maskelendi).
+    assert exc_info.value.status_code == 400
+    assert "Geçersiz veya süresi dolmuş" in exc_info.value.detail
+
+
+def test_export_memories_returns_metadata(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.create_memory(
+        "alice",
+        {"text": "İlk anı", "happened_at": None, "media": []},
+    )
+    store.create_memory(
+        "bob",
+        {"text": "Bob'un anısı", "happened_at": None, "media": []},
+    )
+    memories, media_bytes = store.export_memories("alice")
+    assert len(memories) == 2
+    texts = {m["text"] for m in memories}
+    assert texts == {"İlk anı", "Bob'un anısı"}
+    # InMemoryStore binary medya tutmuyor
+    assert media_bytes == {}
+
+
 # ---------------------------------------------------------------------------
 # 2. Profile
 # ---------------------------------------------------------------------------
@@ -131,6 +337,19 @@ def test_ensure_profile_creates_and_updates(store: InMemoryStore) -> None:
     assert profile2["full_name"] == "User One"
 
 
+def test_ensure_profile_does_not_overwrite_existing(store: InMemoryStore) -> None:
+    """S-012: profile takeover korumasi.
+
+    /auth/session/supabase body uzerinden gelen ikinci email/full_name
+    var olan profili degistirmemeli. Sadece BOS alanlari doldurmali.
+    """
+    store.ensure_profile("user1", "user1@example.com", "User One")
+    # Saldirgan farkli email/full_name ile yeniden ensure cagiriyor.
+    profile = store.ensure_profile("user1", "attacker@evil.com", "Attacker Name")
+    assert profile["email"] == "user1@example.com"
+    assert profile["full_name"] == "User One"
+
+
 def test_get_profile_not_found_raises_404(store: InMemoryStore) -> None:
     with pytest.raises(HTTPException) as exc_info:
         store.get_profile("nobody")
@@ -142,6 +361,35 @@ def test_update_profile(store: InMemoryStore) -> None:
     updated = store.update_profile("alice", {"full_name": "Alice Updated"})
     assert updated["full_name"] == "Alice Updated"
     assert updated["email"] == "alice@example.com"
+
+
+def test_profile_notification_preferences_default_to_enabled(store: InMemoryStore) -> None:
+    profile = store.ensure_profile("alice", "alice@example.com", "Alice")
+
+    assert profile["notification_enabled"] is True
+    assert profile["notify_nostalgia"] is True
+    assert profile["notify_capsules"] is True
+    assert profile["notify_memory_activity"] is True
+    assert profile["notify_bucket_activity"] is True
+
+
+def test_update_profile_notification_preferences(store: InMemoryStore) -> None:
+    store.ensure_profile("alice", "alice@example.com", "Alice")
+
+    updated = store.update_profile(
+        "alice",
+        {
+            "notify_nostalgia": False,
+            "notify_capsules": False,
+            "notify_memory_activity": False,
+            "notify_bucket_activity": False,
+        },
+    )
+
+    assert updated["notify_nostalgia"] is False
+    assert updated["notify_capsules"] is False
+    assert updated["notify_memory_activity"] is False
+    assert updated["notify_bucket_activity"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -195,17 +443,18 @@ def test_create_memory_with_location(store: InMemoryStore) -> None:
 
 def test_create_memory_with_media(store: InMemoryStore) -> None:
     bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
     memory = store.create_memory("alice", {
         "text": "Photo memory",
         "media": [
-            {"storage_path": "memories/abc/photo.jpg", "media_type": "photo"},
-            {"storage_path": "memories/abc/video.mp4", "media_type": "video"},
+            {"storage_path": f"memories/{couple_id}/photo.jpg", "media_type": "photo"},
+            {"storage_path": f"memories/{couple_id}/video.mp4", "media_type": "video"},
         ],
     })
     assert len(memory["media"]) == 2
     assert memory["media"][0]["media_type"] == "photo"
     assert memory["media"][1]["media_type"] == "video"
-    assert memory["media"][0]["storage_path"] == "memories/abc/photo.jpg"
+    assert memory["media"][0]["storage_path"] == f"memories/{couple_id}/photo.jpg"
     # url alani mobile icin zaten dolu gelmeli (InMemoryStore fallback)
     assert memory["media"][0]["url"] is not None
     assert memory["media"][1]["url"] is not None
@@ -213,35 +462,37 @@ def test_create_memory_with_media(store: InMemoryStore) -> None:
 
 def test_create_memory_media_includes_url_and_thumbnail(store: InMemoryStore) -> None:
     bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
     memory = store.create_memory("alice", {
         "text": "Thumbnail test",
         "media": [
             {
-                "storage_path": "memories/abc/photo.jpg",
+                "storage_path": f"memories/{couple_id}/photo.jpg",
                 "media_type": "photo",
-                "thumbnail_path": "memories/abc/photo_thumb.jpg",
+                "thumbnail_path": f"memories/{couple_id}/photo_thumb.jpg",
             },
             {
-                "storage_path": "memories/abc/photo2.jpg",
+                "storage_path": f"memories/{couple_id}/photo2.jpg",
                 "media_type": "photo",
             },
         ],
     })
     assert memory["media"][0]["url"] is not None
-    assert memory["media"][0]["thumbnail_url"] == "memories/abc/photo_thumb.jpg"
+    assert memory["media"][0]["thumbnail_url"] == f"memories/{couple_id}/photo_thumb.jpg"
     assert memory["media"][1]["url"] is not None
     assert memory["media"][1]["thumbnail_url"] is None
 
 
 def test_add_memory_media_includes_url(store: InMemoryStore) -> None:
     bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
     memory = store.create_memory("alice", {"text": "Append test", "media": []})
     updated = store.add_memory_media("alice", memory["id"], [
-        {"storage_path": "memories/abc/new.jpg", "media_type": "photo"},
+        {"storage_path": f"memories/{couple_id}/new.jpg", "media_type": "photo"},
     ])
     appended = updated["media"][-1]
     assert appended["url"] is not None
-    assert appended["storage_path"] == "memories/abc/new.jpg"
+    assert appended["storage_path"] == f"memories/{couple_id}/new.jpg"
 
 
 def test_create_memory_without_text_or_media_fails(store: InMemoryStore) -> None:
@@ -251,10 +502,70 @@ def test_create_memory_without_text_or_media_fails(store: InMemoryStore) -> None
     assert exc_info.value.status_code == 400
 
 
-def test_create_memory_without_couple_fails(store: InMemoryStore) -> None:
+def test_create_memory_without_couple_creates_solo_memory(store: InMemoryStore) -> None:
     store.ensure_profile("loner", "loner@example.com", "Loner")
+    memory = store.create_memory("loner", {"text": "Alone", "media": []})
+
+    assert memory["couple_id"] is None
+    assert store.list_memories("loner", limit=10, offset=0)[0]["id"] == memory["id"]
+
+
+def test_create_memory_respects_partner_memory_notification_preference(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    store.update_profile("bob", {"notify_memory_activity": False})
+
+    store.create_memory("alice", {"text": "Hidden from notifications", "media": []})
+    assert store.notifications.get(couple_id, []) == []
+
+    store.update_profile("bob", {"notify_memory_activity": True})
+    store.create_memory("alice", {"text": "Visible notification", "media": []})
+
+    notifications = store.notifications.get(couple_id, [])
+    assert len(notifications) == 1
+    assert notifications[0]["recipient_profile_id"] == "bob"
+    assert notifications[0]["type"] == "memory_activity"
+    assert notifications[0]["title"] == "Yeni anı paylaşıldı"
+
+
+def test_create_upload_presign_uses_user_scope_for_solo_memory_media(store: InMemoryStore) -> None:
+    store.ensure_profile("loner", "loner@example.com", "Loner")
+    presign = store.create_upload_presign("loner", "photo.jpg", "memories")
+
+    assert presign["storage_path"].startswith("memories/loner/")
+    memory = store.create_memory(
+        "loner",
+        {
+            "text": "Prepared photo",
+            "media": [{"storage_path": presign["storage_path"], "media_type": "photo"}],
+        },
+    )
+    assert memory["media"][0]["storage_path"] == presign["storage_path"]
+
+
+def test_create_memory_rejects_media_path_outside_couple(store: InMemoryStore) -> None:
+    bootstrap_profiles(store)
     with pytest.raises(HTTPException) as exc_info:
-        store.create_memory("loner", {"text": "Alone", "media": []})
+        store.create_memory("alice", {
+            "text": "Bad path",
+            "media": [{"storage_path": "memories/other-couple/photo.jpg", "media_type": "photo"}],
+        })
+    assert exc_info.value.status_code == 400
+
+
+def test_create_memory_rejects_media_thumbnail_outside_couple(store: InMemoryStore) -> None:
+    bootstrap_profiles(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_memory("alice", {
+            "text": "Bad thumbnail",
+            "media": [
+                {
+                    "storage_path": "memories/alice/photo.jpg",
+                    "media_type": "photo",
+                    "thumbnail_path": "memories/other-couple/thumb.jpg",
+                }
+            ],
+        })
     assert exc_info.value.status_code == 400
 
 
@@ -321,9 +632,8 @@ def test_memory_couple_isolation(store: InMemoryStore) -> None:
 def test_delete_memory_success(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     memory = store.create_memory("alice", {"text": "To be deleted", "media": []})
-    couple_id = store.get_active_couple_id("alice")
 
-    result = store.delete_memory(memory["id"], couple_id)
+    result = store.delete_memory("alice", memory["id"])
     assert result is True
 
     with pytest.raises(HTTPException) as exc_info:
@@ -339,9 +649,8 @@ def test_delete_memory_wrong_couple_returns_false(store: InMemoryStore) -> None:
     store.ensure_profile("diana", "diana@example.com", "Diana")
     invite2 = store.create_pair_invite("charlie", "diana@example.com")
     store.redeem_pair_invite("diana", invite2["code"])
-    other_couple_id = store.get_active_couple_id("charlie")
-
-    result = store.delete_memory(memory["id"], other_couple_id)
+    # delete returns False for inaccessible memories so routes can answer with a generic 404.
+    result = store.delete_memory("charlie", memory["id"])
     assert result is False
 
     # Original memory still accessible to its owners
@@ -351,9 +660,20 @@ def test_delete_memory_wrong_couple_returns_false(store: InMemoryStore) -> None:
 
 def test_delete_memory_nonexistent_returns_false(store: InMemoryStore) -> None:
     bootstrap_couple(store)
-    couple_id = store.get_active_couple_id("alice")
-    result = store.delete_memory("nonexistent-id", couple_id)
+    result = store.delete_memory("alice", "nonexistent-id")
     assert result is False
+
+
+def test_delete_solo_memory_success(store: InMemoryStore) -> None:
+    store.ensure_profile("loner", "loner@example.com", "Loner")
+    memory = store.create_memory("loner", {"text": "Solo draft", "media": []})
+
+    result = store.delete_memory("loner", memory["id"])
+    assert result is True
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.get_memory("loner", memory["id"])
+    assert exc_info.value.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -391,11 +711,12 @@ def test_add_multiple_comments(store: InMemoryStore) -> None:
 
 def test_delete_memory_media(store: InMemoryStore) -> None:
     bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
     memory = store.create_memory("alice", {
         "text": "Media delete test",
         "media": [
-            {"storage_path": "memories/abc/photo1.jpg", "media_type": "photo"},
-            {"storage_path": "memories/abc/photo2.jpg", "media_type": "photo"},
+            {"storage_path": f"memories/{couple_id}/photo1.jpg", "media_type": "photo"},
+            {"storage_path": f"memories/{couple_id}/photo2.jpg", "media_type": "photo"},
         ],
     })
     assert len(memory["media"]) == 2
@@ -425,24 +746,25 @@ def test_delete_memory_media_not_found(store: InMemoryStore) -> None:
 
 def test_add_memory_media_appends_new_items(store: InMemoryStore) -> None:
     bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
     memory = store.create_memory("alice", {
         "text": "Starting with one photo",
         "media": [
-            {"storage_path": "memories/abc/first.jpg", "media_type": "photo"},
+            {"storage_path": f"memories/{couple_id}/first.jpg", "media_type": "photo"},
         ],
     })
     assert len(memory["media"]) == 1
 
     updated = store.add_memory_media("alice", memory["id"], [
-        {"storage_path": "memories/abc/second.jpg", "media_type": "photo"},
-        {"storage_path": "memories/abc/third.mp4", "media_type": "video"},
+        {"storage_path": f"memories/{couple_id}/second.jpg", "media_type": "photo"},
+        {"storage_path": f"memories/{couple_id}/third.mp4", "media_type": "video"},
     ])
 
     assert len(updated["media"]) == 3
     storage_paths = [item["storage_path"] for item in updated["media"]]
-    assert "memories/abc/first.jpg" in storage_paths
-    assert "memories/abc/second.jpg" in storage_paths
-    assert "memories/abc/third.mp4" in storage_paths
+    assert f"memories/{couple_id}/first.jpg" in storage_paths
+    assert f"memories/{couple_id}/second.jpg" in storage_paths
+    assert f"memories/{couple_id}/third.mp4" in storage_paths
 
 
 def test_add_memory_media_rejects_foreign_couple(store: InMemoryStore) -> None:
@@ -455,6 +777,17 @@ def test_add_memory_media_rejects_foreign_couple(store: InMemoryStore) -> None:
             {"storage_path": "memories/hack/x.jpg", "media_type": "photo"},
         ])
     assert exc_info.value.status_code in (403, 404)
+
+
+def test_add_memory_media_rejects_path_outside_couple(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Ours", "media": []})
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.add_memory_media("alice", memory["id"], [
+            {"storage_path": "memories/other-couple/x.jpg", "media_type": "photo"},
+        ])
+    assert exc_info.value.status_code == 400
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +823,23 @@ def test_memories_map_empty_when_no_location(store: InMemoryStore) -> None:
     store.create_memory("alice", {"text": "No coords", "media": []})
     pins = store.memories_map("alice")
     assert pins == []
+
+
+def test_memories_map_includes_solo_location_memories(store: InMemoryStore) -> None:
+    store.ensure_profile("loner", "loner@example.com", "Loner")
+    store.create_memory(
+        "loner",
+        {
+            "text": "Surprise location",
+            "latitude": 41.0082,
+            "longitude": 28.9784,
+            "media": [],
+        },
+    )
+
+    pins = store.memories_map("loner")
+    assert len(pins) == 1
+    assert pins[0]["caption"] == "Surprise location"
 
 
 def test_memories_map_couple_isolation(store: InMemoryStore) -> None:
@@ -528,64 +878,7 @@ def test_media_validation_rejects_unsupported_content_type(store: InMemoryStore)
 
 
 # ---------------------------------------------------------------------------
-# 8. Daily Question (Blind Reveal)
-# ---------------------------------------------------------------------------
-
-def test_daily_question_results_stay_blind_until_both_answer(store: InMemoryStore) -> None:
-    bootstrap_couple(store)
-    question = store.get_today_question("alice")
-
-    store.answer_daily_question("alice", question["instance_id"], "My answer")
-    hidden = store.get_daily_results("alice", question["instance_id"])
-    assert hidden["reveal"] is False
-    assert hidden["partner_answer"] is None
-
-    store.answer_daily_question("bob", question["instance_id"], "Partner answer")
-    revealed = store.get_daily_results("alice", question["instance_id"])
-    assert revealed["reveal"] is True
-    assert revealed["partner_answer"] == "Partner answer"
-
-
-def test_daily_question_same_for_both_partners(store: InMemoryStore) -> None:
-    bootstrap_couple(store)
-    q_alice = store.get_today_question("alice")
-    q_bob = store.get_today_question("bob")
-    assert q_alice["instance_id"] == q_bob["instance_id"]
-    assert q_alice["prompt"] == q_bob["prompt"]
-
-
-def test_daily_question_answer_status_tracking(store: InMemoryStore) -> None:
-    bootstrap_couple(store)
-    question = store.get_today_question("alice")
-    assert question["answered_by_me"] is False
-    assert question["answered_by_partner"] is False
-
-    store.answer_daily_question("alice", question["instance_id"], "My answer")
-
-    q_alice = store.get_today_question("alice")
-    assert q_alice["answered_by_me"] is True
-    assert q_alice["answered_by_partner"] is False
-
-    q_bob = store.get_today_question("bob")
-    assert q_bob["answered_by_me"] is False
-    assert q_bob["answered_by_partner"] is True
-
-
-def test_daily_question_not_found_raises_404(store: InMemoryStore) -> None:
-    bootstrap_couple(store)
-    with pytest.raises(HTTPException) as exc_info:
-        store.answer_daily_question("alice", "nonexistent-instance", "answer")
-    assert exc_info.value.status_code == 404
-
-
-def test_daily_results_without_couple_raises_error(store: InMemoryStore) -> None:
-    store.ensure_profile("loner", "loner@example.com", "Loner")
-    with pytest.raises(HTTPException):
-        store.get_today_question("loner")
-
-
-# ---------------------------------------------------------------------------
-# 9. Bucket List
+# 8. Bucket List
 # ---------------------------------------------------------------------------
 
 def test_bucket_item_crud(store: InMemoryStore) -> None:
@@ -628,10 +921,11 @@ def test_bucket_completion_requires_photo(store: InMemoryStore) -> None:
 
 def test_bucket_completion_with_photo_succeeds(store: InMemoryStore) -> None:
     bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
     bucket = store.create_bucket_item("alice", {"type": "activity", "title": "Sunrise", "description": None})
     memory = store.create_memory("alice", {
         "text": "Sunrise photo",
-        "media": [{"storage_path": "memories/abc/sunrise.jpg", "media_type": "photo"}],
+        "media": [{"storage_path": f"memories/{couple_id}/sunrise.jpg", "media_type": "photo"}],
     })
     completed = store.complete_bucket_item("alice", bucket["id"], memory["id"])
     assert completed["status"] == "completed"
@@ -657,6 +951,24 @@ def test_bucket_item_with_location(store: InMemoryStore) -> None:
     })
     assert item["latitude"] == 48.8584
     assert item["longitude"] == 2.2945
+
+
+def test_create_bucket_item_respects_partner_bucket_notification_preference(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    store.update_profile("bob", {"notify_bucket_activity": False})
+
+    store.create_bucket_item("alice", {"type": "activity", "title": "No alert", "description": None})
+    assert store.notifications.get(couple_id, []) == []
+
+    store.update_profile("bob", {"notify_bucket_activity": True})
+    store.create_bucket_item("alice", {"type": "activity", "title": "Alert", "description": None})
+
+    notifications = store.notifications.get(couple_id, [])
+    assert len(notifications) == 1
+    assert notifications[0]["recipient_profile_id"] == "bob"
+    assert notifications[0]["type"] == "bucket_activity"
+    assert notifications[0]["title"] == "Yeni hedef eklendi"
 
 
 def test_delete_bucket_item(store: InMemoryStore) -> None:
@@ -709,14 +1021,14 @@ def test_bucket_item_couple_isolation(store: InMemoryStore) -> None:
 
 def test_special_dates_create_and_list(store: InMemoryStore) -> None:
     bootstrap_couple(store)
-    sd1 = store.create_special_date("alice", {
+    store.create_special_date("alice", {
         "title": "Anniversary",
-        "event_date": date(2025, 6, 15),
+        "event_date": date(2020, 6, 15),
         "category": "anniversary",
     })
-    sd2 = store.create_special_date("bob", {
+    store.create_special_date("bob", {
         "title": "Birthday",
-        "event_date": date(2025, 3, 10),
+        "event_date": date(2020, 3, 10),
         "category": "birthday",
     })
 
@@ -737,7 +1049,7 @@ def test_special_dates_couple_isolation(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     store.create_special_date("alice", {
         "title": "Our Date",
-        "event_date": date(2025, 7, 1),
+        "event_date": date(2020, 7, 1),
         "category": "anniversary",
     })
 
@@ -751,6 +1063,205 @@ def test_special_dates_couple_isolation(store: InMemoryStore) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 10b. Special Dates — B1 category enum
+# ---------------------------------------------------------------------------
+
+def test_create_special_date_with_invalid_category_rejected() -> None:
+    with pytest.raises(ValidationError):
+        SpecialDateCreateRequest(
+            title="Kebap günü",
+            event_date=date(2020, 6, 15),
+            category="kebap",  # type: ignore[arg-type]
+        )
+
+
+def test_create_special_date_with_valid_categories() -> None:
+    for category, event in [
+        ("anniversary", date(2020, 6, 15)),
+        ("birthday", date(1995, 4, 20)),
+        ("special", date(2030, 1, 1)),
+    ]:
+        req = SpecialDateCreateRequest(
+            title="OK",
+            event_date=event,
+            category=category,  # type: ignore[arg-type]
+        )
+        assert req.category == category
+
+
+# ---------------------------------------------------------------------------
+# 10c. Special Dates — B2 event_date / category cross-field rules
+# ---------------------------------------------------------------------------
+
+def test_create_anniversary_with_future_date_rejected() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        SpecialDateCreateRequest(
+            title="Yıl dönümü",
+            event_date=date.today() + timedelta(days=1),
+            category="anniversary",
+        )
+    assert "gelecekte olamaz" in str(exc_info.value)
+
+
+def test_create_birthday_with_future_date_rejected() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        SpecialDateCreateRequest(
+            title="Doğum günü",
+            event_date=date.today() + timedelta(days=30),
+            category="birthday",
+        )
+    assert "gelecekte olamaz" in str(exc_info.value)
+
+
+def test_create_special_with_future_date_accepted() -> None:
+    req = SpecialDateCreateRequest(
+        title="Planlı yemek",
+        event_date=date.today() + timedelta(days=60),
+        category="special",
+    )
+    assert req.category == "special"
+
+
+def test_create_anniversary_with_today_accepted() -> None:
+    req = SpecialDateCreateRequest(
+        title="Bugün başladık",
+        event_date=date.today(),
+        category="anniversary",
+    )
+    assert req.event_date == date.today()
+
+
+def test_update_anniversary_event_date_to_future_rejected(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    sd = store.create_special_date("alice", {
+        "title": "Yıl dönümü",
+        "event_date": date(2020, 6, 15),
+        "category": "anniversary",
+    })
+    # Pydantic katmanından geçen partial payload simülasyonu: yalnızca event_date.
+    payload = SpecialDateUpdateRequest(
+        event_date=date.today() + timedelta(days=10),
+    ).model_dump(exclude_unset=True)
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_special_date("alice", sd["id"], payload)
+    assert exc_info.value.status_code == 400
+    assert "gelecekte olamaz" in exc_info.value.detail
+
+
+# ---------------------------------------------------------------------------
+# 10d. Special Dates — B3 dashboard countdown logic
+# ---------------------------------------------------------------------------
+
+def test_dashboard_anniversary_in_past_shows_next_occurrence(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    past_event = date(date.today().year - 5, 8, 15)
+    store.create_special_date("alice", {
+        "title": "5 yıllık yıl dönümü",
+        "event_date": past_event,
+        "category": "anniversary",
+    })
+
+    dashboard = store.build_dashboard("alice")
+    assert len(dashboard["next_countdowns"]) == 1
+    card = dashboard["next_countdowns"][0]
+    assert 0 <= card.days_until <= 366
+    assert card.next_occurrence_date is not None
+    assert card.next_occurrence_date.month == 8
+    assert card.next_occurrence_date.day == 15
+    assert card.next_occurrence_date >= date.today()
+
+
+def test_dashboard_birthday_in_past_shows_next_occurrence(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.create_special_date("alice", {
+        "title": "Doğum günü",
+        "event_date": date(1995, 4, 20),
+        "category": "birthday",
+    })
+
+    dashboard = store.build_dashboard("alice")
+    assert len(dashboard["next_countdowns"]) == 1
+    card = dashboard["next_countdowns"][0]
+    assert 0 <= card.days_until <= 366
+    assert card.next_occurrence_date is not None
+    assert card.next_occurrence_date.month == 4
+    assert card.next_occurrence_date.day == 20
+
+
+def test_dashboard_special_in_future_included(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.create_special_date("alice", {
+        "title": "Konser",
+        "event_date": date.today() + timedelta(days=45),
+        "category": "special",
+    })
+
+    dashboard = store.build_dashboard("alice")
+    assert len(dashboard["next_countdowns"]) == 1
+    card = dashboard["next_countdowns"][0]
+    assert card.days_until == 45
+    assert card.next_occurrence_date is None
+
+
+def test_dashboard_special_in_past_excluded(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.create_special_date("alice", {
+        "title": "Geçmiş tatil",
+        "event_date": date.today() - timedelta(days=10),
+        "category": "special",
+    })
+
+    dashboard = store.build_dashboard("alice")
+    assert dashboard["next_countdowns"] == []
+
+
+def test_dashboard_sort_ascending_by_days_until(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.create_special_date("alice", {
+        "title": "Konser",
+        "event_date": date.today() + timedelta(days=60),
+        "category": "special",
+    })
+    store.create_special_date("alice", {
+        "title": "Akşam yemeği",
+        "event_date": date.today() + timedelta(days=3),
+        "category": "special",
+    })
+    store.create_special_date("alice", {
+        "title": "Hafta sonu",
+        "event_date": date.today() + timedelta(days=20),
+        "category": "special",
+    })
+
+    dashboard = store.build_dashboard("alice")
+    titles = [card.title for card in dashboard["next_countdowns"]]
+    assert titles == ["Akşam yemeği", "Hafta sonu", "Konser"]
+
+
+def test_dashboard_feb_29_birthday_in_non_leap_year(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.create_special_date("alice", {
+        "title": "29 Şubat doğumlu",
+        "event_date": date(2000, 2, 29),
+        "category": "birthday",
+    })
+
+    dashboard = store.build_dashboard("alice")
+    card = dashboard["next_countdowns"][0]
+    next_occ = card.next_occurrence_date
+    assert next_occ is not None
+    # 2026 ve 2027 artık yıl değil → bir sonraki tekrar Şubat 28 olmalı.
+    # Mayıs 27, 2026'da bakıldığında bir sonraki tekrar 2027-02-28 olur.
+    assert next_occ.month == 2
+    if next_occ.year == 2028:
+        # 2028 artık yıl → 29 Şubat
+        assert next_occ.day == 29
+    else:
+        # 2027 gibi non-leap → 28 Şubat fallback
+        assert next_occ.day == 28
+
+
+# ---------------------------------------------------------------------------
 # 11. Future Capsules
 # ---------------------------------------------------------------------------
 
@@ -760,7 +1271,7 @@ def test_future_capsule_unlocks_only_after_open_time(store: InMemoryStore) -> No
         "alice",
         {
             "title": "Open later",
-            "encrypted_payload": "cipher-text",
+            "payload": "cipher-text",
             "open_at": datetime.now(timezone.utc) + timedelta(hours=1),
             "media_path": None,
         },
@@ -776,13 +1287,13 @@ def test_future_capsule_unlocks_when_time_passed(store: InMemoryStore) -> None:
         "alice",
         {
             "title": "Open now",
-            "encrypted_payload": "secret-message",
+            "payload": "secret-message",
             "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
             "media_path": None,
         },
     )
     unlocked = store.unlock_future_capsule("alice", capsule["id"])
-    assert unlocked["unlocked_payload"] == "secret-message"
+    assert unlocked["payload"] == "secret-message"
     assert unlocked["status"] == "available"
 
 
@@ -790,13 +1301,13 @@ def test_future_capsule_list_shows_correct_status(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     store.create_future_capsule("alice", {
         "title": "Locked",
-        "encrypted_payload": "payload1",
+        "payload": "payload1",
         "open_at": datetime.now(timezone.utc) + timedelta(days=30),
         "media_path": None,
     })
     store.create_future_capsule("alice", {
         "title": "Available",
-        "encrypted_payload": "payload2",
+        "payload": "payload2",
         "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
         "media_path": None,
     })
@@ -808,7 +1319,7 @@ def test_future_capsule_list_shows_correct_status(store: InMemoryStore) -> None:
     assert statuses["Available"] == "available"
     # Payload should not be revealed in list
     for c in capsules:
-        assert c["unlocked_payload"] is None
+        assert c["payload"] is None
 
 
 def test_future_capsule_not_found_raises_404(store: InMemoryStore) -> None:
@@ -822,7 +1333,7 @@ def test_future_capsule_couple_isolation(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     capsule = store.create_future_capsule("alice", {
         "title": "Private",
-        "encrypted_payload": "secret",
+        "payload": "secret",
         "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
         "media_path": None,
     })
@@ -835,6 +1346,160 @@ def test_future_capsule_couple_isolation(store: InMemoryStore) -> None:
     with pytest.raises(HTTPException) as exc_info:
         store.unlock_future_capsule("charlie", capsule["id"])
     assert exc_info.value.status_code == 403
+
+
+def test_future_capsule_rejects_media_path_outside_couple(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_future_capsule("alice", {
+            "title": "Bad media",
+            "payload": "secret-message",
+            "open_at": datetime.now(timezone.utc) + timedelta(days=1),
+            "media_path": "capsules/other-couple/file.jpg",
+        })
+    assert exc_info.value.status_code == 400
+
+
+def test_create_future_capsule_respects_partner_capsule_notification_preference(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    store.update_profile("bob", {"notify_capsules": False})
+
+    store.create_future_capsule(
+        "alice",
+        {
+            "title": "Quiet capsule",
+            "payload": "payload",
+            "open_at": datetime.now(timezone.utc) + timedelta(days=1),
+            "media_path": None,
+        },
+    )
+    assert store.notifications.get(couple_id, []) == []
+
+    store.update_profile("bob", {"notify_capsules": True})
+    store.create_future_capsule(
+        "alice",
+        {
+            "title": "Visible capsule",
+            "payload": "payload",
+            "open_at": datetime.now(timezone.utc) + timedelta(days=1),
+            "media_path": None,
+        },
+    )
+
+    notifications = store.notifications.get(couple_id, [])
+    assert len(notifications) == 1
+    assert notifications[0]["recipient_profile_id"] == "bob"
+    assert notifications[0]["type"] == "capsule"
+    assert notifications[0]["title"] == "Yeni zaman kapsülü"
+
+
+# ---------------------------------------------------------------------------
+# 11.A Future Capsules — C1 schema validation (open_at must be future)
+# ---------------------------------------------------------------------------
+
+def _capsule_request_kwargs(open_at: datetime) -> dict:
+    return {
+        "title": "Test capsule",
+        "payload": "secret-payload",
+        "open_at": open_at,
+        "media_path": None,
+    }
+
+
+_OPEN_AT_ERROR = "Kapsül açılış tarihi en az 1 saat ileride olmalı."
+
+
+def test_create_capsule_with_past_open_at_rejected() -> None:
+    past = datetime.now(timezone.utc) - timedelta(days=1)
+    with pytest.raises(ValidationError) as exc_info:
+        FutureCapsuleCreateRequest(**_capsule_request_kwargs(past))
+    assert _OPEN_AT_ERROR in str(exc_info.value)
+
+
+def test_create_capsule_with_immediate_open_at_rejected() -> None:
+    immediate = datetime.now(timezone.utc) + timedelta(seconds=30)
+    with pytest.raises(ValidationError) as exc_info:
+        FutureCapsuleCreateRequest(**_capsule_request_kwargs(immediate))
+    assert _OPEN_AT_ERROR in str(exc_info.value)
+
+
+def test_create_capsule_with_future_open_at_accepted() -> None:
+    future = datetime.now(timezone.utc) + timedelta(hours=2)
+    req = FutureCapsuleCreateRequest(**_capsule_request_kwargs(future))
+    assert req.open_at == future
+    assert req.payload == "secret-payload"
+
+
+def test_create_capsule_clock_skew_tolerance() -> None:
+    # 1 saat tabanının hemen üstü: kabul edilmeli.
+    just_past_floor = datetime.now(timezone.utc) + timedelta(hours=1, minutes=2)
+    req = FutureCapsuleCreateRequest(**_capsule_request_kwargs(just_past_floor))
+    assert req.open_at == just_past_floor
+
+
+# ---------------------------------------------------------------------------
+# 11.B Future Capsules — C2 unlock idempotency
+# ---------------------------------------------------------------------------
+
+def test_unlock_capsule_already_opened_returns_existing_state(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Idempotent open",
+            "payload": "once-opened-stays-opened",
+            "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "media_path": None,
+        },
+    )
+    first = store.unlock_future_capsule("alice", capsule["id"])
+    first_opened_at = store.future_capsules[capsule["id"]].get("opened_at")
+    assert first_opened_at is not None
+    assert first["status"] == "available"
+    assert first["payload"] == "once-opened-stays-opened"
+
+    second = store.unlock_future_capsule("alice", capsule["id"])
+    second_opened_at = store.future_capsules[capsule["id"]].get("opened_at")
+    assert second_opened_at == first_opened_at
+    assert second["payload"] == first["payload"]
+    assert second["status"] == first["status"]
+
+
+# ---------------------------------------------------------------------------
+# 11.C Future Capsules — C3 payload rename
+# ---------------------------------------------------------------------------
+
+def test_create_capsule_with_payload_field() -> None:
+    future = datetime.now(timezone.utc) + timedelta(hours=2)
+    req = FutureCapsuleCreateRequest(
+        title="Rename check",
+        payload="dürüst-isimli-payload",
+        open_at=future,
+        media_path=None,
+    )
+    assert req.payload == "dürüst-isimli-payload"
+    assert not hasattr(req, "encrypted_payload")
+    dumped = req.model_dump()
+    assert "payload" in dumped
+    assert "encrypted_payload" not in dumped
+
+
+def test_create_capsule_store_uses_payload_key(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Store key check",
+            "payload": "store-payload",
+            "open_at": datetime.now(timezone.utc) + timedelta(days=1),
+            "media_path": None,
+        },
+    )
+    raw = store.future_capsules[capsule["id"]]
+    assert raw["payload"] == "store-payload"
+    assert "encrypted_payload" not in raw
 
 
 # ---------------------------------------------------------------------------
@@ -858,11 +1523,15 @@ def test_nudge_without_couple_raises_error(store: InMemoryStore) -> None:
 
 def test_multiple_nudges_accumulate(store: InMemoryStore) -> None:
     bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    # G1: 5dk içinde aynı couple için ikinci nudge 429 verir. Eski testin
+    # birikim davranışını korumak için aradaki nudge'ları eski tarihe çek.
     store.create_nudge("alice")
+    store.notifications[couple_id][-1]["created_at"] = utcnow() - timedelta(minutes=10)
     store.create_nudge("bob")
+    store.notifications[couple_id][-1]["created_at"] = utcnow() - timedelta(minutes=6)
     store.create_nudge("alice")
 
-    couple_id = store.get_active_couple_id("alice")
     notifications = store.notifications.get(couple_id, [])
     assert len(notifications) == 3
 
@@ -873,18 +1542,21 @@ def test_multiple_nudges_accumulate(store: InMemoryStore) -> None:
 
 def test_build_dashboard_with_counter_and_countdowns(store: InMemoryStore) -> None:
     bootstrap_couple(store)
-    start = date.today() - timedelta(days=365)
+    # Store sayacı UTC tarihine göre hesaplar; lokal `date.today()` gece yarısı
+    # civarında kayabilir, bu yüzden başlangıç UTC tarihinden türetilir.
+    start = utcnow().date() - timedelta(days=365)
     store.update_couple("alice", {"relationship_start_date": start})
 
+    # `special` kategorisi ileri tarihte planlanan tek seferlik etkinlik için kullanılır.
     store.create_special_date("alice", {
         "title": "Anniversary",
         "event_date": date.today() + timedelta(days=10),
-        "category": "anniversary",
+        "category": "special",
     })
     store.create_special_date("alice", {
         "title": "Birthday",
         "event_date": date.today() + timedelta(days=5),
-        "category": "birthday",
+        "category": "special",
     })
 
     store.create_memory("alice", {"text": "Last memory text", "media": []})
@@ -892,10 +1564,17 @@ def test_build_dashboard_with_counter_and_countdowns(store: InMemoryStore) -> No
     dashboard = store.build_dashboard("alice")
 
     assert dashboard["couple_id"] is not None
-    assert dashboard["relationship_counter"] is not None
-    assert dashboard["relationship_counter"].days >= 365
-    assert dashboard["relationship_counter"].years >= 1
-    assert dashboard["relationship_counter"].hours >= 365 * 24
+    counter = dashboard["relationship_counter"]
+    assert counter is not None
+    # Yeni kontrat: `total_days` toplam gün (eski `days`), `days` artık yıl/ay
+    # çıkarıldıktan sonra kalan gün.
+    assert counter.total_days == 365
+    assert counter.hours >= 365 * 24
+    assert (counter.years, counter.months, counter.days) == relationship_breakdown(
+        start, utcnow().date()
+    )
+    assert 0 <= counter.months <= 11
+    assert counter.days < 31
 
     assert len(dashboard["next_countdowns"]) == 2
     # Birthday is closer (5 days), should be first
@@ -915,16 +1594,25 @@ def test_build_dashboard_without_start_date(store: InMemoryStore) -> None:
     assert dashboard["last_memory_preview"] is None
 
 
-def test_build_dashboard_without_couple_raises_error(store: InMemoryStore) -> None:
+def test_build_dashboard_without_couple_returns_solo_preview(store: InMemoryStore) -> None:
     store.ensure_profile("loner", "loner@example.com", "Loner")
-    with pytest.raises(HTTPException) as exc_info:
-        store.build_dashboard("loner")
-    assert exc_info.value.status_code == 404
+    store.create_memory("loner", {"text": "Prepared surprise", "media": []})
+
+    dashboard = store.build_dashboard("loner")
+
+    assert dashboard["couple_id"] is None
+    assert dashboard["relationship_counter"] is None
+    assert dashboard["next_countdowns"] == []
+    assert dashboard["last_memory_preview"] == "Prepared surprise"
+    assert dashboard["notifications"] == []
 
 
 def test_build_dashboard_includes_notifications(store: InMemoryStore) -> None:
     bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    # G1: ardışık nudge'lar rate-limit'e takılır; biri geçmişe çekilir.
     store.create_nudge("alice")
+    store.notifications[couple_id][-1]["created_at"] = utcnow() - timedelta(minutes=10)
     store.create_nudge("bob")
 
     dashboard = store.build_dashboard("alice")
@@ -933,8 +1621,11 @@ def test_build_dashboard_includes_notifications(store: InMemoryStore) -> None:
 
 def test_build_dashboard_limits_notifications_to_5(store: InMemoryStore) -> None:
     bootstrap_couple(store)
-    for _ in range(8):
+    couple_id = store.get_active_couple_id("alice")
+    # G1 rate-limit baypası: testin amacı dashboard cap'ini doğrulamak.
+    for i in range(8):
         store.create_nudge("alice")
+        store.notifications[couple_id][-1]["created_at"] = utcnow() - timedelta(minutes=10 + i)
 
     dashboard = store.build_dashboard("alice")
     assert len(dashboard["notifications"]) == 5
@@ -946,8 +1637,1769 @@ def test_build_dashboard_limits_countdowns_to_5(store: InMemoryStore) -> None:
         store.create_special_date("alice", {
             "title": f"Event {i}",
             "event_date": date.today() + timedelta(days=i + 1),
-            "category": "custom",
+            "category": "special",
         })
 
     dashboard = store.build_dashboard("alice")
     assert len(dashboard["next_countdowns"]) == 5
+
+
+# ---------------------------------------------------------------------------
+# 14. Bucket Status Transitions (state-machine invariants)
+# ---------------------------------------------------------------------------
+
+def _make_completed_bucket(store: InMemoryStore) -> dict:
+    """Helper: create a couple, a bucket item, complete it with proof photo."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "Sunrise", "description": None})
+    memory = store.create_memory("alice", {
+        "text": "Proof",
+        "media": [{"storage_path": f"memories/{couple_id}/proof.jpg", "media_type": "photo"}],
+    })
+    store.complete_bucket_item("alice", bucket["id"], memory["id"])
+    return bucket
+
+
+def test_complete_bucket_item_rejects_already_completed(store: InMemoryStore) -> None:
+    bucket = _make_completed_bucket(store)
+    couple_id = store.get_active_couple_id("alice")
+    memory2 = store.create_memory("alice", {
+        "text": "Other proof",
+        "media": [{"storage_path": f"memories/{couple_id}/proof2.jpg", "media_type": "photo"}],
+    })
+    with pytest.raises(HTTPException) as exc_info:
+        store.complete_bucket_item("alice", bucket["id"], memory2["id"])
+    assert exc_info.value.status_code == 409
+    assert "zaten tamamlandı" in exc_info.value.detail
+
+
+def test_complete_bucket_item_rejects_archived(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "X", "description": None})
+    store.archive_bucket_item("alice", bucket["id"])
+    memory = store.create_memory("alice", {
+        "text": "Proof",
+        "media": [{"storage_path": f"memories/{couple_id}/proof.jpg", "media_type": "photo"}],
+    })
+    with pytest.raises(HTTPException) as exc_info:
+        store.complete_bucket_item("alice", bucket["id"], memory["id"])
+    assert exc_info.value.status_code == 409
+    assert "Arşivlenmiş hedef tamamlanamaz" in exc_info.value.detail
+
+
+def test_uncomplete_bucket_item_resets_state(store: InMemoryStore) -> None:
+    bucket = _make_completed_bucket(store)
+    result = store.uncomplete_bucket_item("alice", bucket["id"])
+    assert result["status"] == "planned"
+    assert result["proof_memory_id"] is None
+    assert result["completed_at"] is None
+
+
+def test_uncomplete_bucket_item_rejects_planned(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "X", "description": None})
+    with pytest.raises(HTTPException) as exc_info:
+        store.uncomplete_bucket_item("alice", bucket["id"])
+    assert exc_info.value.status_code == 409
+    assert "zaten planlı" in exc_info.value.detail
+
+
+def test_uncomplete_bucket_item_rejects_archived(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "X", "description": None})
+    store.archive_bucket_item("alice", bucket["id"])
+    with pytest.raises(HTTPException) as exc_info:
+        store.uncomplete_bucket_item("alice", bucket["id"])
+    assert exc_info.value.status_code == 409
+    assert "Arşivlenmiş hedef geri alınamaz" in exc_info.value.detail
+
+
+def test_archive_bucket_item_rejects_completed(store: InMemoryStore) -> None:
+    bucket = _make_completed_bucket(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.archive_bucket_item("alice", bucket["id"])
+    assert exc_info.value.status_code == 409
+    assert "Tamamlanmış hedef arşivlenemez" in exc_info.value.detail
+
+
+def test_archive_bucket_item_rejects_already_archived(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "X", "description": None})
+    store.archive_bucket_item("alice", bucket["id"])
+    with pytest.raises(HTTPException) as exc_info:
+        store.archive_bucket_item("alice", bucket["id"])
+    assert exc_info.value.status_code == 409
+    assert "zaten arşivde" in exc_info.value.detail
+
+
+def test_unarchive_bucket_item_rejects_planned(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "X", "description": None})
+    with pytest.raises(HTTPException) as exc_info:
+        store.unarchive_bucket_item("alice", bucket["id"])
+    assert exc_info.value.status_code == 409
+    assert "zaten aktif" in exc_info.value.detail
+
+
+def test_unarchive_bucket_item_rejects_completed(store: InMemoryStore) -> None:
+    bucket = _make_completed_bucket(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.unarchive_bucket_item("alice", bucket["id"])
+    assert exc_info.value.status_code == 409
+    assert "Tamamlanmış hedef geri yüklenmez" in exc_info.value.detail
+
+
+def test_archive_unarchive_round_trip(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "X", "description": None})
+    archived = store.archive_bucket_item("alice", bucket["id"])
+    assert archived["status"] == "archived"
+    unarchived = store.unarchive_bucket_item("alice", bucket["id"])
+    assert unarchived["status"] == "planned"
+
+
+def test_complete_uncomplete_re_complete_round_trip(store: InMemoryStore) -> None:
+    bucket = _make_completed_bucket(store)
+    couple_id = store.get_active_couple_id("alice")
+    # uncomplete
+    store.uncomplete_bucket_item("alice", bucket["id"])
+    # complete tekrar
+    memory2 = store.create_memory("alice", {
+        "text": "Second proof",
+        "media": [{"storage_path": f"memories/{couple_id}/proof2.jpg", "media_type": "photo"}],
+    })
+    redone = store.complete_bucket_item("alice", bucket["id"], memory2["id"])
+    assert redone["status"] == "completed"
+    assert redone["proof_memory_id"] == memory2["id"]
+
+
+def test_update_bucket_item_ignores_status_field(store: InMemoryStore) -> None:
+    """Defansif: schema'yı bypass eden çağrılar 'status' anahtarını set etmemeli."""
+    bootstrap_couple(store)
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "X", "description": None})
+    # Direkt store seviyesinde status pas geçilse bile yok sayılmalı.
+    updated = store.update_bucket_item("alice", bucket["id"], {"status": "completed", "title": "New title"})
+    assert updated["status"] == "planned"
+    assert updated["title"] == "New title"
+
+
+# ---------------------------------------------------------------------------
+# 15. Bucket Schema Validations (Pydantic)
+# ---------------------------------------------------------------------------
+
+def test_bucket_update_rejects_status_field() -> None:
+    """extra='forbid' yüzünden status alanı 422 fırlatmalı."""
+    with pytest.raises(ValidationError):
+        BucketListItemUpdateRequest(status="completed")  # type: ignore[call-arg]
+
+
+def test_bucket_create_rejects_whitespace_title() -> None:
+    with pytest.raises(ValidationError):
+        BucketListItemCreateRequest(type="place", title="   ")
+
+
+def test_bucket_create_trims_title() -> None:
+    req = BucketListItemCreateRequest(type="place", title="  Paris  ")
+    assert req.title == "Paris"
+
+
+def test_bucket_create_rejects_lat_without_lng() -> None:
+    with pytest.raises(ValidationError):
+        BucketListItemCreateRequest(type="place", title="X", latitude=41.0)
+
+
+def test_bucket_update_rejects_lat_only_patch() -> None:
+    with pytest.raises(ValidationError):
+        BucketListItemUpdateRequest(latitude=41.0)
+
+
+def test_bucket_update_allows_pair_with_none_lat_lng() -> None:
+    # PATCH semantiği: ikisi de explicit None gönderilirse temizleme niyetidir → OK.
+    req = BucketListItemUpdateRequest(latitude=None, longitude=None)
+    assert req.latitude is None
+    assert req.longitude is None
+
+
+# ---------------------------------------------------------------------------
+# 16. Issue 10 — Proof memory media deletion guard
+# ---------------------------------------------------------------------------
+
+def test_delete_memory_media_blocks_last_proof_photo(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "Sunrise", "description": None})
+    memory = store.create_memory("alice", {
+        "text": "Proof",
+        "media": [{"storage_path": f"memories/{couple_id}/only.jpg", "media_type": "photo"}],
+    })
+    store.complete_bucket_item("alice", bucket["id"], memory["id"])
+
+    # Sadece tek photo var; silinmesi reddedilmeli.
+    photo_id = memory["media"][0]["id"]
+    with pytest.raises(HTTPException) as exc_info:
+        store.delete_memory_media("alice", memory["id"], photo_id)
+    assert exc_info.value.status_code == 409
+    assert "kanıtı" in exc_info.value.detail
+
+
+def test_delete_memory_media_allows_when_other_photos_remain(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    bucket = store.create_bucket_item("alice", {"type": "activity", "title": "Sunrise", "description": None})
+    memory = store.create_memory("alice", {
+        "text": "Multi proof",
+        "media": [
+            {"storage_path": f"memories/{couple_id}/p1.jpg", "media_type": "photo"},
+            {"storage_path": f"memories/{couple_id}/p2.jpg", "media_type": "photo"},
+        ],
+    })
+    store.complete_bucket_item("alice", bucket["id"], memory["id"])
+
+    # İki photo var; birini silmek serbest.
+    first_photo_id = memory["media"][0]["id"]
+    result = store.delete_memory_media("alice", memory["id"], first_photo_id)
+    assert result["message"] == "Media deleted."
+
+
+def test_delete_memory_media_allows_non_proof_memory(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    # Bu memory hiçbir bucket completion'a proof değil.
+    memory = store.create_memory("alice", {
+        "text": "Standalone",
+        "media": [{"storage_path": f"memories/{couple_id}/only.jpg", "media_type": "photo"}],
+    })
+    photo_id = memory["media"][0]["id"]
+    result = store.delete_memory_media("alice", memory["id"], photo_id)
+    assert result["message"] == "Media deleted."
+
+
+# ---------------------------------------------------------------------------
+# 17. Couple Restore (D3 — arşivlenmiş bağlantıyı geri yükleme)
+# ---------------------------------------------------------------------------
+
+def test_restorable_couple_returns_none_when_never_paired(store: InMemoryStore) -> None:
+    store.ensure_profile("alice", "alice@example.com", "Alice")
+    result = store.get_restorable_couple("alice")
+    assert result["restorable"] is False
+    assert result["archived_couple_id"] is None
+    assert result["partner"] is None
+    assert result["reason"] == "no_archived_couple"
+
+
+def test_restorable_couple_returns_eligibility_after_archive(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    archived_couple_id = store.get_active_couple_id("alice")
+    store.update_couple("alice", {"status": "archived"})
+
+    result = store.get_restorable_couple("alice")
+    assert result["restorable"] is True
+    assert result["archived_couple_id"] == archived_couple_id
+    assert result["partner"]["id"] == "bob"
+    assert result["archived_at"] is not None
+    assert result["reason"] is None
+
+
+def test_restorable_couple_blocked_when_partner_re_paired(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    archived_couple_id = store.get_active_couple_id("alice")
+    store.update_couple("alice", {"status": "archived"})
+
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    invite = store.create_pair_invite("carol", "bob@example.com")
+    store.redeem_pair_invite("bob", invite["code"])
+
+    result = store.get_restorable_couple("alice")
+    assert result["restorable"] is False
+    assert result["archived_couple_id"] == archived_couple_id
+    assert result["partner"]["id"] == "bob"
+    assert result["reason"] == "partner_re_paired"
+
+
+def test_restorable_couple_blocked_when_self_re_paired(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    archived_couple_id = store.get_active_couple_id("alice")
+    store.update_couple("alice", {"status": "archived"})
+
+    store.ensure_profile("dan", "dan@example.com", "Dan")
+    invite = store.create_pair_invite("dan", "alice@example.com")
+    store.redeem_pair_invite("alice", invite["code"])
+
+    result = store.get_restorable_couple("alice")
+    assert result["restorable"] is False
+    assert result["archived_couple_id"] == archived_couple_id
+    assert result["reason"] == "self_re_paired"
+
+
+def test_restore_couple_success(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    archived_couple_id = store.get_active_couple_id("alice")
+    store.update_couple("alice", {"status": "archived"})
+
+    restored = store.restore_couple("alice")
+    assert restored["id"] == archived_couple_id
+    assert restored["status"] == "active"
+    assert {m["id"] for m in restored["members"]} == {"alice", "bob"}
+
+    memberships = store.couples[archived_couple_id]["memberships"]
+    assert memberships["alice"]["left_at"] is None
+    assert memberships["bob"]["left_at"] is None
+
+
+def test_restore_couple_404_when_no_archived(store: InMemoryStore) -> None:
+    store.ensure_profile("alice", "alice@example.com", "Alice")
+    with pytest.raises(HTTPException) as exc_info:
+        store.restore_couple("alice")
+    assert exc_info.value.status_code == 404
+    assert "Geri yüklenecek" in exc_info.value.detail
+
+
+def test_restore_couple_409_when_partner_re_paired(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.update_couple("alice", {"status": "archived"})
+
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    invite = store.create_pair_invite("carol", "bob@example.com")
+    store.redeem_pair_invite("bob", invite["code"])
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.restore_couple("alice")
+    assert exc_info.value.status_code == 409
+    assert "Eski partnerin başka biriyle eşleşmiş" in exc_info.value.detail
+
+
+def test_restore_couple_409_when_self_re_paired(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.update_couple("alice", {"status": "archived"})
+
+    store.ensure_profile("dan", "dan@example.com", "Dan")
+    invite = store.create_pair_invite("dan", "alice@example.com")
+    store.redeem_pair_invite("alice", invite["code"])
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.restore_couple("alice")
+    assert exc_info.value.status_code == 409
+    assert "Şu an başka biriyle eşleşmişsin" in exc_info.value.detail
+
+
+def test_restore_couple_allowed_again_after_partner_re_archives(store: InMemoryStore) -> None:
+    """Alice+Bob arşivli; Bob, Carol ile eşleşir; Bob o eşleşmeyi de arşivler.
+    Şimdi Bob tekrar solo; Alice eski couple'ı geri yükleyebilmeli."""
+    bootstrap_couple(store)
+    store.update_couple("alice", {"status": "archived"})
+
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    invite = store.create_pair_invite("carol", "bob@example.com")
+    store.redeem_pair_invite("bob", invite["code"])
+    # Bob, carol ile arşivler:
+    store.update_couple("bob", {"status": "archived"})
+
+    # Bob şimdi solo; Alice'in en yeni archived couple'ı Alice+Bob (Bob'un en yeni
+    # left_at'i carol couple'ından gelse de Alice'in left_at'i hâlâ Alice+Bob'ta).
+    result = store.get_restorable_couple("alice")
+    assert result["restorable"] is True
+    restored = store.restore_couple("alice")
+    assert restored["status"] == "active"
+    assert {m["id"] for m in restored["members"]} == {"alice", "bob"}
+
+
+def test_restore_couple_attaches_solo_memories(store: InMemoryStore) -> None:
+    """Arşiv süresince her iki tarafın oluşturduğu solo anılar restore sonrası
+    couple'a iliştirilmeli (redeem_pair_invite simetrisi)."""
+    bootstrap_couple(store)
+    archived_couple_id = store.get_active_couple_id("alice")
+    store.update_couple("alice", {"status": "archived"})
+
+    alice_memory = store.create_memory("alice", {"text": "Alice solo", "media": []})
+    bob_memory = store.create_memory("bob", {"text": "Bob solo", "media": []})
+    assert alice_memory["couple_id"] is None
+    assert bob_memory["couple_id"] is None
+
+    restored = store.restore_couple("alice")
+    assert restored["id"] == archived_couple_id
+
+    assert store.memories[alice_memory["id"]]["couple_id"] == archived_couple_id
+    assert store.memories[bob_memory["id"]]["couple_id"] == archived_couple_id
+
+
+def test_restore_couple_does_not_touch_other_users_memories(store: InMemoryStore) -> None:
+    """Restore yalnızca couple üyelerinin solo anılarını taşımalı; bağlantısız
+    üçüncü kullanıcıların anıları etkilenmemeli."""
+    bootstrap_couple(store)
+    store.update_couple("alice", {"status": "archived"})
+
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    carol_memory = store.create_memory("carol", {"text": "Carol solo", "media": []})
+    assert carol_memory["couple_id"] is None
+
+    store.restore_couple("alice")
+
+    assert store.memories[carol_memory["id"]]["couple_id"] is None
+
+
+# ---------------------------------------------------------------------------
+# 18. Memory Delete Author-Only (A1)
+# ---------------------------------------------------------------------------
+
+def test_delete_memory_by_partner_forbidden(store: InMemoryStore) -> None:
+    """A1 — Couple üyesi de olsa, yalnızca yazar silebilir (RLS migration 06 simetrisi)."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Alice'in anısı", "media": []})
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.delete_memory("bob", memory["id"])
+    assert exc_info.value.status_code == 403
+    assert "sadece oluşturan kişi" in exc_info.value.detail
+    # Anı silinmemiş olmalı.
+    assert memory["id"] in store.memories
+
+
+def test_delete_memory_by_author_succeeds(store: InMemoryStore) -> None:
+    """A1 — Yazar kendi anısını silebilmeli."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Alice silecek", "media": []})
+
+    result = store.delete_memory("alice", memory["id"])
+    assert result is True
+    assert memory["id"] not in store.memories
+
+
+# ---------------------------------------------------------------------------
+# 19. Memory happened_at validation (A2)
+# ---------------------------------------------------------------------------
+
+def test_create_memory_with_future_happened_at_rejected() -> None:
+    """A2 — happened_at 1 gün ileride → Pydantic ValidationError."""
+    with pytest.raises(ValidationError):
+        MemoryCreateRequest(
+            text="Future",
+            happened_at=datetime.now(timezone.utc) + timedelta(days=1),
+        )
+
+
+def test_create_memory_with_past_happened_at_accepted() -> None:
+    """A2 — happened_at 1 yıl önce → kabul."""
+    past = datetime.now(timezone.utc) - timedelta(days=365)
+    req = MemoryCreateRequest(text="Past", happened_at=past)
+    assert req.happened_at == past
+
+
+def test_create_memory_with_no_happened_at_defaults_to_now(store: InMemoryStore) -> None:
+    """A2 — happened_at gönderilmezse backend utcnow() ile doldurmalı."""
+    bootstrap_couple(store)
+    before = utcnow()
+    memory = store.create_memory("alice", {"text": "No date", "media": []})
+    after = utcnow()
+    assert memory["happened_at"] is not None
+    assert before <= memory["happened_at"] <= after
+
+
+def test_create_memory_clock_skew_tolerance() -> None:
+    """A2 — happened_at 2 dakika ileride → 5dk tolerans penceresinde kabul."""
+    near_future = datetime.now(timezone.utc) + timedelta(minutes=2)
+    req = MemoryCreateRequest(text="Skew", happened_at=near_future)
+    assert req.happened_at == near_future
+
+
+# ---------------------------------------------------------------------------
+# 20. Memory Update (A4)
+# ---------------------------------------------------------------------------
+
+def test_update_memory_by_author_succeeds(store: InMemoryStore) -> None:
+    """A4 — Yazar text alanını güncelleyebilir."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "İlk", "media": []})
+
+    updated = store.update_memory("alice", memory["id"], {"text": "Düzeltildi"})
+    assert updated["text"] == "Düzeltildi"
+    assert updated["id"] == memory["id"]
+
+
+def test_update_memory_by_partner_forbidden(store: InMemoryStore) -> None:
+    """A4 — Couple partneri olsa bile yazar olmayan düzenleyemez."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Alice'in", "media": []})
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_memory("bob", memory["id"], {"text": "Hack"})
+    assert exc_info.value.status_code == 403
+    assert "sadece oluşturan kişi" in exc_info.value.detail
+    # Orijinal text korunmalı.
+    assert store.memories[memory["id"]]["text"] == "Alice'in"
+
+
+def test_update_memory_with_extra_field_rejected() -> None:
+    """A4 — extra='forbid'; bilinmeyen alanlar Pydantic 422 vermeli."""
+    with pytest.raises(ValidationError):
+        MemoryUpdateRequest(status="deleted")  # type: ignore[call-arg]
+
+
+def test_update_memory_rejects_future_happened_at() -> None:
+    """A4 — PATCH ile gelecek tarih reddedilmeli."""
+    with pytest.raises(ValidationError):
+        MemoryUpdateRequest(
+            happened_at=datetime.now(timezone.utc) + timedelta(days=2),
+        )
+
+
+def test_update_memory_empty_text_normalized_to_none(store: InMemoryStore) -> None:
+    """A4 — Sadece boşluk içeren text None'a normalize edilmeli ve store'a None
+    olarak yazılmalı (önceden silent drop nedeniyle uygulanmıyordu)."""
+    req = MemoryUpdateRequest(text="   ")
+    assert req.text is None
+
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Dolu", "media": []})
+    updated = store.update_memory(
+        "alice", memory["id"], req.model_dump(exclude_unset=True)
+    )
+    assert updated["text"] is None
+
+
+def test_update_memory_lat_without_lng_rejected() -> None:
+    """A4 — bucket-list ile simetri: lat tek başına gönderilemez."""
+    with pytest.raises(ValidationError):
+        MemoryUpdateRequest(latitude=41.0)
+
+
+def test_update_memory_persists_happened_at_change(store: InMemoryStore) -> None:
+    """A4 — happened_at güncellemesi store'a yazılmalı."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Tarih hatası", "media": []})
+    new_date = datetime.now(timezone.utc) - timedelta(days=30)
+
+    updated = store.update_memory("alice", memory["id"], {"happened_at": new_date})
+    assert updated["happened_at"] == new_date
+
+
+def test_update_memory_can_clear_text_via_explicit_null(store: InMemoryStore) -> None:
+    """A4 — Explicit null ile text alanı temizlenebilmeli."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Önce dolu", "media": []})
+
+    updated = store.update_memory("alice", memory["id"], {"text": None})
+    assert updated["text"] is None
+    assert store.memories[memory["id"]]["text"] is None
+
+
+def test_update_memory_can_clear_location_via_explicit_nulls(store: InMemoryStore) -> None:
+    """A4 — Explicit null ile konum (lat/lng) temizlenebilmeli."""
+    bootstrap_couple(store)
+    memory = store.create_memory(
+        "alice",
+        {"text": "Konumlu", "media": [], "latitude": 41.0, "longitude": 29.0},
+    )
+
+    updated = store.update_memory(
+        "alice", memory["id"], {"latitude": None, "longitude": None}
+    )
+    assert updated["latitude"] is None
+    assert updated["longitude"] is None
+
+
+def test_update_memory_returns_404_for_non_existent_id(store: InMemoryStore) -> None:
+    """A4 — Var olmayan memory ID için 404 dönmeli."""
+    bootstrap_couple(store)
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_memory(
+            "alice", "00000000-0000-0000-0000-000000000000", {"text": "Yeni"}
+        )
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Anı bulunamadı."
+
+
+def test_update_memory_returns_404_for_cross_couple_memory(store: InMemoryStore) -> None:
+    """A4 — Başka couple'a ait anı için 404 dönmeli (varlık sızması olmamalı)."""
+    bootstrap_couple(store)
+    alice_memory = store.create_memory("alice", {"text": "Alice/Bob anısı", "media": []})
+
+    # Carol/Dave çiftini kur ve Carol Alice'in anısını güncellemeyi denesin.
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    store.ensure_profile("dave", "dave@example.com", "Dave")
+    invite = store.create_pair_invite("carol", "dave@example.com")
+    store.redeem_pair_invite("dave", invite["code"])
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_memory("carol", alice_memory["id"], {"text": "Hack"})
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Anı bulunamadı."
+
+
+def test_update_memory_returns_403_for_within_couple_non_author(
+    store: InMemoryStore,
+) -> None:
+    """A4 — Couple içinde yazar olmayan üye için 403 (varlık sızması yok, partner
+    zaten couple'da olduğunu biliyor)."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Alice'in", "media": []})
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_memory("bob", memory["id"], {"text": "Hack"})
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Bu anıyı sadece oluşturan kişi düzenleyebilir."
+
+
+# ---------------------------------------------------------------------------
+# 21. Phase 2 validation — happened_at min bound (B-004)
+# ---------------------------------------------------------------------------
+
+def test_create_memory_rejects_happened_at_before_1900() -> None:
+    """B-004 — 1900 öncesi happened_at sanity check ile reddedilir."""
+    with pytest.raises(ValidationError):
+        MemoryCreateRequest(
+            text="Çok eski",
+            happened_at=datetime(1899, 12, 31, tzinfo=timezone.utc),
+        )
+
+
+def test_create_memory_accepts_happened_at_at_1900() -> None:
+    """B-004 — 1900-01-01 sınır değeri kabul edilir."""
+    req = MemoryCreateRequest(
+        text="Sınır",
+        happened_at=datetime(1900, 1, 1, tzinfo=timezone.utc),
+    )
+    assert req.happened_at == datetime(1900, 1, 1, tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# 22. Phase 2 validation — bucket target_date geçmişte olamaz (B-006)
+# ---------------------------------------------------------------------------
+
+def test_bucket_create_rejects_past_target_date() -> None:
+    """B-006 — Geçmiş target_date mantıksız; Pydantic reddetmeli."""
+    with pytest.raises(ValidationError):
+        BucketListItemCreateRequest(
+            type="place",
+            title="Geçmiş hedef",
+            target_date=date.today() - timedelta(days=1),
+        )
+
+
+def test_bucket_create_accepts_today_target_date() -> None:
+    """B-006 — Bugün target_date olarak verilebilir."""
+    req = BucketListItemCreateRequest(
+        type="place",
+        title="Bugün",
+        target_date=date.today(),
+    )
+    assert req.target_date == date.today()
+
+
+def test_bucket_update_rejects_past_target_date() -> None:
+    """B-006 — PATCH ile geçmiş target_date set edilemez."""
+    with pytest.raises(ValidationError):
+        BucketListItemUpdateRequest(target_date=date.today() - timedelta(days=5))
+
+
+# ---------------------------------------------------------------------------
+# 23. Phase 2 validation — capsule open_at en az 1 saat ileride (B-007)
+# ---------------------------------------------------------------------------
+
+def test_capsule_rejects_open_at_in_past() -> None:
+    """B-007 — Geçmiş open_at reddedilir."""
+    with pytest.raises(ValidationError):
+        FutureCapsuleCreateRequest(
+            title="Geçmiş",
+            payload="abcdefgh",
+            open_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        )
+
+
+def test_capsule_rejects_open_at_less_than_one_hour_future() -> None:
+    """B-007 — 30dk sonrası reddedilir; en az 1 saat ileride olmalı."""
+    with pytest.raises(ValidationError):
+        FutureCapsuleCreateRequest(
+            title="Yakın",
+            payload="abcdefgh",
+            open_at=datetime.now(timezone.utc) + timedelta(minutes=30),
+        )
+
+
+def test_capsule_accepts_open_at_two_hours_future() -> None:
+    """B-007 — 2 saat sonrası kabul edilir."""
+    req = FutureCapsuleCreateRequest(
+        title="OK",
+        payload="abcdefgh",
+        open_at=datetime.now(timezone.utc) + timedelta(hours=2),
+    )
+    assert req.payload == "abcdefgh"
+
+
+# ---------------------------------------------------------------------------
+# 24. Phase 2 validation — relationship_start_date gelecekte olamaz (B-005)
+# ---------------------------------------------------------------------------
+
+def test_couple_update_rejects_future_relationship_start_date() -> None:
+    """B-005 — Gelecek tarihte ilişki başlamış olamaz."""
+    with pytest.raises(ValidationError):
+        CoupleUpdateRequest(relationship_start_date=date.today() + timedelta(days=1))
+
+
+def test_couple_update_accepts_today_relationship_start_date() -> None:
+    """B-005 — Bugün set edilebilir."""
+    req = CoupleUpdateRequest(relationship_start_date=date.today())
+    assert req.relationship_start_date == date.today()
+
+
+# ---------------------------------------------------------------------------
+# 25. Phase 2 — invite code format (S-005)
+# ---------------------------------------------------------------------------
+
+def test_invite_code_generator_produces_10_char_alphanumeric() -> None:
+    """S-005 — Üretici 10 karakter, A-Z + 0-9."""
+    import re
+
+    code = generate_invite_code()
+    assert len(code) == 10
+    assert re.match(r"^[A-Z0-9]{10}$", code)
+
+
+def test_invite_code_redeem_request_rejects_6_char_legacy() -> None:
+    """S-005 — Eski 6 karakter format artık kabul edilmez."""
+    with pytest.raises(ValidationError):
+        PairInviteRedeemRequest(code="ABC123")
+
+
+def test_invite_code_redeem_request_rejects_lowercase() -> None:
+    """S-005 — lowercase kabul edilmez (consistency)."""
+    with pytest.raises(ValidationError):
+        PairInviteRedeemRequest(code="abc1234567")
+
+
+def test_invite_code_redeem_request_accepts_10_char_upper_alphanumeric() -> None:
+    """S-005 — 10 karakter [A-Z0-9]+ kabul edilir."""
+    req = PairInviteRedeemRequest(code="A1B2C3D4E5")
+    assert req.code == "A1B2C3D4E5"
+
+
+def test_store_create_pair_invite_uses_10_char_code(store: InMemoryStore) -> None:
+    """S-005 — InMemoryStore yeni kodu da 10 char alphanumeric uppercase üretir."""
+    import re
+
+    bootstrap_profiles(store)
+    invite = store.create_pair_invite("alice", "bob@example.com")
+    assert re.match(r"^[A-Z0-9]{10}$", invite["code"])
+
+
+# ---------------------------------------------------------------------------
+# 26. Phase 2 — self-invite engeli (B-008)
+# ---------------------------------------------------------------------------
+
+def test_create_pair_invite_rejects_own_email(store: InMemoryStore) -> None:
+    """B-008 — Kendi e-postanı invitee_email olarak veremezsin."""
+    bootstrap_profiles(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_pair_invite("alice", "alice@example.com")
+    assert exc_info.value.status_code == 400
+    assert "Kendinize" in exc_info.value.detail
+
+
+def test_create_pair_invite_rejects_case_variant_own_email(store: InMemoryStore) -> None:
+    """B-008 — E-mail büyük/küçük harf farkıyla yazılsa da self-invite engellenir."""
+    bootstrap_profiles(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_pair_invite("alice", "Alice@Example.COM")
+    assert exc_info.value.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# 27. Phase 2 — idempotent invite, opt-in attach (B-010, B-021)
+# ---------------------------------------------------------------------------
+
+def test_create_pair_invite_is_idempotent_within_ttl(store: InMemoryStore) -> None:
+    """B-010 — İkinci create_pair_invite çağrısı yeni davet üretmez, mevcudu döner."""
+    bootstrap_profiles(store)
+    first = store.create_pair_invite("alice", "bob@example.com")
+    second = store.create_pair_invite("alice", "bob@example.com")
+    assert first["id"] == second["id"]
+    assert first["code"] == second["code"]
+
+
+def test_create_pair_invite_persists_attach_flag(store: InMemoryStore) -> None:
+    """B-021 — attach_existing_memories davet kaydında saklanır."""
+    bootstrap_profiles(store)
+    invite = store.create_pair_invite(
+        "alice", "bob@example.com", attach_existing_memories=True
+    )
+    assert invite["attach_existing_memories"] is True
+
+
+def test_redeem_default_does_not_attach_solo_memories(store: InMemoryStore) -> None:
+    """B-021 — attach_existing_memories=False (varsayılan) → solo anılar
+    couple'a TAŞINMAZ; davet sahibinin anıları kişisel kalır."""
+    bootstrap_profiles(store)
+    memory = store.create_memory("alice", {"text": "Solo gizli", "media": []})
+    assert memory["couple_id"] is None
+
+    invite = store.create_pair_invite("alice", "bob@example.com")
+    store.redeem_pair_invite("bob", invite["code"])
+
+    # Memory hâlâ couple_id=None — kişisel kaldı.
+    assert store.memories[memory["id"]]["couple_id"] is None
+
+
+def test_redeem_attaches_solo_memories_when_opt_in(store: InMemoryStore) -> None:
+    """B-021 — attach_existing_memories=True ise solo anılar couple'a aktarılır."""
+    bootstrap_profiles(store)
+    memory = store.create_memory("alice", {"text": "Aktarılacak", "media": []})
+    assert memory["couple_id"] is None
+
+    invite = store.create_pair_invite(
+        "alice", "bob@example.com", attach_existing_memories=True
+    )
+    couple = store.redeem_pair_invite("bob", invite["code"])
+
+    assert store.memories[memory["id"]]["couple_id"] == couple["id"]
+
+
+# ---------------------------------------------------------------------------
+# 28. Phase 2 — redeem hata sözleşmesi (S-005: enumeration oracle koruması)
+# ---------------------------------------------------------------------------
+
+def test_redeem_used_code_returns_generic_400(store: InMemoryStore) -> None:
+    """S-005 — kullanılmış kod → 400 generic mesaj (eski 409 davranışı
+    enumeration oracle koruması için 400'e maskelendi)."""
+    bootstrap_profiles(store)
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    invite = store.create_pair_invite("alice", "bob@example.com")
+    store.redeem_pair_invite("bob", invite["code"])
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.redeem_pair_invite("carol", invite["code"])
+    assert exc_info.value.status_code == 400
+    assert "Geçersiz veya süresi dolmuş" in exc_info.value.detail
+
+
+# ---------------------------------------------------------------------------
+# 29. Phase 2 — capsule payload schema rename (S-011)
+# ---------------------------------------------------------------------------
+
+def test_capsule_response_uses_payload_not_unlocked_payload(store: InMemoryStore) -> None:
+    """S-011 — _capsule_view artık 'payload' anahtarıyla döner; 'unlocked_payload' yok."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Rename",
+            "payload": "icerik",
+            "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "media_path": None,
+        },
+    )
+    # list'te kilitlenmiş ya da açılmamış payload None
+    capsules = store.list_future_capsules("alice")
+    target = next(c for c in capsules if c["id"] == capsule["id"])
+    assert "payload" in target
+    assert "unlocked_payload" not in target
+
+    unlocked = store.unlock_future_capsule("alice", capsule["id"])
+    assert unlocked["payload"] == "icerik"
+    assert "unlocked_payload" not in unlocked
+
+
+# ---------------------------------------------------------------------------
+# 30. Phase 3 — D-007: PublicCoupleMember privacy projection
+# ---------------------------------------------------------------------------
+
+EXPECTED_PUBLIC_MEMBER_KEYS = {"id", "full_name", "avatar_url", "timezone", "joined_at"}
+
+
+def test_get_couple_member_projection_strips_private_fields(store: InMemoryStore) -> None:
+    """D-007 — `CoupleResponse.members` partner email/notify_* sızdırmamalı.
+
+    Whitelist assertion: sadece izin verilen 5 alan olmalı. Gelecekte
+    profile schema'sına yeni hassas alan eklenirse bu test otomatik yakalar.
+    """
+    bootstrap_couple(store)
+    couple = store.get_couple("alice")
+
+    assert len(couple["members"]) == 2
+    member_ids = {member["id"] for member in couple["members"]}
+    assert member_ids == {"alice", "bob"}
+    for member in couple["members"]:
+        assert set(member.keys()) == EXPECTED_PUBLIC_MEMBER_KEYS, (
+            f"PublicCoupleMember alan listesi sapma: "
+            f"sızan {set(member.keys()) - EXPECTED_PUBLIC_MEMBER_KEYS}, "
+            f"eksik {EXPECTED_PUBLIC_MEMBER_KEYS - set(member.keys())}"
+        )
+
+
+def test_get_couple_member_joined_at_matches_couple_creation(store: InMemoryStore) -> None:
+    """D-007 — joined_at couple yaratım anına eşit (redeem akışı)."""
+    bootstrap_couple(store)
+    couple = store.get_couple("alice")
+    couple_id = couple["id"]
+    couple_created_at = store.couples[couple_id]["created_at"]
+    for member in couple["members"]:
+        assert member["joined_at"] == couple_created_at
+
+
+def test_restorable_partner_projection_strips_private_fields(store: InMemoryStore) -> None:
+    """D-007 — `RestorableCoupleResponse.partner` da PublicCoupleMember projeksiyonu.
+
+    Whitelist assertion: partner dict'i tam olarak EXPECTED_PUBLIC_MEMBER_KEYS
+    alanlarını içermeli. Gelecekte yeni hassas alan eklenirse bu test yakalar.
+    """
+    bootstrap_couple(store)
+    store.update_couple("alice", {"status": "archived"})
+    result = store.get_restorable_couple("alice")
+
+    assert result["restorable"] is True
+    partner = result["partner"]
+    assert partner is not None
+    assert partner["id"] == "bob"
+    assert partner["full_name"] == "Bob"
+    assert set(partner.keys()) == EXPECTED_PUBLIC_MEMBER_KEYS, (
+        f"RestorableCoupleResponse.partner alan listesi sapma: "
+        f"sızan {set(partner.keys()) - EXPECTED_PUBLIC_MEMBER_KEYS}, "
+        f"eksik {EXPECTED_PUBLIC_MEMBER_KEYS - set(partner.keys())}"
+    )
+
+
+def test_public_member_view_helper_returns_none_for_none_profile() -> None:
+    """D-007 — Yardımcı fonksiyon None profil için None dönmeli (idempotent)."""
+    from app.services.store import public_member_view
+
+    assert public_member_view(None) is None
+    assert public_member_view(None, joined_at=datetime.now(timezone.utc)) is None
+
+
+# ---------------------------------------------------------------------------
+# 31. Phase 3 — S-008: device token hijack protection
+# ---------------------------------------------------------------------------
+
+def test_register_device_rejects_token_owned_by_another_user(store: InMemoryStore) -> None:
+    """S-008 — Bob'un token'ını Carol kendi hesabına bağlayamamalı (409)."""
+    bootstrap_profiles(store)
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+
+    token = "ExponentPushToken[shared-token-xyz]"
+    bob_device = store.register_device(
+        "bob",
+        {"token": token, "platform": "ios", "app_version": "1.0.0"},
+    )
+    assert bob_device["token"] == token
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.register_device(
+            "carol",
+            {"token": token, "platform": "android", "app_version": "1.0.0"},
+        )
+    assert exc_info.value.status_code == 409
+    assert "başka bir hesaba bağlı" in exc_info.value.detail
+
+    # Bob'un token sahipliği değişmemiş olmalı.
+    assert token in store.get_user_push_tokens("bob")
+    assert store.get_user_push_tokens("carol") == []
+
+
+def test_register_device_same_user_same_token_refreshes_metadata(
+    store: InMemoryStore,
+) -> None:
+    """S-008 — Aynı kullanıcının aynı token'ı yeniden kaydetmesi serbest (meta refresh)."""
+    bootstrap_profiles(store)
+    token = "ExponentPushToken[same-user-token]"
+    first = store.register_device(
+        "alice", {"token": token, "platform": "ios", "app_version": "1.0.0"}
+    )
+    second = store.register_device(
+        "alice", {"token": token, "platform": "ios", "app_version": "2.0.0"}
+    )
+    # Aynı kullanıcı için duplicate engellenir; meta güncellenir.
+    tokens = store.get_user_push_tokens("alice")
+    assert tokens.count(token) == 1
+    assert second["app_version"] == "2.0.0"
+    assert first["token"] == second["token"]
+
+
+def test_register_device_after_unregister_allows_new_owner(store: InMemoryStore) -> None:
+    """S-008 — Eski sahip unregister yaparsa yeni kullanıcı aynı token'ı alabilir."""
+    bootstrap_profiles(store)
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    token = "ExponentPushToken[transferable-token]"
+
+    store.register_device("bob", {"token": token, "platform": "ios"})
+    store.unregister_device("bob", token)
+
+    # Bob token'ı bıraktı; Carol şimdi alabilmeli.
+    carol_device = store.register_device(
+        "carol", {"token": token, "platform": "android"}
+    )
+    assert carol_device["token"] == token
+    assert token in store.get_user_push_tokens("carol")
+    assert token not in store.get_user_push_tokens("bob")
+
+
+# ---------------------------------------------------------------------------
+# 32. Phase 3 — S-009: signed URL TTL düşürüldü (3600 → 300)
+# ---------------------------------------------------------------------------
+
+def test_supabase_signed_url_default_ttl_is_300_seconds() -> None:
+    """S-009 — `_create_signed_url` varsayılan `expires_in` 300 saniye (5 dk)
+    olmalı. Couple archive sonrası ex-partner'ın cached URL'leri hızla expire eder.
+    Storage object rename Faz 4'e bırakıldığı için TTL düşürme tek koruma."""
+    import inspect
+
+    from app.services.supabase_store import SupabaseStore
+
+    sig = inspect.signature(SupabaseStore._create_signed_url)
+    assert sig.parameters["expires_in"].default == 300
+
+
+# ---------------------------------------------------------------------------
+# 33. Paket 5a regression — F1 timezone IANA validator
+# ---------------------------------------------------------------------------
+
+def test_profile_update_rejects_invalid_timezone() -> None:
+    """F1 — IANA tzdb whitelist'ine uymayan timezone Pydantic katmanında reddedilir.
+    None ve geçerli IANA değeri kabul edilir."""
+    with pytest.raises(ValidationError) as exc_info:
+        ProfileUpdateRequest(timezone="Mars/Olympus_Mons")
+    assert "Geçersiz zaman dilimi" in str(exc_info.value)
+
+    ok = ProfileUpdateRequest(timezone="Europe/Istanbul")
+    assert ok.timezone == "Europe/Istanbul"
+
+    none_ok = ProfileUpdateRequest(timezone=None)
+    assert none_ok.timezone is None
+
+
+# ---------------------------------------------------------------------------
+# 34. Paket 5a regression — F2 store-level profile whitelist
+# ---------------------------------------------------------------------------
+
+def test_update_profile_drops_disallowed_keys(store: InMemoryStore) -> None:
+    """F2 — Pydantic'i bypass eden çağrılar (test/BackgroundTask) email,
+    created_at gibi sistem alanlarını yazamasın. Whitelist defansif ikinci katman."""
+    bootstrap_profiles(store)
+    original_email = store.profiles["alice"]["email"]
+    original_created_at = store.profiles["alice"]["created_at"]
+
+    fabricated_created_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    updated = store.update_profile(
+        "alice",
+        {
+            "full_name": "Yeni Ad",
+            "email": "evil@x.com",
+            "created_at": fabricated_created_at,
+        },
+    )
+
+    assert updated["full_name"] == "Yeni Ad"
+    assert updated["email"] == original_email
+    assert updated["email"] != "evil@x.com"
+    assert store.profiles["alice"]["created_at"] == original_created_at
+
+
+# ---------------------------------------------------------------------------
+# 35. Paket 5a regression — F3 cross-user device isolation
+# ---------------------------------------------------------------------------
+
+def test_unregister_device_rejects_other_users_token(store: InMemoryStore) -> None:
+    """F3 — unregister_device yalnızca çağıran kullanıcının token'larını silmeli.
+    Başka kullanıcının token'ı için çağrı no-op olmalı."""
+    bootstrap_profiles(store)
+    token = "ExponentPushToken[isolation-test]"
+    store.register_device(
+        "alice",
+        {"token": token, "platform": "ios", "app_version": "1.0.0"},
+    )
+    assert token in store.get_user_push_tokens("alice")
+
+    # Bob aynı token ile unregister çağırırsa Alice'in token'ı silinmemeli.
+    store.unregister_device("bob", token)
+
+    assert token in store.get_user_push_tokens("alice")
+    alice_tokens = [entry["token"] for entry in store.devices["alice"]]
+    assert token in alice_tokens
+
+
+# ---------------------------------------------------------------------------
+# 36. Paket 5a regression — G1 nudge 5dk rate limit
+# ---------------------------------------------------------------------------
+
+def test_nudge_rate_limit_blocks_within_5_minutes(store: InMemoryStore) -> None:
+    """G1 — Aynı couple için 5dk içindeki ikinci think_of_you 429 ile reddedilir.
+    Geçmişe çekilen birinci nudge sonrası tekrar serbest kalır."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+
+    first = store.create_nudge("alice")
+    assert first["type"] == "think_of_you"
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_nudge("alice")
+    assert exc_info.value.status_code == 429
+    assert "Çok sık dürtüyorsun" in exc_info.value.detail
+
+    # Birinci nudge'ı 6dk önceye çek → rate-limit penceresinden çıkar.
+    store.notifications[couple_id][0]["created_at"] = utcnow() - timedelta(minutes=6)
+
+    third = store.create_nudge("alice")
+    assert third["type"] == "think_of_you"
+
+
+# ---------------------------------------------------------------------------
+# 37. Paket 5a regression — D5 redeem brute-force rate limit
+# ---------------------------------------------------------------------------
+
+def test_redeem_invite_rate_limit_blocks_after_10_attempts(store: InMemoryStore) -> None:
+    """D5 — Kullanıcı başına saatte 10 redeem denemesinden sonra 11.'inci 429.
+    S-005 enumeration mask'i (400 generic) ile birlikte brute-force pratik dışı."""
+    bootstrap_profiles(store)
+    store.ensure_profile("eve", "eve@example.com", "Eve")
+
+    for _ in range(10):
+        with pytest.raises(HTTPException) as exc_info:
+            store.redeem_pair_invite("eve", "BOGUSCODE")
+        # S-005 mask: yok / süresi dolmuş / kullanılmış kodlar 400 generic'e iner.
+        assert exc_info.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.redeem_pair_invite("eve", "BOGUSCODE")
+    assert exc_info.value.status_code == 429
+    assert "Çok fazla davet denemesi" in exc_info.value.detail
+
+
+# ---------------------------------------------------------------------------
+# 38. Paket 5a regression — J1 empty PATCH guard
+# ---------------------------------------------------------------------------
+
+def test_update_profile_with_empty_payload_returns_400(store: InMemoryStore) -> None:
+    """J1 — Boş PATCH payload no-op değil; 400 ile reddedilmeli (route
+    exclude_unset=True ile çağırır, store boş dict alırsa kullanıcıya net hata döner)."""
+    bootstrap_profiles(store)
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_profile("alice", {})
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Güncellenecek alan yok."
+
+
+# ---------------------------------------------------------------------------
+# Backend Remaining Work — kalan B-XXX bulguları için regression testler
+# ---------------------------------------------------------------------------
+
+def test_add_memory_media_enforces_total_cap(store: InMemoryStore) -> None:
+    """B-011 — Bir anıda toplam 30 medya. 30'u aşan append 400 ile reddedilir."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    # 25 medya ile başla.
+    initial = [
+        {"storage_path": f"memories/{couple_id}/m{i}.jpg", "media_type": "photo"}
+        for i in range(25)
+    ]
+    memory = store.create_memory("alice", {"text": "Lots", "media": initial[:10]})
+    # 10 daha ekle → 20 toplam
+    store.add_memory_media("alice", memory["id"], initial[10:20])
+    # 9 daha ekle → 29 toplam
+    store.add_memory_media(
+        "alice",
+        memory["id"],
+        [
+            {"storage_path": f"memories/{couple_id}/extra{i}.jpg", "media_type": "photo"}
+            for i in range(9)
+        ],
+    )
+    # 2 daha → 31'i aşacak, 400.
+    with pytest.raises(HTTPException) as exc_info:
+        store.add_memory_media(
+            "alice",
+            memory["id"],
+            [
+                {"storage_path": f"memories/{couple_id}/over1.jpg", "media_type": "photo"},
+                {"storage_path": f"memories/{couple_id}/over2.jpg", "media_type": "photo"},
+            ],
+        )
+    assert exc_info.value.status_code == 400
+    assert "en fazla 30" in exc_info.value.detail
+
+
+def test_add_comment_hourly_cap(store: InMemoryStore) -> None:
+    """B-012 — Bir anıya saatte 50'den fazla yorum girişi 429."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "Spam target", "media": []})
+    for i in range(50):
+        store.add_comment("alice", memory["id"], f"yorum {i}")
+    with pytest.raises(HTTPException) as exc_info:
+        store.add_comment("alice", memory["id"], "spam")
+    assert exc_info.value.status_code == 429
+
+
+def test_complete_bucket_item_rejects_solo_proof(store: InMemoryStore) -> None:
+    """B-016 — Solo (couple_id=null) anı, couple bucket item'ına kanıt yapılamaz."""
+    bootstrap_profiles(store)
+    # Alice solo iken bir anı oluşturur.
+    solo_memory = store.create_memory(
+        "alice",
+        {
+            "text": "Solo proof",
+            "media": [
+                {"storage_path": "memories/alice/p.jpg", "media_type": "photo"}
+            ],
+        },
+    )
+    assert solo_memory["couple_id"] is None
+    # Sonra pair oluyor.
+    invite = store.create_pair_invite("alice", "bob@example.com")
+    store.redeem_pair_invite("bob", invite["code"])
+    item = store.create_bucket_item("alice", {"type": "place", "title": "Paris"})
+    # Solo memory id'siyle complete denemesi → 400.
+    with pytest.raises(HTTPException) as exc_info:
+        store.complete_bucket_item("alice", item["id"], solo_memory["id"])
+    assert exc_info.value.status_code == 400
+    assert "bağlantıya ait" in exc_info.value.detail
+
+
+def test_nudge_daily_cap(store: InMemoryStore) -> None:
+    """B-026 — 24 saatte couple başına 10'dan fazla dürtme 429."""
+    from datetime import timedelta as _td
+
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    # 5dk rate-limit'i bypass etmek için doğrudan notification entry'leri ekleyelim.
+    now = utcnow()
+    self_notifications = store.notifications.setdefault(couple_id, [])
+    for _ in range(10):
+        self_notifications.append(
+            {
+                "id": "n",
+                "type": "think_of_you",
+                "created_at": now - _td(hours=2),  # >5dk, <24h
+            }
+        )
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_nudge("alice")
+    assert exc_info.value.status_code == 429
+    assert "Günlük dürtme" in exc_info.value.detail
+
+
+def test_relationship_years_leap_year_aware() -> None:
+    """B-033 — `delta.days // 365` yerine takvim-bazlı yıl sayısı."""
+    from app.services.store import relationship_years as _rel_years
+
+    # 4 yıllık aralık (1 leap year içerir): delta.days = 4*365 + 1 = 1461
+    # Eski formül: 1461 // 365 = 4 ✅ (bu durumda aynı)
+    assert _rel_years(date(2020, 1, 1), date(2024, 1, 1)) == 4
+    # 1 yıl - 1 gün → 0 yıl olmalı (eski: (364) // 365 = 0 ✅)
+    assert _rel_years(date(2020, 1, 1), date(2020, 12, 31)) == 0
+    # Doğum günü öncesi → 0 yıl (start_date henüz "geçmemiş")
+    assert _rel_years(date(2024, 6, 15), date(2025, 6, 14)) == 0
+    # Doğum günü tam → 1 yıl
+    assert _rel_years(date(2024, 6, 15), date(2025, 6, 15)) == 1
+    # Future start_date → 0
+    assert _rel_years(date(2030, 1, 1), date(2025, 1, 1)) == 0
+
+
+def test_upload_presign_requires_content_length_in_schema() -> None:
+    """B-036 — content_length zorunlu (None default kaldırıldı)."""
+    from app.schemas.memory import UploadPresignRequest
+
+    with pytest.raises(ValidationError):
+        UploadPresignRequest(file_name="ok.jpg", content_type="image/jpeg")
+    req = UploadPresignRequest(
+        file_name="ok.jpg", content_type="image/jpeg", content_length=1024
+    )
+    assert req.content_length == 1024
+
+
+def test_memory_create_request_media_max_length() -> None:
+    """B-029 — MemoryCreateRequest.media max_length=10."""
+    media = [
+        {"storage_path": f"memories/couple/{i}.jpg", "media_type": "photo"}
+        for i in range(11)
+    ]
+    with pytest.raises(ValidationError):
+        MemoryCreateRequest(media=media)
+    # 10 sınır içinde
+    MemoryCreateRequest(media=media[:10])
+
+
+def test_storage_path_regex_rejects_bad_bucket() -> None:
+    """B-032 — storage_path bucket prefix whitelist."""
+    from app.schemas.memory import MemoryMediaInput
+
+    # Geçerli bucket
+    MemoryMediaInput(storage_path="memories/uuid/file.jpg", media_type="photo")
+    # Yanlış bucket
+    with pytest.raises(ValidationError):
+        MemoryMediaInput(storage_path="random/uuid/file.jpg", media_type="photo")
+    # Path traversal
+    with pytest.raises(ValidationError):
+        MemoryMediaInput(storage_path="memories/../etc/passwd", media_type="photo")
+
+
+def test_avatar_url_validation() -> None:
+    """B-031 — avatar_url http(s):// formatı zorunlu."""
+    # Geçerli
+    ProfileUpdateRequest(avatar_url="https://cdn.example.com/avatar.jpg")
+    # Düz text → reddedilir
+    with pytest.raises(ValidationError):
+        ProfileUpdateRequest(avatar_url="not a url")
+    # None temizleme → kabul
+    req = ProfileUpdateRequest(avatar_url=None)
+    assert req.avatar_url is None
+
+
+# ---------------------------------------------------------------------------
+# Paket 6a — Backend bug-hunt teyit testleri
+# ---------------------------------------------------------------------------
+
+
+def test_relationship_counter_with_leap_year() -> None:
+    """H2 — `delta.days // 365` artık yıllarda bir gün yutardı; tam-yıl
+    karşılaştırması doğru olmalı. 2020-02-29 → 2025-02-28: 4 yıl, 5 değil
+    (Şubat 29 henüz doluk göstermiyor)."""
+    from app.services.store import relationship_years as _rel_years
+
+    assert _rel_years(date(2020, 2, 29), date(2025, 2, 28)) == 4
+    # Tam 5 yıl: 2020-02-29 → 2025-03-01 → 5 yıl.
+    assert _rel_years(date(2020, 2, 29), date(2025, 3, 1)) == 5
+    # Tam 4 yıl: 2020-02-29 → 2024-02-29 (leap day kendi yıl dönümü) → 4.
+    assert _rel_years(date(2020, 2, 29), date(2024, 2, 29)) == 4
+
+
+# ---- F5: Account deletion ---------------------------------------------------
+
+
+def test_delete_account_archives_couple_first(store: InMemoryStore) -> None:
+    """F5 — Aktif couple varken self-delete: önce couple arşivlenir
+    (status=archived, her iki üyenin left_at'i set), sonra profil silinir.
+    Partner için couple verisi (archived) erişilebilir kalır."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    assert couple_id is not None
+
+    store.delete_account("alice")
+
+    # Couple archived; her iki üyenin left_at'i set.
+    couple = store.couples[couple_id]
+    assert couple["status"] == "archived"
+    memberships = couple["memberships"]
+    assert memberships["alice"]["left_at"] is not None
+    assert memberships["bob"]["left_at"] is not None
+    # Alice profil silindi.
+    assert "alice" not in store.profiles
+
+
+def test_delete_account_removes_profile_and_memories(store: InMemoryStore) -> None:
+    """F5 — Kullanıcının yazdığı tüm anılar silinir; profili silinir."""
+    bootstrap_couple(store)
+    alice_memory = store.create_memory("alice", {"text": "Alice'in anısı", "media": []})
+    bob_memory = store.create_memory("bob", {"text": "Bob'un anısı", "media": []})
+
+    store.delete_account("alice")
+
+    assert "alice" not in store.profiles
+    assert alice_memory["id"] not in store.memories
+    # Bob'un anısı duruyor (yazarı Bob).
+    assert bob_memory["id"] in store.memories
+
+
+def test_delete_account_orphan_when_no_couple(store: InMemoryStore) -> None:
+    """F5 — Solo kullanıcı (aktif couple yok) doğrudan profilini siler."""
+    store.ensure_profile("solo", "solo@example.com", "Solo")
+    memory = store.create_memory("solo", {"text": "tek başına", "media": []})
+    assert memory["couple_id"] is None
+
+    store.delete_account("solo")
+    assert "solo" not in store.profiles
+    assert memory["id"] not in store.memories
+
+
+def test_delete_account_unknown_user_raises_404(store: InMemoryStore) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        store.delete_account("does-not-exist")
+    assert exc_info.value.status_code == 404
+
+
+def test_delete_account_removes_devices_and_invites(store: InMemoryStore) -> None:
+    """F5 — Push token ve oluşturulmuş davetler de silinir."""
+    bootstrap_profiles(store)
+    store.register_device(
+        "alice",
+        {"token": "ExponentPushToken[abcdef0123456789]", "platform": "ios"},
+    )
+    invite = store.create_pair_invite("alice", "bob@example.com")
+    assert invite["id"] in store.invites
+
+    store.delete_account("alice")
+    assert "alice" not in store.devices
+    assert invite["id"] not in store.invites
+
+
+# ---- C4: Capsule edit + delete ----------------------------------------------
+
+
+def _future_open_at(hours: int = 2) -> datetime:
+    return datetime.now(timezone.utc) + timedelta(hours=hours)
+
+
+def test_update_locked_capsule_succeeds(store: InMemoryStore) -> None:
+    """C4 — Locked kapsülün title/open_at güncellenebilir."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Eski başlık",
+            "payload": "gizli mesajım",
+            "open_at": _future_open_at(2),
+            "media_path": None,
+        },
+    )
+    new_open_at = _future_open_at(72)
+    updated = store.update_future_capsule(
+        "alice",
+        capsule["id"],
+        {"title": "Yeni başlık", "open_at": new_open_at},
+    )
+    assert updated["title"] == "Yeni başlık"
+    assert updated["open_at"] == new_open_at
+    # status hâlâ locked (open_at ileride).
+    assert updated["status"] == "locked"
+
+
+def test_update_available_capsule_409(store: InMemoryStore) -> None:
+    """C4 — open_at geçmişte (available durumu) → 409."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Yakın kapsül",
+            "payload": "kısa mesaj",
+            "open_at": _future_open_at(2),
+            "media_path": None,
+        },
+    )
+    # Open_at'ı manuel geçmişe çek (available simülasyonu).
+    store.future_capsules[capsule["id"]]["open_at"] = utcnow() - timedelta(minutes=1)
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_future_capsule("alice", capsule["id"], {"title": "Yeni"})
+    assert exc_info.value.status_code == 409
+    assert "düzenlenemez" in exc_info.value.detail
+
+
+def test_update_opened_capsule_409(store: InMemoryStore) -> None:
+    """C4 — Kapsül açıldıktan sonra düzenlenemez."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Açılacak",
+            "payload": "ortaya çıkmış",
+            "open_at": _future_open_at(2),
+            "media_path": None,
+        },
+    )
+    # Açılma zamanına çek + unlock.
+    store.future_capsules[capsule["id"]]["open_at"] = utcnow() - timedelta(minutes=1)
+    store.unlock_future_capsule("alice", capsule["id"])
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_future_capsule("alice", capsule["id"], {"title": "Yeni"})
+    assert exc_info.value.status_code == 409
+
+
+def test_delete_locked_capsule_succeeds(store: InMemoryStore) -> None:
+    """C4 — Locked kapsül silinebilir."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Silinecek",
+            "payload": "silinecek mesaj",
+            "open_at": _future_open_at(2),
+            "media_path": None,
+        },
+    )
+    store.delete_future_capsule("alice", capsule["id"])
+    assert capsule["id"] not in store.future_capsules
+
+
+def test_delete_opened_capsule_409(store: InMemoryStore) -> None:
+    """C4 — Açılmış kapsül silinemez."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Korunan",
+            "payload": "açılmış mesaj",
+            "open_at": _future_open_at(2),
+            "media_path": None,
+        },
+    )
+    store.future_capsules[capsule["id"]]["open_at"] = utcnow() - timedelta(minutes=1)
+    store.unlock_future_capsule("alice", capsule["id"])
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.delete_future_capsule("alice", capsule["id"])
+    assert exc_info.value.status_code == 409
+    assert "silinemez" in exc_info.value.detail
+
+
+def test_update_capsule_extra_field_rejected() -> None:
+    """C4 — FutureCapsuleUpdateRequest extra=forbid."""
+    from app.schemas.engagement import FutureCapsuleUpdateRequest
+
+    with pytest.raises(ValidationError):
+        FutureCapsuleUpdateRequest(title="ok", status="opened")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        FutureCapsuleUpdateRequest(payload="forbidden")  # type: ignore[call-arg]
+
+
+def test_update_capsule_404_for_unknown(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_future_capsule("alice", "no-such-id", {"title": "x"})
+    assert exc_info.value.status_code == 404
+
+
+def test_update_capsule_cross_couple_403(store: InMemoryStore) -> None:
+    """C4 — Başka couple'ın kapsülünü düzenlenemez."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Alice'in kapsülü",
+            "payload": "couple içi",
+            "open_at": _future_open_at(2),
+            "media_path": None,
+        },
+    )
+    store.ensure_profile("carol", "carol@example.com", "Carol")
+    store.ensure_profile("dave", "dave@example.com", "Dave")
+    other_invite = store.create_pair_invite("carol", "dave@example.com")
+    store.redeem_pair_invite("dave", other_invite["code"])
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_future_capsule("carol", capsule["id"], {"title": "hack"})
+    assert exc_info.value.status_code == 403
+
+
+def test_update_locked_capsule_empty_payload_rejected(store: InMemoryStore) -> None:
+    """C4 — J1 parite: boş PATCH 400."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Boş PATCH",
+            "payload": "test mesaj",
+            "open_at": _future_open_at(2),
+            "media_path": None,
+        },
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_future_capsule("alice", capsule["id"], {})
+    assert exc_info.value.status_code == 400
+
+
+# ---- A9: Comment delete -----------------------------------------------------
+
+
+def test_delete_comment_by_author_succeeds(store: InMemoryStore) -> None:
+    """A9 — Yorum yazarı kendi yorumunu silebilir."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "ortak anı", "media": []})
+    comment = store.add_comment("bob", memory["id"], "güzel anı")
+    assert comment["id"] in [c["id"] for c in memory["comments"]]
+
+    store.delete_memory_comment("bob", memory["id"], comment["id"])
+
+    remaining = store.memories[memory["id"]]["comments"]
+    assert all(c["id"] != comment["id"] for c in remaining)
+
+
+def test_delete_comment_by_partner_403(store: InMemoryStore) -> None:
+    """A9 — Yorum yazarı olmayan couple üyesi silemez."""
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "ortak anı", "media": []})
+    comment = store.add_comment("bob", memory["id"], "güzel anı")
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.delete_memory_comment("alice", memory["id"], comment["id"])
+    assert exc_info.value.status_code == 403
+    assert "sadece yazan kişi silebilir" in exc_info.value.detail
+
+
+def test_delete_comment_404_for_unknown_id(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    memory = store.create_memory("alice", {"text": "ortak anı", "media": []})
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.delete_memory_comment("alice", memory["id"], "missing-comment-id")
+    assert exc_info.value.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# İlişki sayacı — takvim bazlı yıl/ay/gün ayrıştırması (relationship_breakdown)
+# ---------------------------------------------------------------------------
+
+
+def test_relationship_breakdown_exact_anniversary() -> None:
+    """Tam yıl dönümü gününde months=0, days=0 olmalı."""
+    assert relationship_breakdown(date(2020, 5, 10), date(2023, 5, 10)) == (3, 0, 0)
+    assert relationship_breakdown(date(2020, 5, 10), date(2021, 5, 10)) == (1, 0, 0)
+
+
+def test_relationship_breakdown_mid_month_borrow() -> None:
+    """Gün borcu: now.day < start.day ise önceki ayın gün sayısı kadar borç alınır."""
+    # 2024-01-20 + 1 ay = 2024-02-20; +19 gün = 2024-03-10 (Şubat 2024 = 29 gün).
+    assert relationship_breakdown(date(2024, 1, 20), date(2024, 3, 10)) == (0, 1, 19)
+    # Leap olmayan yıl: 2023-01-20 + 1 ay = 2023-02-20; +18 gün = 2023-03-10 (Şubat = 28).
+    assert relationship_breakdown(date(2023, 1, 20), date(2023, 3, 10)) == (0, 1, 18)
+
+
+def test_relationship_breakdown_leap_day_start() -> None:
+    """Şubat 29 başlangıcı: yıl dönümü leap olmayan yıllarda Mart 1'de dolar."""
+    # Şubat 28: yıl henüz dolmadı (relationship_years ile tutarlı).
+    assert relationship_breakdown(date(2024, 2, 29), date(2025, 2, 28)) == (0, 11, 30)
+    # Mart 1: 1 yıl + 1 gün — dateutil paritesi: Şubat 29 + 12 ay leap olmayan
+    # yılda Şubat 28'e clamp'lenir, Mart 1 onun 1 gün sonrasıdır. (Negatif gün
+    # fix'i öncesinde (1, 0, 0) idi.)
+    assert relationship_breakdown(date(2024, 2, 29), date(2025, 3, 1)) == (1, 0, 1)
+    # Leap day → leap day: tam 4 yıl.
+    assert relationship_breakdown(date(2024, 2, 29), date(2028, 2, 29)) == (4, 0, 0)
+
+
+def test_relationship_breakdown_month_end_start_no_negative_days() -> None:
+    """YÜKSEK fix — başlangıç günü (29/30/31) önceki ayda yoksa gün borcu
+    negatife düşüyordu: (2024-01-31 → 2024-03-01) eski kodda (0, 1, -1) idi.
+    Clamp ile dateutil paritesi sağlanır."""
+    assert relationship_breakdown(date(2024, 1, 31), date(2024, 3, 1)) == (0, 1, 1)
+    assert relationship_breakdown(date(2023, 12, 31), date(2026, 3, 1)) == (2, 2, 1)
+
+
+def test_relationship_breakdown_month_end_matrix() -> None:
+    """Ay sonu başlangıçları (29/30/31) × Şubat sonu / Mart 1 / Mart 2,
+    leap (2024) ve leap olmayan (2023) yıllar. Gün hiçbir hücrede negatif değil."""
+    # Leap yıl: Şubat 2024 = 29 gün, önceki ay Ocak = 31 gün.
+    assert relationship_breakdown(date(2024, 1, 29), date(2024, 2, 29)) == (0, 1, 0)
+    assert relationship_breakdown(date(2024, 1, 29), date(2024, 3, 1)) == (0, 1, 1)
+    assert relationship_breakdown(date(2024, 1, 29), date(2024, 3, 2)) == (0, 1, 2)
+    assert relationship_breakdown(date(2024, 1, 30), date(2024, 2, 29)) == (0, 0, 30)
+    assert relationship_breakdown(date(2024, 1, 30), date(2024, 3, 1)) == (0, 1, 1)
+    assert relationship_breakdown(date(2024, 1, 30), date(2024, 3, 2)) == (0, 1, 2)
+    assert relationship_breakdown(date(2024, 1, 31), date(2024, 2, 29)) == (0, 0, 29)
+    assert relationship_breakdown(date(2024, 1, 31), date(2024, 3, 1)) == (0, 1, 1)
+    assert relationship_breakdown(date(2024, 1, 31), date(2024, 3, 2)) == (0, 1, 2)
+    # Leap olmayan yıl: Şubat 2023 = 28 gün.
+    assert relationship_breakdown(date(2023, 1, 29), date(2023, 2, 28)) == (0, 0, 30)
+    assert relationship_breakdown(date(2023, 1, 29), date(2023, 3, 1)) == (0, 1, 1)
+    assert relationship_breakdown(date(2023, 1, 29), date(2023, 3, 2)) == (0, 1, 2)
+    assert relationship_breakdown(date(2023, 1, 30), date(2023, 2, 28)) == (0, 0, 29)
+    assert relationship_breakdown(date(2023, 1, 30), date(2023, 3, 1)) == (0, 1, 1)
+    assert relationship_breakdown(date(2023, 1, 30), date(2023, 3, 2)) == (0, 1, 2)
+    assert relationship_breakdown(date(2023, 1, 31), date(2023, 2, 28)) == (0, 0, 28)
+    assert relationship_breakdown(date(2023, 1, 31), date(2023, 3, 1)) == (0, 1, 1)
+    assert relationship_breakdown(date(2023, 1, 31), date(2023, 3, 2)) == (0, 1, 2)
+
+
+def test_relationship_breakdown_invariants_sweep() -> None:
+    """Geniş tarama: gün ASLA negatif olamaz. Tüm başlangıç günleri (1-31, ay
+    sonları dahil) × çok sayıda offset için 0 <= days < 31 ve 0 <= months < 12;
+    bileşenler toplam geçen günle kaba sınır içinde tutarlı olmalı."""
+    offsets = list(range(1, 64)) + [364, 365, 366, 400, 730, 925, 1461]
+    for year in (2023, 2024):
+        for month in (1, 2, 6, 7, 12):
+            last_day = calendar.monthrange(year, month)[1]
+            for day in range(1, last_day + 1):
+                start = date(year, month, day)
+                for offset in offsets:
+                    today = start + timedelta(days=offset)
+                    years, months, days = relationship_breakdown(start, today)
+                    label = f"start={start} today={today} → ({years},{months},{days})"
+                    assert years >= 0, label
+                    assert 0 <= months < 12, label
+                    assert 0 <= days < 31, label
+                    # Kaba yeniden-kurulum sınırı: yıl 365-366, ay 28-31 gün.
+                    assert years * 365 + months * 28 + days <= offset, label
+                    assert offset <= years * 366 + months * 31 + days, label
+
+
+def test_relationship_breakdown_start_equals_today() -> None:
+    """Başlangıç == bugün → tüm bileşenler sıfır."""
+    today = date(2026, 6, 6)
+    assert relationship_breakdown(today, today) == (0, 0, 0)
+
+
+def test_build_relationship_counter_start_equals_today_all_zeros() -> None:
+    """Sayaç ilk gün: years/months/days/total_days=0, hours sadece geçen saat."""
+    now = datetime(2026, 6, 6, 15, 30, tzinfo=timezone.utc)
+    counter = build_relationship_counter(date(2026, 6, 6), now)
+    assert (counter.years, counter.months, counter.days) == (0, 0, 0)
+    assert counter.total_days == 0
+    assert counter.hours == 15
+
+
+def test_relationship_counter_925_days_regression(store: InMemoryStore) -> None:
+    """Regresyon: eski bug'da days=925 gösteriliyordu ("2 yıl 925 gün").
+    Yeni kontrat: total_days=925, days yıl/ay sonrası kalan gün (<31)."""
+    bootstrap_couple(store)
+    start = utcnow().date() - timedelta(days=925)
+    store.update_couple("alice", {"relationship_start_date": start})
+
+    counter = store.build_dashboard("alice")["relationship_counter"]
+    assert counter is not None
+    assert counter.total_days == 925
+    assert counter.years == 2
+    assert 0 <= counter.months <= 11
+    assert counter.days < 31
+    assert counter.hours >= 925 * 24
+
+
+def test_relationship_breakdown_walk_back_invariant() -> None:
+    """Bugünden gün→ay→yıl geriye yürüyünce başlangıç tarihine dönülmeli.
+    Ay sonu (29-31) başlangıçlarında clamp nedeniyle birebir round-trip
+    matematiksel olarak garanti değildir (örn. 2024-01-31 → 2024-03-01 = (0,1,1),
+    geri yürüyüş 01-29'a iner); o bölge `test_relationship_breakdown_invariants_sweep`
+    ile kapsanır. Bu yüzden burada start.day <= 28 seçilir."""
+
+    def _minus_months(value: date, months: int) -> date:
+        index = value.year * 12 + (value.month - 1) - months
+        year, month_zero_based = divmod(index, 12)
+        return date(year, month_zero_based + 1, value.day)
+
+    starts = [date(2020, 1, 1), date(2021, 6, 15), date(2022, 11, 28), date(2024, 2, 28)]
+    offsets = [0, 1, 27, 59, 100, 365, 366, 400, 925, 1461]
+    for start in starts:
+        for offset in offsets:
+            today = start + timedelta(days=offset)
+            years, months, days = relationship_breakdown(start, today)
+            walked = _minus_months(today - timedelta(days=days), months)
+            walked = walked.replace(year=walked.year - years)
+            assert walked == start, f"start={start} today={today} → ({years},{months},{days})"
+
+
+# ---------------------------------------------------------------------------
+# Anı medyası — deterministik sıralama
+# ---------------------------------------------------------------------------
+
+
+def test_memory_media_preserves_insertion_order(store: InMemoryStore) -> None:
+    """InMemoryStore medyayı ekleniş sırasıyla döndürür (append-only liste).
+    SupabaseStore created_at+id tiebreaker ile okumalar arası deterministik/stabil
+    sıra garanti eder; ancak aynı batch'te eklenen medyalarda sıra tanımsızdır
+    (created_at statement bazlı aynıdır, id uuid'dir) — yükleme sırası garanti edilmez."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    initial_paths = [f"memories/{couple_id}/photo-{i}.jpg" for i in range(3)]
+    memory = store.create_memory(
+        "alice",
+        {
+            "text": "sıralı medya",
+            "media": [{"storage_path": p, "media_type": "photo"} for p in initial_paths],
+        },
+    )
+    appended_paths = [f"memories/{couple_id}/extra-{i}.jpg" for i in range(2)]
+    store.add_memory_media(
+        "alice",
+        memory["id"],
+        [{"storage_path": p, "media_type": "photo"} for p in appended_paths],
+    )
+
+    result = store.get_memory("alice", memory["id"])
+    assert [m["storage_path"] for m in result["media"]] == initial_paths + appended_paths

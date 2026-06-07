@@ -1,53 +1,120 @@
 from __future__ import annotations
 
+import re
+import zoneinfo
 from datetime import datetime
 
-from pydantic import Field
+from pydantic import UUID4, Field, field_validator
 
-from app.schemas.common import APIModel
+from app.schemas.common import APIModel, AuthMode
+
+# B-031: avatar_url Supabase CDN veya https schema'sı bekler. HttpUrl yerine
+# desen kullanıyoruz çünkü tarihsel olarak relative (proxy) URL'leri kabul ettik;
+# defansif minimum: scheme + host benzeri yapı zorunlu.
+_AVATAR_URL_REGEX = re.compile(r"^https?://[^\s<>\"]+$")
 
 
 class SupabaseSessionRequest(APIModel):
     access_token: str | None = None
-    user_id: str | None = None
+    user_id: UUID4 | None = None
     email: str | None = None
     full_name: str | None = None
 
 
 class SessionResponse(APIModel):
-    user_id: str
+    user_id: UUID4
     email: str | None = None
     profile_completed: bool
     created_at: datetime
-    auth_mode: str = "development-fallback"
+    auth_mode: AuthMode = "development-fallback"
 
 
 class ProfileResponse(APIModel):
-    id: str
+    id: UUID4
     email: str | None = None
     full_name: str | None = None
     avatar_url: str | None = None
     timezone: str = "Europe/Istanbul"
     notification_enabled: bool = True
+    notify_nostalgia: bool = True
+    notify_capsules: bool = True
+    notify_memory_activity: bool = True
+    notify_bucket_activity: bool = True
     created_at: datetime
     updated_at: datetime
+
+
+class PublicCoupleMember(APIModel):
+    """D-007 — Partner görünümü için kısıtlanmış profil projeksiyonu.
+
+    `CoupleResponse.members` ve `RestorableCoupleResponse.partner` alanlarında
+    kullanılır. `email`, `notify_*` ve diğer hassas alanlar DAHIL EDİLMEZ
+    (KVKK + privacy). Kullanıcı kendi private bilgisini `/me` üzerinden alır.
+    """
+
+    id: UUID4
+    full_name: str | None = None
+    avatar_url: str | None = None
+    # Partner saat dilimi UX (countdown saatleri vs.) için faydalı, hassas değil.
+    timezone: str | None = None
+    # couple_members.joined_at: bu üyenin couple'a katıldığı an. Profile.created_at
+    # (hesap yaratımı) değildir — sadece couple bağlamı.
+    joined_at: datetime | None = None
 
 
 class ProfileUpdateRequest(APIModel):
     full_name: str | None = Field(default=None, max_length=120)
     avatar_url: str | None = Field(default=None, max_length=500)
     timezone: str | None = Field(default=None, max_length=64)
+
+    @field_validator("avatar_url")
+    @classmethod
+    def _validate_avatar_url(cls, v: str | None) -> str | None:
+        # B-031: max_length tek başına yetersiz; "rm -rf /" gibi serbest text
+        # mobil tarafından img src olarak kullanılırsa hata fırlatır. http(s)://
+        # şemasına sahip URL'leri ve None (temizle) işlemini kabul eder.
+        if v is None:
+            return None
+        if not _AVATAR_URL_REGEX.match(v):
+            raise ValueError("Geçersiz profil resmi adresi.")
+        return v
     notification_enabled: bool | None = None
+    notify_nostalgia: bool | None = None
+    notify_capsules: bool | None = None
+    notify_memory_activity: bool | None = None
+    notify_bucket_activity: bool | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone_iana(cls, v: str | None) -> str | None:
+        # F1: max_length tek başına yetersiz; "Foo/Bar" gibi serbest text
+        # client tarafından her countdown/render'ı bozar. IANA tzdb whitelist'i
+        # ZoneInfo lookup ile doğrulanır.
+        if v is None:
+            return None
+        try:
+            zoneinfo.ZoneInfo(v)
+        except zoneinfo.ZoneInfoNotFoundError as exc:
+            raise ValueError("Geçersiz zaman dilimi.") from exc
+        return v
 
 
 class DeviceTokenRequest(APIModel):
-    token: str = Field(..., min_length=16, max_length=500)
+    # S-013: Expo veya FCM/APNS token formatına uyan whitelist.
+    # - ExponentPushToken[xxx]
+    # - FCM/APNS hex/base64 stiline yakın 20+ karakter alfanumerik (`:`, `_`, `-` dahil)
+    token: str = Field(
+        ...,
+        min_length=16,
+        max_length=500,
+        pattern=r"^(ExponentPushToken\[[A-Za-z0-9_\-]+\]|[A-Za-z0-9:_\-]{20,500})$",
+    )
     platform: str = Field(..., pattern="^(ios|android|web)$")
     app_version: str | None = Field(default=None, max_length=32)
 
 
 class DeviceTokenResponse(APIModel):
-    id: str
+    id: UUID4
     token: str
     platform: str
     app_version: str | None = None
