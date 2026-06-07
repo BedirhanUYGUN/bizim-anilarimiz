@@ -8,7 +8,7 @@ import Animated, {
 } from "react-native-reanimated";
 import Svg, { Circle } from "react-native-svg";
 
-import { colors } from "../../constants/theme";
+import { useTheme } from "../../context/ThemeContext";
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
@@ -26,11 +26,14 @@ export function AnimatedProgressRing({
   progress,
   size = 64,
   strokeWidth = 6,
-  color = colors.primary,
-  backgroundColor = colors.border,
+  color,
+  backgroundColor,
   duration = 1000,
   children,
 }: AnimatedProgressRingProps) {
+  const { colors } = useTheme();
+  const ringColor = color ?? colors.primary;
+  const ringBackground = backgroundColor ?? colors.border;
   const animatedProgress = useSharedValue(0);
 
   const radius = (size - strokeWidth) / 2;
@@ -55,7 +58,7 @@ export function AnimatedProgressRing({
           cx={center}
           cy={center}
           r={radius}
-          stroke={backgroundColor}
+          stroke={ringBackground}
           strokeWidth={strokeWidth}
           fill="none"
         />
@@ -63,7 +66,7 @@ export function AnimatedProgressRing({
           cx={center}
           cy={center}
           r={radius}
-          stroke={color}
+          stroke={ringColor}
           strokeWidth={strokeWidth}
           fill="none"
           strokeDasharray={[circumference]}

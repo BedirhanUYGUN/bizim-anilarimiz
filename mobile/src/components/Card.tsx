@@ -1,7 +1,9 @@
 import { type PropsWithChildren } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 
-import { colors, radius, shadows, spacing } from "../constants/theme";
+import type { Palette } from "../constants/theme";
+import { radius, shadows, spacing } from "../constants/theme";
+import { useThemedStyles } from "../context/ThemeContext";
 
 type CardVariant = "flat" | "elevated" | "bordered";
 type CardSize = "sm" | "md" | "lg";
@@ -24,6 +26,7 @@ export function Card({
   style,
   children,
 }: CardProps) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View
       style={[
@@ -39,12 +42,15 @@ export function Card({
   );
 }
 
-const styles = StyleSheet.create({
-  base: {
-    backgroundColor: colors.surface,
-  },
-  bordered: {
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-});
+const makeStyles = (t: Palette) => {
+  const { colors } = t;
+  return StyleSheet.create({
+    base: {
+      backgroundColor: colors.surface,
+    },
+    bordered: {
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+  });
+};

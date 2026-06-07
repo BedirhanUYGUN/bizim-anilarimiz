@@ -11,6 +11,8 @@ type Props = PressableProps & {
   children?: ReactNode;
 };
 
+const AnimatedPressableBase = Animated.createAnimatedComponent(Pressable);
+
 function triggerHaptic(type: HapticType) {
   switch (type) {
     case "light":
@@ -26,7 +28,18 @@ function triggerHaptic(type: HapticType) {
 }
 
 export const HapticPressable = forwardRef<View, Props>(function HapticPressable(
-  { haptic = "light", scale = 0.97, disabled, onPressIn, onPressOut, onPress, style, children, ...rest },
+  {
+    haptic = "light",
+    scale = 0.97,
+    disabled,
+    onPressIn,
+    onPressOut,
+    onPress,
+    style,
+    children,
+    accessibilityRole = "button",
+    ...rest
+  },
   ref,
 ) {
   const scaleVal = useSharedValue(1);
@@ -61,17 +74,17 @@ export const HapticPressable = forwardRef<View, Props>(function HapticPressable(
   );
 
   return (
-    <Animated.View ref={ref} style={animStyle}>
-      <Pressable
-        style={style}
-        disabled={disabled}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
-        onPress={handlePress}
-        {...rest}
-      >
-        {children}
-      </Pressable>
-    </Animated.View>
+    <AnimatedPressableBase
+      ref={ref as never}
+      style={[style, animStyle]}
+      disabled={disabled}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      onPress={handlePress}
+      accessibilityRole={accessibilityRole}
+      {...rest}
+    >
+      {children}
+    </AnimatedPressableBase>
   );
 });

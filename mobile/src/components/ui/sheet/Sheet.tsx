@@ -9,7 +9,9 @@ import {
 import type { BottomSheetModalMethods } from "@gorhom/bottom-sheet/lib/typescript/types";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { colors, radius, spacing, zIndex } from "../../../constants/theme";
+import type { Palette } from "../../../constants/theme";
+import { radius, spacing, zIndex } from "../../../constants/theme";
+import { useThemedStyles } from "../../../context/ThemeContext";
 import { IconButton } from "../IconButton";
 
 type SheetProps = {
@@ -21,10 +23,24 @@ type SheetProps = {
 };
 
 function SheetHeader({ title, onClose }: { title?: string; onClose: () => void }) {
+  const styles = useThemedStyles(makeHeaderStyles);
   return (
-    <View style={headerStyles.row}>
-      {title ? <Text style={headerStyles.title}>{title}</Text> : <View style={headerStyles.spacer} />}
-      <IconButton icon="close" size="sm" variant="ghost" tone="neutral" onPress={onClose} />
+    <View style={styles.row}>
+      {title ? (
+        <Text style={styles.title} accessibilityRole="header">
+          {title}
+        </Text>
+      ) : (
+        <View style={styles.spacer} />
+      )}
+      <IconButton
+        icon="close"
+        size="sm"
+        variant="ghost"
+        tone="neutral"
+        onPress={onClose}
+        accessibilityLabel="Kapat"
+      />
     </View>
   );
 }
@@ -34,14 +50,19 @@ function SheetBody({ children }: { children?: ReactNode }) {
 }
 
 function SheetFooter({ children }: { children?: ReactNode }) {
-  return <View style={footerStyles.footer}>{children}</View>;
+  const styles = useThemedStyles(makeFooterStyles);
+  return <View style={styles.footer}>{children}</View>;
 }
 
 function SheetBackdrop(props: BottomSheetBackdropProps) {
   return <BottomSheetBackdrop {...props} appearsOnIndex={0} disappearsOnIndex={-1} />;
 }
 
-function SheetBase({ isOpen, onClose, snapPoints = ["50%"], title, children }: SheetProps, _ref: React.Ref<unknown>) {
+function SheetBase(
+  { isOpen, onClose, snapPoints = ["50%"], title, children }: SheetProps,
+  _ref: React.Ref<unknown>,
+) {
+  const styles = useThemedStyles(makeStyles);
   const modalRef = useRef<BottomSheetModalMethods>(null);
   const insets = useSafeAreaInsets();
 
@@ -67,10 +88,7 @@ function SheetBase({ isOpen, onClose, snapPoints = ["50%"], title, children }: S
       handleIndicatorStyle={styles.handle}
     >
       <BottomSheetView
-        style={[
-          styles.contentContainer,
-          { paddingBottom: spacing.lg + insets.bottom },
-        ]}
+        style={[styles.contentContainer, { paddingBottom: spacing.lg + insets.bottom }]}
       >
         {title ? <SheetHeader title={title} onClose={onClose} /> : null}
         {children}
@@ -87,39 +105,45 @@ export const Sheet = Object.assign(SheetForwarded, {
   Footer: SheetFooter,
 });
 
-const styles = StyleSheet.create({
-  background: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.md,
-    borderTopRightRadius: radius.md,
-  },
-  handle: {
-    backgroundColor: colors.border,
-    width: 40,
-  },
-  contentContainer: {
-    paddingBottom: spacing.lg,
-    zIndex: zIndex.sheet,
-  },
-});
+const makeStyles = (t: Palette) => {
+  const { colors } = t;
+  return StyleSheet.create({
+    background: {
+      backgroundColor: colors.surface,
+      borderTopLeftRadius: radius.md,
+      borderTopRightRadius: radius.md,
+    },
+    handle: {
+      backgroundColor: colors.border,
+      width: 40,
+    },
+    contentContainer: {
+      paddingBottom: spacing.lg,
+      zIndex: zIndex.sheet,
+    },
+  });
+};
 
-const headerStyles = StyleSheet.create({
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: spacing.base,
-    paddingVertical: spacing.sm,
-  },
-  title: {
-    fontSize: 17,
-    fontWeight: "700",
-    color: colors.text,
-  },
-  spacer: {
-    flex: 1,
-  },
-});
+const makeHeaderStyles = (t: Palette) => {
+  const { colors } = t;
+  return StyleSheet.create({
+    row: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: spacing.base,
+      paddingVertical: spacing.sm,
+    },
+    title: {
+      fontSize: 17,
+      fontWeight: "700",
+      color: colors.text,
+    },
+    spacer: {
+      flex: 1,
+    },
+  });
+};
 
 const bodyStyles = StyleSheet.create({
   body: {
@@ -128,12 +152,15 @@ const bodyStyles = StyleSheet.create({
   },
 });
 
-const footerStyles = StyleSheet.create({
-  footer: {
-    paddingHorizontal: spacing.base,
-    paddingTop: spacing.sm,
-    gap: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-  },
-});
+const makeFooterStyles = (t: Palette) => {
+  const { colors } = t;
+  return StyleSheet.create({
+    footer: {
+      paddingHorizontal: spacing.base,
+      paddingTop: spacing.sm,
+      gap: spacing.sm,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+    },
+  });
+};

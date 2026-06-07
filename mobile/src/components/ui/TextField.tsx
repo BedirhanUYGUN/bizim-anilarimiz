@@ -3,7 +3,9 @@ import { StyleSheet, Text, TextInput, type TextInputProps, View } from "react-na
 import { Ionicons } from "@expo/vector-icons";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 
-import { colors, motion, radius, spacing } from "../../constants/theme";
+import type { Palette } from "../../constants/theme";
+import { motion, radius, spacing } from "../../constants/theme";
+import { useTheme, useThemedStyles } from "../../context/ThemeContext";
 
 type Props = {
   value: string;
@@ -18,6 +20,9 @@ type Props = {
   autoCapitalize?: TextInputProps["autoCapitalize"];
   autoCorrect?: boolean;
   editable?: boolean;
+  maxLength?: number;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
 };
 
 export function TextField({
@@ -33,7 +38,12 @@ export function TextField({
   autoCapitalize,
   autoCorrect,
   editable = true,
+  maxLength,
+  accessibilityLabel,
+  accessibilityHint,
 }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
   const [focused, setFocused] = useState(false);
   const borderAnim = useSharedValue(0);
 
@@ -58,9 +68,16 @@ export function TextField({
   return (
     <View style={styles.wrapper}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
-      <Animated.View style={[styles.inputContainer, animBorderStyle, error ? styles.errorBorder : null]}>
+      <Animated.View
+        style={[styles.inputContainer, animBorderStyle, error ? styles.errorBorder : null]}
+      >
         {icon ? (
-          <Ionicons name={icon} size={18} color={focused ? colors.primary : colors.muted} style={styles.icon} />
+          <Ionicons
+            name={icon}
+            size={18}
+            color={focused ? colors.primary : colors.muted}
+            style={styles.icon}
+          />
         ) : null}
         <TextInput
           style={[styles.input, multiline && styles.multiline, icon && styles.inputWithIcon]}
@@ -74,57 +91,67 @@ export function TextField({
           autoCorrect={autoCorrect}
           multiline={multiline}
           editable={editable}
+          maxLength={maxLength}
           onFocus={handleFocus}
           onBlur={handleBlur}
           textAlignVertical={multiline ? "top" : "center"}
+          accessibilityLabel={accessibilityLabel ?? label}
+          accessibilityHint={accessibilityHint}
         />
       </Animated.View>
-      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+      {error ? (
+        <Text style={styles.errorText} accessibilityLiveRegion="polite">
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  wrapper: {
-    gap: spacing.xs,
-  },
-  label: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: colors.text,
-    marginBottom: 2,
-  },
-  inputContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.sm,
-    backgroundColor: "#fff",
-  },
-  errorBorder: {
-    borderColor: colors.errorBorder,
-  },
-  icon: {
-    marginLeft: spacing.md,
-  },
-  input: {
-    flex: 1,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 13,
-    color: colors.text,
-    fontSize: 15,
-  },
-  inputWithIcon: {
-    paddingLeft: spacing.sm,
-  },
-  multiline: {
-    minHeight: 80,
-    textAlignVertical: "top",
-  },
-  errorText: {
-    fontSize: 12,
-    color: "#b42318",
-    fontWeight: "600",
-  },
-});
+const makeStyles = (t: Palette) => {
+  const { colors } = t;
+  return StyleSheet.create({
+    wrapper: {
+      gap: spacing.xs,
+    },
+    label: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.text,
+      marginBottom: 2,
+    },
+    inputContainer: {
+      flexDirection: "row",
+      alignItems: "center",
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radius.sm,
+      backgroundColor: colors.surface,
+    },
+    errorBorder: {
+      borderColor: colors.errorBorder,
+    },
+    icon: {
+      marginLeft: spacing.md,
+    },
+    input: {
+      flex: 1,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 13,
+      color: colors.text,
+      fontSize: 15,
+    },
+    inputWithIcon: {
+      paddingLeft: spacing.sm,
+    },
+    multiline: {
+      minHeight: 80,
+      textAlignVertical: "top",
+    },
+    errorText: {
+      fontSize: 12,
+      color: "#b42318",
+      fontWeight: "600",
+    },
+  });
+};

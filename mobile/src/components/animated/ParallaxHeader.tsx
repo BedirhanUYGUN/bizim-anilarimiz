@@ -6,7 +6,8 @@ import Animated, {
   useAnimatedStyle,
 } from "react-native-reanimated";
 
-import { colors } from "../../constants/theme";
+import type { Palette } from "../../constants/theme";
+import { useThemedStyles } from "../../context/ThemeContext";
 
 type ParallaxHeaderProps = {
   title: string;
@@ -21,6 +22,7 @@ export function ParallaxHeader({
   height = 80,
   style,
 }: ParallaxHeaderProps) {
+  const styles = useThemedStyles(makeStyles);
   const animatedContainerStyle = useAnimatedStyle(() => ({
     transform: [
       {
@@ -32,12 +34,7 @@ export function ParallaxHeader({
         ),
       },
     ],
-    opacity: interpolate(
-      scrollY.value,
-      [0, height],
-      [1, 0],
-      Extrapolation.CLAMP,
-    ),
+    opacity: interpolate(scrollY.value, [0, height], [1, 0], Extrapolation.CLAMP),
   }));
 
   const animatedTextStyle = useAnimatedStyle(() => ({
@@ -57,22 +54,25 @@ export function ParallaxHeader({
     <Animated.View
       style={[styles.container, { height }, animatedContainerStyle, style]}
     >
-      <Animated.Text style={[styles.title, animatedTextStyle]}>
+      <Animated.Text style={[styles.title, animatedTextStyle]} accessibilityRole="header">
         {title}
       </Animated.Text>
     </Animated.View>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: "700",
-    color: colors.text,
-    textAlign: "center",
-  },
-});
+const makeStyles = (t: Palette) => {
+  const { colors } = t;
+  return StyleSheet.create({
+    container: {
+      justifyContent: "center",
+      alignItems: "center",
+    },
+    title: {
+      fontSize: 22,
+      fontWeight: "700",
+      color: colors.text,
+      textAlign: "center",
+    },
+  });
+};

@@ -13,12 +13,10 @@ import Animated, {
 } from "react-native-reanimated";
 import { Svg, Path } from "react-native-svg";
 
-import { colors } from "../../constants/theme";
+import { useTheme } from "../../context/ThemeContext";
 
 const HEART_PATH =
   "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z";
-
-const PALETTE = [colors.primary, colors.heartPink, colors.accent, colors.border];
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -30,13 +28,13 @@ type HeartConfig = {
   initialDelay: number;
 };
 
-function generateHeartConfigs(count: number): HeartConfig[] {
+function generateHeartConfigs(count: number, palette: string[]): HeartConfig[] {
   const configs: HeartConfig[] = [];
   for (let i = 0; i < count; i++) {
     configs.push({
       startX: (0.05 + Math.random() * 0.9) * SCREEN_WIDTH,
       size: 10 + Math.random() * 12,
-      color: PALETTE[i % PALETTE.length],
+      color: palette[i % palette.length],
       duration: 6000 + Math.random() * 6000,
       initialDelay: Math.random() * 4000,
     });
@@ -125,7 +123,12 @@ function FloatingHeartsInner({
   maxOpacity = 0.12,
   style,
 }: FloatingHeartsProps) {
-  const configs = useMemo(() => generateHeartConfigs(count), [count]);
+  const { colors } = useTheme();
+  const palette = useMemo(
+    () => [colors.primary, colors.heartPink, colors.accent, colors.border],
+    [colors],
+  );
+  const configs = useMemo(() => generateHeartConfigs(count, palette), [count, palette]);
 
   const containerHeight = useMemo(() => {
     return Dimensions.get("window").height;

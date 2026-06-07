@@ -1,6 +1,8 @@
 import { StyleSheet, Text, View } from "react-native";
 
-import { colors, spacing } from "../../constants/theme";
+import type { Palette } from "../../constants/theme";
+import { spacing } from "../../constants/theme";
+import { useThemedStyles } from "../../context/ThemeContext";
 
 type Props = {
   inset?: boolean;
@@ -8,6 +10,7 @@ type Props = {
 };
 
 export function Divider({ inset = false, label }: Props) {
+  const styles = useThemedStyles(makeStyles);
   if (label) {
     return (
       <View style={styles.labelRow}>
@@ -18,32 +21,33 @@ export function Divider({ inset = false, label }: Props) {
     );
   }
 
-  return (
-    <View style={[styles.line, styles.full, inset && styles.inset]} />
-  );
+  return <View style={[styles.line, styles.full, inset && styles.inset]} />;
 }
 
-const styles = StyleSheet.create({
-  full: {
-    width: "100%",
-  },
-  line: {
-    flex: 1,
-    height: 1,
-    backgroundColor: colors.border,
-  },
-  inset: {
-    marginHorizontal: spacing.md,
-  },
-  labelRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    marginVertical: spacing.xs,
-  },
-  labelText: {
-    color: colors.muted,
-    fontSize: 12,
-    fontWeight: "600",
-  },
-});
+const makeStyles = (t: Palette) => {
+  const { colors } = t;
+  return StyleSheet.create({
+    full: {
+      width: "100%",
+    },
+    line: {
+      flex: 1,
+      height: 1,
+      backgroundColor: colors.border,
+    },
+    inset: {
+      marginHorizontal: spacing.md,
+    },
+    labelRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: spacing.sm,
+      marginVertical: spacing.xs,
+    },
+    labelText: {
+      color: colors.muted,
+      fontSize: 12,
+      fontWeight: "600",
+    },
+  });
+};

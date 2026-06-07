@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { Text, type TextStyle } from "react-native";
-import Animated, {
+import {
   Easing,
   runOnJS,
   useAnimatedReaction,

@@ -12,6 +12,8 @@ type Props = PressableProps & {
   haptic?: boolean;
 };
 
+const AnimatedPressableBase = Animated.createAnimatedComponent(Pressable);
+
 export const AnimatedPressable = forwardRef<View, Props>(function AnimatedPressable(
   {
     style,
@@ -22,6 +24,7 @@ export const AnimatedPressable = forwardRef<View, Props>(function AnimatedPressa
     onPressOut,
     onPress,
     children,
+    accessibilityRole = "button",
     ...rest
   },
   ref,
@@ -60,17 +63,17 @@ export const AnimatedPressable = forwardRef<View, Props>(function AnimatedPressa
   );
 
   return (
-    <Animated.View ref={ref} style={animatedStyle}>
-      <Pressable
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
-        onPress={handlePress}
-        style={style}
-        disabled={disabled}
-        {...rest}
-      >
-        {children}
-      </Pressable>
-    </Animated.View>
+    <AnimatedPressableBase
+      ref={ref as never}
+      style={[style, animatedStyle]}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      onPress={handlePress}
+      disabled={disabled}
+      accessibilityRole={accessibilityRole}
+      {...rest}
+    >
+      {children}
+    </AnimatedPressableBase>
   );
 });

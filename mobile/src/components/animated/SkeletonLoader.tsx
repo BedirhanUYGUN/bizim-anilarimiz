@@ -10,7 +10,9 @@ import Animated, {
 } from "react-native-reanimated";
 import { LinearGradient } from "expo-linear-gradient";
 
-import { colors, radius, spacing, spineColors } from "../../constants/theme";
+import type { Palette } from "../../constants/theme";
+import { radius, spacing } from "../../constants/theme";
+import { useThemedStyles } from "../../context/ThemeContext";
 
 type SkeletonVariant = "text" | "card" | "circle" | "timeline-card" | "timeline-spine";
 
@@ -35,6 +37,7 @@ const LEGACY_CARD_RADIUS = 18;
 const SPINE_NODE_SIZE = 10;
 
 function ShimmerOverlay({ elementWidth }: { elementWidth: number }) {
+  const styles = useThemedStyles(makeStyles);
   const shimmerX = useSharedValue(0);
   const gradientWidth = Math.round(elementWidth * 0.4);
 
@@ -61,7 +64,7 @@ function ShimmerOverlay({ elementWidth }: { elementWidth: number }) {
   return (
     <Animated.View style={[styles.shimmerContainer, animatedStyle]}>
       <LinearGradient
-        colors={["transparent", "rgba(255,253,251,0.5)", "transparent"]}
+        colors={["transparent", "rgba(255,255,255,0.18)", "transparent"]}
         start={{ x: 0, y: 0.5 }}
         end={{ x: 1, y: 0.5 }}
         style={{ width: gradientWidth, height: "100%" }}
@@ -81,6 +84,7 @@ function SkeletonShape({
   borderRadius: number;
   style?: ViewStyle;
 }) {
+  const styles = useThemedStyles(makeStyles);
   const numericWidth =
     typeof shapeWidth === "number" ? shapeWidth : SCREEN_WIDTH - 40;
 
@@ -108,6 +112,7 @@ function TextVariant({
   count: number;
   width: DimensionValue;
 }) {
+  const styles = useThemedStyles(makeStyles);
   const resolvedWidth = width ?? "100%";
   const lines = Array.from({ length: count }, (_, i) => i);
 
@@ -126,6 +131,7 @@ function TextVariant({
 }
 
 function TimelineCardVariant() {
+  const styles = useThemedStyles(makeStyles);
   const cardSideWidth = (SCREEN_WIDTH - 40 - TIMELINE_CENTER_WIDTH) * 0.66;
 
   return (
@@ -148,6 +154,7 @@ function TimelineCardVariant() {
 }
 
 function TimelineSpineVariant({ side }: { side: "left" | "right" }) {
+  const styles = useThemedStyles(makeStyles);
   const isLeft = side === "left";
   // Match feed.tsx .timeline outer paddingHorizontal + TimelineCard col paddingHorizontal
   const OUTER_PADDING = spacing.sm * 2;
@@ -253,7 +260,9 @@ export function SkeletonLoader({
   return null;
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (t: Palette) => {
+  const { colors, spineColors } = t;
+  return StyleSheet.create({
   shape: {
     backgroundColor: colors.border,
     overflow: "hidden",
@@ -341,4 +350,5 @@ const styles = StyleSheet.create({
   spineDateCol: {
     paddingHorizontal: spacing.xs,
   },
-});
+  });
+};

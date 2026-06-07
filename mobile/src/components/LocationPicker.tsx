@@ -8,7 +8,8 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { colors } from "../constants/theme";
+import type { Palette } from "../constants/theme";
+import { useTheme, useThemedStyles } from "../context/ThemeContext";
 import { AnimatedPressable } from "./AnimatedPressable";
 
 let MapView: React.ComponentType<any> | null = null;
@@ -45,6 +46,8 @@ const ISTANBUL_REGION: Region = {
 };
 
 export function LocationPicker({ value, onChange }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
   const [visible, setVisible] = useState(false);
   const [centerCoord, setCenterCoord] = useState<Coordinate>(
     value ?? { latitude: ISTANBUL_REGION.latitude, longitude: ISTANBUL_REGION.longitude },
@@ -167,7 +170,9 @@ export function LocationPicker({ value, onChange }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (t: Palette) => {
+  const { colors } = t;
+  return StyleSheet.create({
   container: {},
   // Add button
   addButton: {
@@ -316,4 +321,5 @@ const styles = StyleSheet.create({
     fontSize: 13,
     flex: 1,
   },
-});
+  });
+};

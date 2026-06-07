@@ -9,7 +9,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 
-import { colors } from "../../constants/theme";
+import { useTheme } from "../../context/ThemeContext";
 
 type PulsingHeartProps = {
   size?: number;
@@ -20,10 +20,12 @@ type PulsingHeartProps = {
 
 function PulsingHeartInner({
   size = 24,
-  color = colors.primary,
+  color,
   maxScale = 1.12,
   style,
 }: PulsingHeartProps) {
+  const { colors } = useTheme();
+  const heartColor = color ?? colors.primary;
   const scale = useSharedValue(1);
 
   useEffect(() => {
@@ -42,7 +44,7 @@ function PulsingHeartInner({
 
   return (
     <Animated.View style={[animatedStyle, style]}>
-      <Ionicons name="heart" size={size} color={color} />
+      <Ionicons name="heart" size={size} color={heartColor} />
     </Animated.View>
   );
 }

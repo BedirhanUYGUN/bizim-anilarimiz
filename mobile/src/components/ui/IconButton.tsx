@@ -1,7 +1,9 @@
 import { type ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
-import { colors, hitSlop, radius, opacity as opacityTokens } from "../../constants/theme";
+import type { Palette } from "../../constants/theme";
+import { hitSlop, radius, opacity as opacityTokens } from "../../constants/theme";
+import { useTheme } from "../../context/ThemeContext";
 import { HapticPressable } from "./HapticPressable";
 
 type Size = "sm" | "md" | "lg";
@@ -17,21 +19,26 @@ type Props = {
   disabled?: boolean;
   style?: ViewStyle;
   accessibilityLabel?: string;
+  accessibilityHint?: string;
 };
 
 const containerSize: Record<Size, number> = { sm: 36, md: 44, lg: 52 };
 const iconSize: Record<Size, number> = { sm: 16, md: 20, lg: 24 };
 
-function resolveColors(variant: Variant, tone: Tone) {
+function resolveColors(palette: Palette, variant: Variant, tone: Tone) {
+  const { colors } = palette;
   if (variant === "filled") {
     if (tone === "primary") return { bg: colors.primary, fg: "#fff", border: "transparent" };
-    if (tone === "danger") return { bg: colors.errorLight, fg: "#b42318", border: colors.errorBorder };
+    if (tone === "danger")
+      return { bg: colors.errorLight, fg: "#b42318", border: colors.errorBorder };
     return { bg: colors.secondary, fg: "#fff", border: "transparent" };
   }
   if (variant === "tinted") {
-    if (tone === "primary") return { bg: "rgba(217,102,102,0.12)", fg: colors.primary, border: "transparent" };
-    if (tone === "danger") return { bg: colors.errorLight, fg: "#b42318", border: "transparent" };
-    return { bg: "rgba(41,68,91,0.1)", fg: colors.secondary, border: "transparent" };
+    if (tone === "primary")
+      return { bg: palette.stateColors.hover, fg: colors.primary, border: "transparent" };
+    if (tone === "danger")
+      return { bg: colors.errorLight, fg: "#b42318", border: "transparent" };
+    return { bg: palette.stateColors.hover, fg: colors.secondary, border: "transparent" };
   }
   if (tone === "primary") return { bg: "transparent", fg: colors.primary, border: "transparent" };
   if (tone === "danger") return { bg: "transparent", fg: "#b42318", border: "transparent" };
@@ -47,10 +54,12 @@ export function IconButton({
   disabled = false,
   style,
   accessibilityLabel,
+  accessibilityHint,
 }: Props) {
+  const palette = useTheme();
   const dim = containerSize[size];
   const iSize = iconSize[size];
-  const { bg, fg, border } = resolveColors(variant, tone);
+  const { bg, fg, border } = resolveColors(palette, variant, tone);
 
   const containerStyle: ViewStyle = {
     width: dim,
@@ -69,10 +78,15 @@ export function IconButton({
       onPress={onPress}
       disabled={disabled}
       haptic="light"
-      hitSlop={dim < 44 ? { top: hitSlop.sm, bottom: hitSlop.sm, left: hitSlop.sm, right: hitSlop.sm } : undefined}
+      hitSlop={
+        dim < 44
+          ? { top: hitSlop.sm, bottom: hitSlop.sm, left: hitSlop.sm, right: hitSlop.sm }
+          : undefined
+      }
       style={[containerStyle, style]}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
       accessibilityState={{ disabled }}
     >
       <Ionicons name={icon} size={iSize} color={fg} />

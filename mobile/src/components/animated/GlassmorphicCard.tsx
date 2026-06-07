@@ -1,4 +1,4 @@
-import { PropsWithChildren, useEffect } from "react";
+import { PropsWithChildren, useEffect, useMemo } from "react";
 import {
   StyleSheet,
   Text,
@@ -15,7 +15,8 @@ import Animated, {
 } from "react-native-reanimated";
 import { LinearGradient } from "expo-linear-gradient";
 
-import { colors, glass, shadows } from "../../constants/theme";
+import { shadows } from "../../constants/theme";
+import { useTheme } from "../../context/ThemeContext";
 
 type GlassmorphicCardProps = PropsWithChildren<{
   title: string;
@@ -54,6 +55,45 @@ export function GlassmorphicCard({
     transform: [{ scale: scale.value }],
   }));
 
+  const { colors, glass } = useTheme();
+  const styles = useMemo(
+    () =>
+      StyleSheet.create({
+        card: {
+          backgroundColor: glass.background,
+          borderRadius: 24,
+          borderWidth: 1,
+          borderColor: glass.border,
+          padding: 18,
+          gap: 10,
+          overflow: "hidden",
+        },
+        heroCard: {
+          backgroundColor: glass.heroBackground,
+        },
+        gradient: {
+          ...StyleSheet.absoluteFillObject,
+          borderRadius: 24,
+        },
+        eyebrow: {
+          color: colors.primary,
+          fontSize: 12,
+          fontWeight: "700",
+          textTransform: "uppercase",
+          letterSpacing: 1,
+        },
+        title: {
+          color: colors.text,
+          fontSize: 22,
+          fontWeight: "700",
+        },
+        content: {
+          gap: 10,
+        },
+      }),
+    [colors, glass],
+  );
+
   const isHero = variant === "hero";
 
   return (
@@ -79,37 +119,3 @@ export function GlassmorphicCard({
     </Animated.View>
   );
 }
-
-const styles = StyleSheet.create({
-  card: {
-    backgroundColor: glass.background,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: glass.border,
-    padding: 18,
-    gap: 10,
-    overflow: "hidden",
-  },
-  heroCard: {
-    backgroundColor: glass.heroBackground,
-  },
-  gradient: {
-    ...StyleSheet.absoluteFillObject,
-    borderRadius: 24,
-  },
-  eyebrow: {
-    color: colors.primary,
-    fontSize: 12,
-    fontWeight: "700",
-    textTransform: "uppercase",
-    letterSpacing: 1,
-  },
-  title: {
-    color: colors.text,
-    fontSize: 22,
-    fontWeight: "700",
-  },
-  content: {
-    gap: 10,
-  },
-});

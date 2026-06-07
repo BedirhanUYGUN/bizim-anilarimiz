@@ -2,7 +2,8 @@ import { ActivityIndicator, StyleSheet, Text, type ViewStyle } from "react-nativ
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 
-import { buttonTokens, radius, opacity as opacityTokens } from "../../constants/theme";
+import { radius, opacity as opacityTokens } from "../../constants/theme";
+import { useTheme } from "../../context/ThemeContext";
 import { HapticPressable } from "./HapticPressable";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "warm";
@@ -41,6 +42,7 @@ export function Button({
   fullWidth = false,
   style,
 }: Props) {
+  const { buttonTokens } = useTheme();
   const tokens = buttonTokens[variant];
   const sz = sizeStyles[size];
   const isDisabled = disabled || loading;
@@ -71,7 +73,10 @@ export function Button({
         accessibilityState={{ disabled: isDisabled, busy: loading }}
       >
         <LinearGradient
-          colors={[buttonTokens.warm.gradientStart, buttonTokens.warm.gradientEnd]}
+          colors={[
+            buttonTokens.warm.gradientStart ?? buttonTokens.warm.bg,
+            buttonTokens.warm.gradientEnd ?? buttonTokens.warm.bg,
+          ]}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 0 }}
           style={containerStyle}
