@@ -138,8 +138,14 @@ export const secureStorage = {
         } else {
           // v1 düz metin (oturum JSON'u) — hibrit formata migrate et
           const plainValue = aesKeyHex;
-          await this.setItem(key, plainValue);
-          // setItem, SecureStore[key]'i AES anahtarıyla üzerine yazar; eski düz metin gider
+          try {
+            await this.setItem(key, plainValue);
+            // setItem, SecureStore[key]'i AES anahtarıyla üzerine yazar; eski düz metin gider
+          } catch (migrateErr) {
+            // Persist başarısız — bu oturum için düz metni döndür, sonraki token yenileme
+            // sırasında supabase auth-js setItem'ı yeniden çağırır (self-healing).
+            captureException(migrateErr, { area: SECURE_STORAGE_AREA, op: "getItem:migrate-persist", key });
+          }
           return plainValue;
         }
       }
@@ -157,8 +163,15 @@ export const secureStorage = {
       // --- Migration 2: AsyncStorage'daki eski düz metin (v0 format) ---
       const legacyAsync = await AsyncStorage.getItem(key);
       if (legacyAsync !== null) {
-        await this.setItem(key, legacyAsync);
-        await AsyncStorage.removeItem(key);
+        try {
+          await this.setItem(key, legacyAsync);
+          // Persist başarılıysa eski düz metin kaydını sil
+          await AsyncStorage.removeItem(key);
+        } catch (migrateErr) {
+          // Persist başarısız — bu oturum için düz metni döndür; eski kopya diskte korunur,
+          // sonraki token yenileme sırasında supabase auth-js setItem'ı yeniden dener.
+          captureException(migrateErr, { area: SECURE_STORAGE_AREA, op: "getItem:migrate-persist", key });
+        }
         return legacyAsync;
       }
 
@@ -181,11 +194,19 @@ export const secureStorage = {
       const aesKeyHex = aesjs.utils.hex.fromBytes(aesKey);
       const encryptedHex = encryptValue(value, aesKey);
 
-      // Önce şifreli metni AsyncStorage'a yaz, sonra anahtarı SecureStore'a.
-      // Ters sıra: anahtar kaybolursa şifreli metin işe yaramaz (yetim kalır).
-      // Bu sıra: şifreli metin yazılmadan önce anahtar yoksa getItem null döner — güvenli.
-      await AsyncStorage.setItem(encKey(key), encryptedHex);
+      // Yazma sırası: önce SecureStore'a AES anahtarı, sonra AsyncStorage'a şifreli metin.
+      // SecureStore atarsa hiçbir şey yazılmaz (baskın hata modu — güvenli, eski değer korunur);
+      // AsyncStorage atarsa önceki değer kurtarılamaz, sonraki okuma temiz başlar.
+      // Inner-catch, başarılı SecureStore yazısını geri alarak yetim 64-hex anahtarı önler.
       await SecureStore.setItemAsync(key, aesKeyHex);
+      try {
+        await AsyncStorage.setItem(encKey(key), encryptedHex);
+      } catch (encWriteErr) {
+        // AsyncStorage yazımı başarısız — yeni oluşturulan SecureStore anahtarını temizle
+        // (yetim bırakmamak için). Cleanup hatası orijinal hatanın önüne geçmemeli.
+        await SecureStore.deleteItemAsync(key).catch(() => undefined);
+        throw encWriteErr;
+      }
     } catch (err) {
       captureException(err, { area: SECURE_STORAGE_AREA, op: "setItem", key });
       // KRİTİK: AsyncStorage'a sessiz fallback YOK — hatayı yukarı fırlat

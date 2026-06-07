@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -85,11 +85,14 @@ const COUNTER_MODE_KEY = "@bizim-anilarimiz/relationship-counter-mode";
 
 function useCounterMode(): [CounterMode, () => void] {
   const [mode, setMode] = useState<CounterMode>("breakdown");
+  // Mount-time AsyncStorage read yarışını önler: kullanıcı okuma tamamlanmadan
+  // toggle'a basarsa, geç gelen depolama değeri seçimi ezmez.
+  const userHasToggled = useRef(false);
 
   useEffect(() => {
     AsyncStorage.getItem(COUNTER_MODE_KEY)
       .then((value) => {
-        if (value === "breakdown" || value === "total") {
+        if (!userHasToggled.current && (value === "breakdown" || value === "total")) {
           setMode(value);
         }
       })
@@ -99,6 +102,7 @@ function useCounterMode(): [CounterMode, () => void] {
   }, []);
 
   const toggle = useCallback(() => {
+    userHasToggled.current = true;
     setMode((prev) => {
       const next: CounterMode = prev === "breakdown" ? "total" : "breakdown";
       AsyncStorage.setItem(COUNTER_MODE_KEY, next).catch(() => {
@@ -123,11 +127,6 @@ export default function DashboardScreen() {
   // ─── Counter display mode ──────────────────────────────────────────────────
 
   const [counterMode, toggleCounterMode] = useCounterMode();
-
-  function handleCounterToggle() {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    toggleCounterMode();
-  }
 
   // ─── Queries ───────────────────────────────────────────────────────────────
 
@@ -252,9 +251,9 @@ export default function DashboardScreen() {
               </>
             ) : dashboard?.relationship_counter ? (
               <AnimatedPressable
-                onPress={handleCounterToggle}
+                onPress={toggleCounterMode}
                 scaleValue={0.97}
-                haptic={false}
+                haptic={true}
                 accessibilityRole="button"
                 accessibilityLabel={
                   counterMode === "breakdown"
