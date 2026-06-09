@@ -1,10 +1,13 @@
 # web/ — Auth Callback & Landing Layer
 
-Static web layer for `bizimanilarimiz.example.com`. Serves two purposes:
+Static web layer for `bizimanilarimiz.example.com`. Serves four purposes:
 
 1. **Password reset landing** (`/reset-password`) — Supabase sends users here after clicking the reset email. The page completes the token exchange in-browser, updates the password, then offers a deep link back to the app.
 2. **Email confirmation landing** (`/auth-confirm`) — Supabase sends new users here after clicking the signup confirmation email. The page validates the callback, signs out, and sends the user back to the app to log in.
 3. **App landing page** (`/`) — Simple marketing page with a deep link CTA to open the app.
+4. **Legal pages** — Publicly indexable KVKK-compliant legal pages:
+   - `privacy.html` — Gizlilik Politikası (Privacy Policy)
+   - `terms.html` — Kullanım Koşulları (Terms of Service)
 
 ## Cloudflare Pages Setup
 

@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gizlilik Politikası — Bizim Anılarımız</title>
+  <meta name="description" content="Bizim Anılarımız uygulamasının kişisel verilerinizi nasıl topladığını, işlediğini ve koruduğunu açıklayan gizlilik politikası." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,600;1,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <header class="legal-header">
+    <div class="container">
+      <div class="legal-header-logo">
+        <img src="assets/logo.svg" alt="Bizim Anılarımız logosu" width="48" height="48" />
+      </div>
+      <p class="legal-header-app-name">Bizim Anılarımız</p>
+      <div class="legal-header-back">
+        <a href="/" class="btn btn-secondary">← Ana sayfaya dön</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="container">
+      <article class="legal">
+
+        <h1>Gizlilik Politikası</h1>
+        <span class="legal-updated">Son güncelleme: 9 Haziran 2026</span>
+
+        <!-- 1 -->
+        <h2>1. Giriş ve Kapsam</h2>
+        <p>
+          Bu Gizlilik Politikası, <strong>Bizim Anılarımız</strong> mobil uygulaması
+          ("Uygulama") aracılığıyla toplanan kişisel verilerin nasıl işlendiğini açıklamaktadır.
+          Uygulamayı kullanarak bu politikada açıklanan veri işleme faaliyetlerini
+          kabul etmiş sayılırsınız.
+        </p>
+        <p>
+          Bu politika yalnızca Uygulama ve ilgili web sitesi
+          (<a href="https://bizimanilarimiz.example.com">bizimanilarimiz.example.com</a>)
+          kapsamındaki veri işleme faaliyetlerini kapsar.
+        </p>
+
+        <!-- 2 -->
+        <h2>2. Veri Sorumlusu</h2>
+        <p>
+          6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK") kapsamında veri sorumlusu
+          sıfatını taşıyan kişi:
+        </p>
+        <ul>
+          <li><strong>Ad Soyad:</strong> Bedirhan Uygun (bireysel / gerçek kişi)</li>
+          <li><strong>E-posta:</strong> <a href="mailto:destek@example.com">destek@example.com</a></li>
+        </ul>
+        <p>
+          Kişisel verilerinize ilişkin her türlü soru, talep veya başvuru için
+          yukarıdaki e-posta adresini kullanabilirsiniz.
+        </p>
+
+        <!-- 3 -->
+        <h2>3. Topladığımız Veriler</h2>
+
+        <p><strong>Hesap ve kimlik doğrulama verileri</strong></p>
+        <ul>
+          <li>E-posta adresi (Supabase Auth aracılığıyla e-posta OTP ile oturum açma)</li>
+        </ul>
+
+        <p><strong>Profil verileri</strong></p>
+        <ul>
+          <li>Görünen ad (<em>full_name</em>) — isteğe bağlı</li>
+          <li>Profil fotoğrafı URL'si (<em>avatar_url</em>) — isteğe bağlı</li>
+          <li>Saat dilimi tercihi (varsayılan: Europe/Istanbul)</li>
+          <li>Bildirim tercihleri (genel bildirim açık/kapalı ve kategori bazlı tercihler)</li>
+        </ul>
+
+        <p><strong>Cihaz ve bildirim verileri</strong></p>
+        <ul>
+          <li>Cihaza ait Expo push notification token'ı</li>
+          <li>Platform türü (iOS, Android) ve uygulama sürümü</li>
+        </ul>
+
+        <p><strong>Çift eşleşme verileri</strong></p>
+        <ul>
+          <li>Çift eşleşme daveti kodu ve davet e-posta adresi</li>
+          <li>Çift kimliği (<em>couple_id</em>) — iki kullanıcıyı ilişkilendiren referans</li>
+          <li>İlişki başlangıç tarihi — isteğe bağlı</li>
+        </ul>
+
+        <p><strong>Anı içerikleri</strong></p>
+        <ul>
+          <li>Metin notları</li>
+          <li>Fotoğraflar ve videolar (Supabase Storage üzerinde saklanır)</li>
+          <li>Anının gerçekleştiği tarih ve saat</li>
+          <li>Konum verileri: enlem ve boylam — yalnızca harita anısı oluşturulduğunda ve kullanıcı izin verdiğinde</li>
+          <li>Anıya eklenen yorumlar</li>
+        </ul>
+
+        <p><strong>Etkileşim verileri</strong></p>
+        <ul>
+          <li>Bucket list (yapılacaklar listesi) kalemleri: başlık, açıklama, hedef tarih, tür ve konum (isteğe bağlı)</li>
+          <li>Zaman kapsülü içerikleri: başlık, metin içeriği ve açılış tarihi</li>
+          <li>Özel günler: başlık, tarih ve kategori (yıl dönümü, doğum günü vb.)</li>
+          <li>Bildirim geçmişi (gönderilen nudge/hatırlatma kayıtları)</li>
+        </ul>
+
+        <p><strong>Teknik ve günlük verileri</strong></p>
+        <ul>
+          <li>API isteklerine ilişkin sunucu günlükleri (IP adresi, istek zamanı, HTTP durum kodu gibi teknik bilgiler)</li>
+          <li>Supabase altyapısı tarafından otomatik olarak işlenen oturum ve bağlantı verileri</li>
+        </ul>
+
+        <!-- 4 -->
+        <h2>4. Verileri İşleme Amaçlarımız</h2>
+        <ul>
+          <li>Uygulamaya güvenli erişimi sağlamak ve kullanıcı kimliğini doğrulamak</li>
+          <li>Çift eşleşmesini oluşturmak ve iki kullanıcı arasındaki paylaşımı yönetmek</li>
+          <li>Anıları, bucket list kalemlerini, özel günleri ve zaman kapsüllerini kaydetmek, görüntülemek ve yönetmek</li>
+          <li>Konum bazlı harita anısı özelliğini sunmak</li>
+          <li>Push bildirimleri göndermek (hatırlatmalar, nostalji bildirimleri, kapsül açılış uyarıları)</li>
+          <li>Uygulama güvenliğini sağlamak, hataları tespit etmek ve sistemin düzgün çalışmasını izlemek</li>
+          <li>Yasal yükümlülükleri yerine getirmek</li>
+        </ul>
+
+        <!-- 5 -->
+        <h2>5. Hukuki Dayanak (KVKK Madde 5)</h2>
+        <p>
+          Kişisel verileriniz KVKK'nın 5. maddesinde yer alan aşağıdaki işleme şartlarına dayalı olarak işlenmektedir:
+        </p>
+        <ul>
+          <li><strong>Sözleşmenin kurulması ve ifası:</strong> Hesap oluşturma, kimlik doğrulama ve temel uygulama hizmetlerinin sunulması</li>
+          <li><strong>Meşru menfaat:</strong> Uygulama güvenliği, hata tespiti ve sistem izleme faaliyetleri</li>
+          <li><strong>Açık rıza:</strong> Konum verisinin toplanması (yalnızca kullanıcı izin verdiğinde)</li>
+          <li><strong>Hukuki yükümlülük:</strong> Yetkili kamu kurum ve kuruluşlarının talepleri doğrultusunda zorunlu veri paylaşımı</li>
+        </ul>
+
+        <!-- 6 -->
+        <h2>6. Verilerin Paylaşımı ve Aktarımı</h2>
+
+        <p><strong>Eşleştiğiniz partner ile paylaşım</strong></p>
+        <p>
+          Uygulamanın tasarımı gereği oluşturduğunuz anılar, bucket list kalemleri,
+          zaman kapsülleri ve özel günler yalnızca çiftinizi oluşturan diğer kullanıcıyla
+          paylaşılır. Bu paylaşım veritabanı düzeyinde Row Level Security (RLS) politikalarıyla
+          sınırlandırılmıştır; yalnızca aynı çifte ait kullanıcılar içeriklere erişebilir.
+        </p>
+
+        <p><strong>Supabase altyapısı</strong></p>
+        <p>
+          Verileriniz, <a href="https://supabase.com" target="_blank" rel="noopener">Supabase</a>
+          tarafından sağlanan PostgreSQL veritabanı ve dosya depolama altyapısında işlenmektedir.
+          Supabase'in veri merkezleri Avrupa Birliği veya Amerika Birleşik Devletleri'nde
+          konumlandırılmış olabilir; bu nedenle verileriniz Türkiye dışına aktarılabilir
+          (<strong>yurt dışı veri aktarımı</strong>). Supabase'in gizlilik taahhütleri için
+          <a href="https://supabase.com/privacy" target="_blank" rel="noopener">supabase.com/privacy</a>
+          adresine başvurabilirsiniz.
+        </p>
+
+        <p><strong>Expo push bildirimleri</strong></p>
+        <p>
+          Cihazınıza push bildirimi gönderilebilmesi için cihaz token'ınız
+          <a href="https://expo.dev" target="_blank" rel="noopener">Expo</a>'nun bildirim
+          altyapısına aktarılmaktadır. Expo'nun gizlilik politikası için
+          <a href="https://expo.dev/privacy" target="_blank" rel="noopener">expo.dev/privacy</a>
+          adresine başvurabilirsiniz.
+        </p>
+
+        <p><strong>Yasal zorunluluklar</strong></p>
+        <p>
+          Kanunen zorunlu olduğu durumlarda veya yetkili resmi makamların talebi üzerine
+          ilgili veriler paylaşılabilir.
+        </p>
+
+        <p>
+          Yukarıda belirtilenler dışında verileriniz üçüncü taraflarla
+          satılmaz, kiralanmaz veya paylaşılmaz.
+        </p>
+
+        <!-- 7 -->
+        <h2>7. Saklama Süresi</h2>
+        <p>
+          Verileriniz, hesabınız aktif olduğu süre boyunca saklanır. Hesabınızı
+          silmenizi veya yazılı talep iletmenizi takiben verileriniz, yasal
+          zorunluluklar kapsamında tutulması gerekenler hariç olmak üzere
+          makul süre içinde silinir veya anonimleştirilir.
+        </p>
+        <p>
+          Sunucu günlükleri teknik ve güvenlik amaçlarıyla sınırlı bir süre
+          (genellikle 30–90 gün) saklandıktan sonra otomatik olarak temizlenir.
+        </p>
+
+        <!-- 8 -->
+        <h2>8. Veri Güvenliği</h2>
+        <ul>
+          <li>Tüm veri iletişimi HTTPS/TLS şifreli kanallar üzerinden gerçekleştirilir.</li>
+          <li>Veritabanı erişimi, Supabase Row Level Security (RLS) politikalarıyla korunmaktadır; her kullanıcı yalnızca kendi çiftine ait verilere erişebilir.</li>
+          <li>Kimlik doğrulama, tek kullanımlık e-posta OTP yöntemiyle yapılmaktadır; şifre veritabanında saklanmamaktadır.</li>
+          <li>Cihaz push token'ları yalnızca bildirim gönderimi amacıyla kullanılır ve başka amaçlarla işlenmez.</li>
+        </ul>
+        <p>
+          Hiçbir sistemin tam anlamıyla güvenli olmadığını kabul ediyoruz.
+          Güvenlik açığı tespit etmeniz durumunda lütfen
+          <a href="mailto:destek@example.com">destek@example.com</a> adresine
+          bildirin.
+        </p>
+
+        <!-- 9 -->
+        <h2>9. Çocukların Gizliliği</h2>
+        <p>
+          Uygulama yalnızca <strong>18 yaş ve üzeri</strong> kullanıcılara yöneliktir.
+          18 yaşın altındaki bireylere ait kişisel veri bilerek toplanmamaktadır.
+          18 yaş altına ait veri toplandığının fark edilmesi halinde söz konusu veriler
+          en kısa sürede silinecektir.
+        </p>
+
+        <!-- 10 -->
+        <h2>10. Haklarınız (KVKK Madde 11)</h2>
+        <p>
+          KVKK'nın 11. maddesi kapsamında aşağıdaki haklara sahipsiniz:
+        </p>
+        <ul>
+          <li>Kişisel verilerinizin işlenip işlenmediğini öğrenme</li>
+          <li>İşlenmişse buna ilişkin bilgi talep etme</li>
+          <li>İşlenme amacını ve amacına uygun kullanılıp kullanılmadığını öğrenme</li>
+          <li>Yurt içinde veya yurt dışında aktarıldığı üçüncü kişileri bilme</li>
+          <li>Eksik veya yanlış işlenmiş olması hâlinde bunların düzeltilmesini isteme</li>
+          <li>KVKK'nın 7. maddesinde öngörülen şartlar çerçevesinde silinmesini veya yok edilmesini isteme</li>
+          <li>İşlenen verilerin münhasıran otomatik sistemler vasıtasıyla analiz edilmesi suretiyle aleyhinize bir sonuç ortaya çıkmasına itiraz etme</li>
+          <li>Kanuna aykırı işlenmesi sebebiyle zarara uğramanız hâlinde zararın giderilmesini talep etme</li>
+        </ul>
+
+        <p><strong>Hesap ve veri silme</strong></p>
+        <p>
+          Hesabınızı ve verilerinizi silmek için:
+        </p>
+        <ul>
+          <li><strong>Uygulama içinden:</strong> Profil ekranındaki "Hesabı Sil" seçeneğini kullanabilirsiniz.</li>
+          <li><strong>E-posta ile:</strong> <a href="mailto:destek@example.com">destek@example.com</a> adresine "Hesap Silme Talebi" konusuyla e-posta gönderin. Talebiniz kimlik doğrulamasının ardından en geç 30 gün içinde işleme alınır.</li>
+        </ul>
+
+        <p>
+          Tüm KVKK başvurularınız için <a href="mailto:destek@example.com">destek@example.com</a>
+          adresine yazabilirsiniz.
+        </p>
+
+        <!-- 11 -->
+        <h2>11. Üçüncü Taraf Servisler</h2>
+        <p>
+          Uygulama aşağıdaki üçüncü taraf altyapı hizmetlerini kullanmaktadır:
+        </p>
+        <ul>
+          <li>
+            <strong>Supabase</strong> — Veritabanı, kimlik doğrulama ve dosya depolama.
+            <a href="https://supabase.com/privacy" target="_blank" rel="noopener">Gizlilik politikası →</a>
+          </li>
+          <li>
+            <strong>Expo</strong> — Mobil uygulama altyapısı ve push bildirim servisi.
+            <a href="https://expo.dev/privacy" target="_blank" rel="noopener">Gizlilik politikası →</a>
+          </li>
+        </ul>
+        <p>
+          Bu servislerin kendi gizlilik politikaları bulunmaktadır; tarafımız bu
+          servislerin veri işleme uygulamalarından sorumlu değildir.
+        </p>
+
+        <!-- 12 -->
+        <h2>12. Çerezler</h2>
+        <p>
+          Mobil uygulama reklam veya izleme amaçlı çerez ya da benzeri tanımlayıcı
+          kullanmamaktadır.
+        </p>
+        <p>
+          Bu web sitesi (<a href="https://bizimanilarimiz.example.com">bizimanilarimiz.example.com</a>)
+          yalnızca temel işlevsellik için gerekli oturum verilerini (Supabase Auth callback akışı)
+          geçici olarak işleyebilir; kalıcı izleme veya reklam çerezi kullanılmamaktadır.
+        </p>
+
+        <!-- 13 -->
+        <h2>13. Politika Değişiklikleri</h2>
+        <p>
+          Bu politika zaman zaman güncellenebilir. Değişiklikler bu sayfada yayımlanır
+          ve "Son güncelleme" tarihi güncellenir. Önemli değişiklikler olması durumunda
+          uygulama üzerinden veya e-posta yoluyla bildirim yapılmaya çalışılır.
+          Politikayı düzenli olarak incelemenizi öneririz.
+        </p>
+
+        <!-- 14 -->
+        <h2>14. İletişim</h2>
+        <p>
+          Bu politikayla ilgili sorularınız veya talepleriniz için:
+          <a href="mailto:destek@example.com">destek@example.com</a>
+        </p>
+
+      </article>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <p class="footer-copy">© 2026 Bizim Anılarımız</p>
+      <nav class="footer-links" aria-label="Footer bağlantıları">
+        <a href="mailto:destek@example.com" class="footer-link">İletişim</a>
+        <a href="terms.html" class="footer-link">Kullanım Koşulları</a>
+        <a href="privacy.html" class="footer-link" aria-current="page">Gizlilik Politikası</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

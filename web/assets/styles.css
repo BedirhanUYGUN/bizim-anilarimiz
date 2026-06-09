@@ -399,3 +399,126 @@ body.page-centered {
     max-width: 320px;
   }
 }
+
+/* ============================================================
+   Legal pages — .legal prose block
+   ============================================================ */
+
+/* App name subtitle inside legal header */
+.legal-header-app-name {
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-weight: 400;
+  color: var(--muted);
+  margin: 0;
+}
+
+/* Slim page header for legal pages */
+.legal-header {
+  background: linear-gradient(160deg, var(--bg) 0%, #ffe9e0 100%);
+  padding: 40px 0 32px;
+  text-align: center;
+  border-bottom: 1.5px solid var(--border);
+}
+
+.legal-header-logo {
+  margin-bottom: 14px;
+}
+
+.legal-header-back {
+  margin-top: 20px;
+  font-size: 0.875rem;
+}
+
+.legal-header-back .btn {
+  padding: 10px 20px;
+  font-size: 0.875rem;
+  min-height: 40px;
+}
+
+/* Legal content wrapper */
+.legal {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 48px 24px 64px;
+}
+
+.legal h1 {
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 8px;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+.legal h2 {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: var(--text);
+  margin-top: 40px;
+  margin-bottom: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1.5px solid var(--border);
+}
+
+.legal h1 + .legal-updated,
+.legal .legal-updated {
+  color: var(--muted);
+  font-size: 0.825rem;
+  margin-bottom: 36px;
+  display: block;
+}
+
+.legal p {
+  color: var(--text);
+  font-size: 0.9375rem;
+  line-height: 1.75;
+  margin-bottom: 14px;
+}
+
+.legal ul {
+  margin: 0 0 14px 0;
+  padding-left: 1.4em;
+}
+
+.legal li {
+  color: var(--text);
+  font-size: 0.9375rem;
+  line-height: 1.75;
+  margin-bottom: 6px;
+}
+
+.legal a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: color 0.15s ease;
+}
+
+.legal a:hover {
+  color: var(--primary-pressed);
+}
+
+/* Strong/bold inside legal prose */
+.legal strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+@media (max-width: 480px) {
+  .legal {
+    padding: 32px 16px 48px;
+  }
+
+  .legal h1 {
+    font-size: 1.6rem;
+  }
+
+  .legal h2 {
+    font-size: 1.075rem;
+    margin-top: 32px;
+  }
+}
