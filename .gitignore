@@ -32,3 +32,6 @@ coverage/
 # Firebase config (lokal tutulur, repo'ya girmez)
 mobile/google-services.json
 
+# Supabase local temp
+supabase/.temp/
+
