@@ -491,18 +491,18 @@ class SupabaseStore:
         body: str,
         related_memory_id: str | None = None,
         related_resource_id: str | None = None,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         # B-027: partner + tercihleri tek embed query'de yükleyerek N+1'i azalt.
         # Eski yol: _get_partner_id + get_profile (2 round-trip). Yeni yol: tek
         # round-trip (partner row + inner profile join).
         partner_row = self._get_partner_with_preferences(couple_id, sender_id)
         if not partner_row:
-            return
+            return None
         recipient_id = partner_row["profile_id"]
         profile = partner_row.get("profiles") or {}
         # PostgREST !inner embed dict döner; allows kontrolü inline.
         if not (bool(profile.get("notification_enabled", True)) and bool(profile.get(preference_key, True))):
-            return
+            return None
         # B-015: deterministik dedupe_key. Önceden `{type}:{uuid}` her seferinde
         # benzersizdi → dedupe hiç çalışmıyordu. Artık couple + ilgili kaynak
         # kimliğiyle anahtarlıyoruz: aynı bucket/memory/capsule için partnera tek
@@ -519,9 +519,9 @@ class SupabaseStore:
             allow_404=True,
         )
         if existing:
-            return
+            return None
         try:
-            self._insert_one(
+            return self._insert_one(
                 "notifications_log",
                 {
                     "couple_id": couple_id,
@@ -537,6 +537,7 @@ class SupabaseStore:
             # 409 → race ile başka istek yazdı; idempotent davran.
             if exc.status_code != 409:
                 raise
+            return None
 
     def _get_profiles_by_ids(self, profile_ids: list[str]) -> list[dict[str, Any]]:
         if not profile_ids:
@@ -1094,10 +1095,11 @@ class SupabaseStore:
         ]
         if media_payload:
             self._insert_many("memory_media", media_payload)
+        notification = None
         if couple_id:
             sender = self.get_profile(user_id)
             sender_name = sender.get("full_name") or "Partnerin"
-            self._create_partner_notification(
+            notification = self._create_partner_notification(
                 couple_id=couple_id,
                 sender_id=user_id,
                 preference_key="notify_memory_activity",
@@ -1106,7 +1108,10 @@ class SupabaseStore:
                 body=f"{sender_name} yeni bir anı paylaştı.",
                 related_memory_id=memory["id"],
             )
-        return self.get_memory(user_id, memory["id"])
+        result = self.get_memory(user_id, memory["id"])
+        if notification:
+            result["_notification"] = notification
+        return result
 
     def list_memories(self, user_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
@@ -1838,7 +1843,7 @@ class SupabaseStore:
         )
         sender = self.get_profile(user_id)
         sender_name = sender.get("full_name") or "Partnerin"
-        self._create_partner_notification(
+        notification = self._create_partner_notification(
             couple_id=couple_id,
             sender_id=user_id,
             preference_key="notify_bucket_activity",
@@ -1847,7 +1852,10 @@ class SupabaseStore:
             body=f"{sender_name} yeni bir hedef ekledi.",
             related_resource_id=item["id"],
         )
-        return self._normalize_bucket_item(item, None)
+        result = self._normalize_bucket_item(item, None)
+        if notification:
+            result["_notification"] = notification
+        return result
 
     def _assert_bucket_transition(
         self,
@@ -2098,7 +2106,7 @@ class SupabaseStore:
         )
         sender = self.get_profile(user_id)
         sender_name = sender.get("full_name") or "Partnerin"
-        self._create_partner_notification(
+        notification = self._create_partner_notification(
             couple_id=couple_id,
             sender_id=user_id,
             preference_key="notify_capsules",
@@ -2107,7 +2115,10 @@ class SupabaseStore:
             body=f"{sender_name} yeni bir zaman kapsülü hazırladı.",
             related_resource_id=capsule["id"],
         )
-        return self._normalize_capsule(capsule, include_payload=False)
+        result = self._normalize_capsule(capsule, include_payload=False)
+        if notification:
+            result["_notification"] = notification
+        return result
 
     def list_future_capsules(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
@@ -2268,6 +2279,23 @@ class SupabaseStore:
             select="token",
         )
         return [device["token"] for device in devices]
+
+    def list_pending_notifications(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self._get_many(
+            "notifications_log",
+            filters={
+                "delivered_at": "is.null",
+                "order": "created_at.asc",
+                "limit": str(limit),
+            },
+        )
+
+    def mark_notification_delivered(self, notification_id: str) -> None:
+        self._patch_one(
+            "notifications_log",
+            filters={"id": f"eq.{notification_id}"},
+            payload={"delivered_at": utcnow().isoformat()},
+        )
 
     def build_dashboard(self, user_id: str) -> dict[str, Any]:
         try:

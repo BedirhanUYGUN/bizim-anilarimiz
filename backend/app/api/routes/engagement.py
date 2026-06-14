@@ -19,7 +19,7 @@ from app.schemas.engagement import (
     SpecialDateResponse,
     SpecialDateUpdateRequest,
 )
-from app.services.push import get_push_service
+from app.services.notifications import dispatch_push_notification
 from app.services.store import StoreProtocol
 
 router = APIRouter(tags=["engagement"])
@@ -40,11 +40,15 @@ async def list_bucket_items(
 
 @router.post("/bucket-list", response_model=BucketListItemResponse)
 async def create_bucket_item(
+    background_tasks: BackgroundTasks,
     payload: BucketListItemCreateRequest,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> BucketListItemResponse:
-    return BucketListItemResponse.model_validate(store.create_bucket_item(user_id, payload.model_dump()))
+    item = store.create_bucket_item(user_id, payload.model_dump())
+    if item.get("_notification"):
+        background_tasks.add_task(dispatch_push_notification, store, item["_notification"])
+    return BucketListItemResponse.model_validate(item)
 
 
 @router.patch("/bucket-list/{item_id}", response_model=BucketListItemResponse)
@@ -162,11 +166,15 @@ async def delete_special_date(
 
 @router.post("/future-capsules", response_model=FutureCapsuleResponse)
 async def create_future_capsule(
+    background_tasks: BackgroundTasks,
     payload: FutureCapsuleCreateRequest,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> FutureCapsuleResponse:
-    return FutureCapsuleResponse.model_validate(store.create_future_capsule(user_id, payload.model_dump()))
+    capsule = store.create_future_capsule(user_id, payload.model_dump())
+    if capsule.get("_notification"):
+        background_tasks.add_task(dispatch_push_notification, store, capsule["_notification"])
+    return FutureCapsuleResponse.model_validate(capsule)
 
 
 @router.get("/future-capsules", response_model=list[FutureCapsuleResponse])
@@ -217,14 +225,6 @@ async def delete_future_capsule(
     return MessageResponse(message="Kapsül silindi.")
 
 
-def _send_nudge_push(store: StoreProtocol, user_id: str, nudge: dict) -> None:
-    couple = store.get_couple(user_id)
-    partner_ids = [m["id"] for m in couple["members"] if m["id"] != user_id]
-    if partner_ids:
-        tokens = store.get_user_push_tokens(partner_ids[0])
-        get_push_service().send(tokens, nudge["title"], nudge["body"], {"type": "think_of_you"})
-
-
 @router.post("/nudges/think-of-you", response_model=NudgeResponse)
 async def send_think_of_you_nudge(
     background_tasks: BackgroundTasks,
@@ -232,5 +232,5 @@ async def send_think_of_you_nudge(
     store: StoreProtocol = Depends(get_data_store),
 ) -> NudgeResponse:
     nudge = store.create_nudge(user_id)
-    background_tasks.add_task(_send_nudge_push, store, user_id, nudge)
+    background_tasks.add_task(dispatch_push_notification, store, nudge)
     return NudgeResponse.model_validate(nudge)

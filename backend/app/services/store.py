@@ -340,6 +340,10 @@ class StoreProtocol(Protocol):
 
     def get_user_push_tokens(self, user_id: str) -> list[str]: ...
 
+    def list_pending_notifications(self, limit: int = 50) -> list[dict[str, Any]]: ...
+
+    def mark_notification_delivered(self, notification_id: str) -> None: ...
+
     def build_dashboard(self, user_id: str) -> dict[str, Any]: ...
 
 
@@ -491,6 +495,7 @@ class InMemoryStore:
             "platform": payload["platform"],
             "app_version": payload.get("app_version"),
             "created_at": utcnow(),
+            "delivered_at": None,
         }
         self.devices.setdefault(user_id, [])
         # Aynı kullanıcının önceki kaydını yenisi ile değiştir (meta refresh).
@@ -533,23 +538,25 @@ class InMemoryStore:
         title: str,
         body: str,
         related_memory_id: str | None = None,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         now = utcnow()
         for recipient_id in self._partner_ids(couple_id, sender_id):
             if not self._allows_notification(recipient_id, preference_key):
                 continue
-            self.notifications.setdefault(couple_id, []).append(
-                {
-                    "id": generate_id(),
-                    "couple_id": couple_id,
-                    "recipient_profile_id": recipient_id,
-                    "type": notification_type,
-                    "title": title,
-                    "body": body,
-                    "related_memory_id": related_memory_id,
-                    "created_at": now,
-                }
-            )
+            notification = {
+                "id": generate_id(),
+                "couple_id": couple_id,
+                "recipient_profile_id": recipient_id,
+                "type": notification_type,
+                "title": title,
+                "body": body,
+                "related_memory_id": related_memory_id,
+                "created_at": now,
+                "delivered_at": None,
+            }
+            self.notifications.setdefault(couple_id, []).append(notification)
+            return notification
+        return None
 
     def _member_joined_at(self, couple: dict[str, Any], member_id: str) -> datetime | None:
         """D-007 yardımcısı — üyenin couple'a katıldığı an.
@@ -917,9 +924,10 @@ class InMemoryStore:
             "updated_at": now,
         }
         self.memories[memory_id] = memory
+        notification = None
         if couple_id:
             sender_name = self.profiles.get(user_id, {}).get("full_name") or "Partnerin"
-            self._create_partner_notification(
+            notification = self._create_partner_notification(
                 couple_id=couple_id,
                 sender_id=user_id,
                 preference_key="notify_memory_activity",
@@ -928,6 +936,8 @@ class InMemoryStore:
                 body=f"{sender_name} yeni bir anı paylaştı.",
                 related_memory_id=memory_id,
             )
+        if notification:
+            memory["_notification"] = notification
         return memory
 
     def _ensure_memory_access(self, user_id: str, memory_id: str) -> dict[str, Any]:
@@ -1177,7 +1187,7 @@ class InMemoryStore:
         }
         self.bucket_items[item["id"]] = item
         sender_name = self.profiles.get(user_id, {}).get("full_name") or "Partnerin"
-        self._create_partner_notification(
+        notification = self._create_partner_notification(
             couple_id=couple_id,
             sender_id=user_id,
             preference_key="notify_bucket_activity",
@@ -1185,6 +1195,8 @@ class InMemoryStore:
             title="Yeni hedef eklendi",
             body=f"{sender_name} yeni bir hedef ekledi.",
         )
+        if notification:
+            item["_notification"] = notification
         return item
 
     def _assert_bucket_transition(
@@ -1393,7 +1405,7 @@ class InMemoryStore:
         }
         self.future_capsules[capsule["id"]] = capsule
         sender_name = self.profiles.get(user_id, {}).get("full_name") or "Partnerin"
-        self._create_partner_notification(
+        notification = self._create_partner_notification(
             couple_id=couple_id,
             sender_id=user_id,
             preference_key="notify_capsules",
@@ -1401,7 +1413,10 @@ class InMemoryStore:
             title="Yeni zaman kapsülü",
             body=f"{sender_name} yeni bir zaman kapsülü hazırladı.",
         )
-        return self._capsule_view(capsule)
+        view = self._capsule_view(capsule)
+        if notification:
+            view["_notification"] = notification
+        return view
 
     def _capsule_view(self, capsule: dict[str, Any], include_payload: bool = False) -> dict[str, Any]:
         available = capsule["open_at"] <= utcnow()
@@ -1540,6 +1555,23 @@ class InMemoryStore:
 
     def get_user_push_tokens(self, user_id: str) -> list[str]:
         return [device["token"] for device in self.devices.get(user_id, [])]
+
+    def list_pending_notifications(self, limit: int = 50) -> list[dict[str, Any]]:
+        pending: list[dict[str, Any]] = []
+        for items in self.notifications.values():
+            for item in items:
+                if item.get("delivered_at") is None:
+                    pending.append(item)
+        pending.sort(key=lambda item: item.get("created_at") or utcnow())
+        return pending[:limit]
+
+    def mark_notification_delivered(self, notification_id: str) -> None:
+        delivered_at = utcnow()
+        for items in self.notifications.values():
+            for item in items:
+                if item.get("id") == notification_id:
+                    item["delivered_at"] = delivered_at
+                    return
 
     def build_dashboard(self, user_id: str) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)

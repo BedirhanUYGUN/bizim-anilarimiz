@@ -10,7 +10,14 @@ BucketItemType = Literal["place", "activity"]
 BucketItemStatus = Literal["planned", "completed", "archived"]
 CoupleStatus = Literal["pending", "active", "archived"]
 CapsuleStatus = Literal["locked", "available", "opened"]
-NotificationType = Literal["nostalgia", "think_of_you", "capsule", "memory_activity", "bucket_activity"]
+NotificationType = Literal[
+    "nostalgia",
+    "think_of_you",
+    "capsule",
+    "capsule_available",
+    "memory_activity",
+    "bucket_activity",
+]
 SpecialDateCategory = Literal["anniversary", "birthday", "special"]
 AuthMode = Literal["supabase", "development-fallback"]
 

@@ -7,7 +7,7 @@ import zipfile
 from datetime import date, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import UUID4
 
@@ -24,6 +24,7 @@ from app.schemas.memory import (
     UploadPresignRequest,
     UploadPresignResponse,
 )
+from app.services.notifications import dispatch_push_notification
 from app.services.store import StoreProtocol
 
 _SAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -68,11 +69,15 @@ MAX_FILE_SIZE_BYTES = {
 
 @router.post("/memories", response_model=MemoryResponse)
 async def create_memory(
+    background_tasks: BackgroundTasks,
     payload: MemoryCreateRequest,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> MemoryResponse:
-    return MemoryResponse.model_validate(store.create_memory(user_id, payload.model_dump()))
+    memory = store.create_memory(user_id, payload.model_dump())
+    if memory.get("_notification"):
+        background_tasks.add_task(dispatch_push_notification, store, memory["_notification"])
+    return MemoryResponse.model_validate(memory)
 
 
 @router.get("/memories", response_model=list[MemoryResponse])

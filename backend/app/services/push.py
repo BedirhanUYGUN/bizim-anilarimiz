@@ -20,9 +20,9 @@ class PushService:
         title: str,
         body: str,
         data: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> bool:
         if not push_tokens:
-            return
+            return False
         messages = [
             {
                 "to": token,
@@ -37,8 +37,11 @@ class PushService:
             response = self.client.post(EXPO_PUSH_URL, json=messages)
             if not response.is_success:
                 logger.warning("Expo Push API error: %s", response.text)
+                return False
+            return True
         except Exception:
             logger.exception("Failed to send push notifications")
+            return False
 
 
 _push_service: PushService | None = None
