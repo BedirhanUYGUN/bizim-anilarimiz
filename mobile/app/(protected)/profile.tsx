@@ -911,7 +911,7 @@ export default function ProfileScreen() {
           <Text style={styles.deleteAccountWarning}>
             Hesabını silmek istediğinden emin misin? Bağlantın arşivlenecek, anıların silinecek. Bu işlem geri alınamaz.
           </Text>
-          <Text style={styles.label}>Onaylamak için "SIL" yaz</Text>
+          <Text style={styles.label}>Onaylamak için {'"SIL"'} yaz</Text>
           <TextInput
             style={styles.input}
             value={deleteAccountConfirmText}
