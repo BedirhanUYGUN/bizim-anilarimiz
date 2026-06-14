@@ -1,0 +1,58 @@
+#!/bin/sh
+# main'e push etmeden once CI ile ayni hizli kontrolleri calistirir.
+# Sadece main'e push'ta devreye girer. Acil atlamak icin: git push --no-verify
+#
+# Aktiflestirme (klonlandiktan sonra bir kez):
+#   git config core.hooksPath .githooks
+
+protected_ref="refs/heads/main"
+pushing_to_main=0
+
+# Git, pre-push'a stdin'den "<local_ref> <local_sha> <remote_ref> <remote_sha>" satirlari verir
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "$protected_ref" ]; then
+    pushing_to_main=1
+  fi
+done
+
+# main'e push degilse dokunma
+if [ "$pushing_to_main" -eq 0 ]; then
+  exit 0
+fi
+
+echo "[pre-push] main'e push -> CI hizli kontrolleri calistiriliyor..."
+fail=0
+
+# --- Backend: ruff + pytest (venv python'u backend'e gore goreli) ---
+if [ -x backend/.venv/Scripts/python.exe ]; then
+  pyrel=".venv/Scripts/python.exe"
+elif [ -x backend/.venv/bin/python ]; then
+  pyrel=".venv/bin/python"
+else
+  pyrel=""
+fi
+
+if [ -n "$pyrel" ]; then
+  echo "[pre-push] backend: ruff + pytest"
+  ( cd backend && "$pyrel" -m ruff check . && "$pyrel" -m pytest -q ) || fail=1
+else
+  echo "[pre-push] UYARI: backend/.venv bulunamadi -> backend kontrolleri atlandi"
+fi
+
+# --- Mobile: lint + typecheck + test (npm run ci) ---
+if [ -d mobile/node_modules ]; then
+  echo "[pre-push] mobile: lint + typecheck + test"
+  ( cd mobile && npm run ci ) || fail=1
+else
+  echo "[pre-push] UYARI: mobile/node_modules bulunamadi -> mobile kontrolleri atlandi"
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo ""
+  echo "[pre-push] ENGELLENDI: kontroller basarisiz. Duzeltip tekrar push et."
+  echo "[pre-push] (Acil durumda atlamak icin: git push --no-verify)"
+  exit 1
+fi
+
+echo "[pre-push] Tum hizli kontroller gecti. (expo-doctor + expo export'u CI dogrular.) Push devam ediyor."
+exit 0
