@@ -47,11 +47,13 @@ jobs:
         run: python -m pytest -q
 
   mobile:
-    name: Mobile lint, typecheck, and tests
+    name: Mobile lint, typecheck, test & build
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: mobile
+    env:
+      EXPO_NO_TELEMETRY: "1"
 
     steps:
       - name: Checkout
@@ -60,7 +62,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "24"
+          node-version-file: mobile/.nvmrc
           cache: npm
           cache-dependency-path: mobile/package-lock.json
 
@@ -69,3 +71,11 @@ jobs:
 
       - name: Lint, typecheck, and test mobile
         run: npm run ci
+
+      - name: Expo Doctor (proje ve bagimlilik sagligi)
+        run: npx expo-doctor
+
+      - name: Build dogrulamasi (Metro bundle - android + ios)
+        run: |
+          npx expo export --platform android --output-dir dist/android
+          npx expo export --platform ios --output-dir dist/ios
