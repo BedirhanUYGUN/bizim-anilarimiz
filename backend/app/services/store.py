@@ -15,7 +15,6 @@ from app.core.config import get_settings
 from app.core.observability import trace_public_methods
 from app.schemas.common import CountdownCard, RelationshipCounter
 
-
 # S-005: 10 karakter, üst-case alfanumerik. 36^10 ≈ 3.6e15 — slowapi 5/min
 # brute-force koruması ile birlikte enumeration pratik dışı.
 _INVITE_CODE_LENGTH = 10
@@ -601,7 +600,11 @@ class InMemoryStore:
         if creator_email and creator_email == normalized_invitee:
             raise HTTPException(status_code=400, detail="Kendinize davet gönderemezsiniz.")
         matching_profile_id = next(
-            (pid for pid, profile in self.profiles.items() if (profile.get("email") or "").lower().strip() == normalized_invitee),
+            (
+                pid
+                for pid, profile in self.profiles.items()
+                if (profile.get("email") or "").lower().strip() == normalized_invitee
+            ),
             None,
         )
         if matching_profile_id == user_id:
@@ -991,7 +994,7 @@ class InMemoryStore:
             memory = self._ensure_memory_access(user_id, memory_id)
         except HTTPException as exc:
             if exc.status_code in {403, 404}:
-                raise HTTPException(status_code=404, detail="Anı bulunamadı.")
+                raise HTTPException(status_code=404, detail="Anı bulunamadı.") from None
             raise
         if memory["author_id"] != user_id:
             raise HTTPException(

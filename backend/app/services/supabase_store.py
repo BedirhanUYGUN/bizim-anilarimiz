@@ -1447,7 +1447,7 @@ class SupabaseStore:
             memory = self.get_memory(user_id, memory_id)
         except HTTPException as exc:
             if exc.status_code in {403, 404}:
-                raise HTTPException(status_code=404, detail="Anı bulunamadı.")
+                raise HTTPException(status_code=404, detail="Anı bulunamadı.") from None
             raise
         if memory["author_id"] != user_id:
             raise HTTPException(
@@ -2028,9 +2028,13 @@ class SupabaseStore:
         effective_category = payload.get("category") if payload.get("category") is not None else sd["category"]
         raw_event_date = payload.get("event_date")
         if raw_event_date is None:
-            effective_event_date = date.fromisoformat(sd["event_date"]) if isinstance(sd["event_date"], str) else sd["event_date"]
+            effective_event_date = (
+                date.fromisoformat(sd["event_date"]) if isinstance(sd["event_date"], str) else sd["event_date"]
+            )
         else:
-            effective_event_date = raw_event_date if isinstance(raw_event_date, date) else date.fromisoformat(raw_event_date)
+            effective_event_date = (
+                raw_event_date if isinstance(raw_event_date, date) else date.fromisoformat(raw_event_date)
+            )
         if (
             effective_category in ("anniversary", "birthday")
             and effective_event_date > date.today()
