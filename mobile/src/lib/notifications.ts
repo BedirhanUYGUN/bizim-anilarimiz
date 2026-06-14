@@ -16,6 +16,14 @@ const pushNotificationsEnabled =
 
 let cachedModule: NotificationsModule | null = null;
 
+function getEasProjectId(): string | undefined {
+  const envProjectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim();
+  if (envProjectId) return envProjectId;
+
+  const extra = Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined;
+  return extra?.eas?.projectId;
+}
+
 function loadNotifications(): NotificationsModule | null {
   if (!pushNotificationsEnabled) return null;
   if (isExpoGo) return null;
@@ -61,7 +69,7 @@ export async function registerForPushNotifications(): Promise<string | null> {
   let token: string;
   try {
     const tokenData = await Notifications.getExpoPushTokenAsync({
-      projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID ?? undefined,
+      projectId: getEasProjectId(),
     });
     token = tokenData.data;
   } catch (error) {
@@ -108,7 +116,7 @@ export async function getExpoPushToken(): Promise<string | null> {
     const { status } = await Notifications.getPermissionsAsync();
     if (status !== "granted") return null;
     const tokenData = await Notifications.getExpoPushTokenAsync({
-      projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID ?? undefined,
+      projectId: getEasProjectId(),
     });
     return tokenData.data;
   } catch {

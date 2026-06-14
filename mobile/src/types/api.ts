@@ -37,6 +37,7 @@ export type NotificationType =
   | "nostalgia"
   | "think_of_you"
   | "capsule"
+  | "capsule_available"
   | "memory_activity"
   | "bucket_activity";
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Platform, AppState, type AppStateStatus } from "react-native";
-import { Stack, router } from "expo-router";
+import { Stack, router, type Href } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import { useFonts } from "expo-font";
@@ -27,6 +27,7 @@ import {
   registerForPushNotifications,
   addNotificationResponseListener,
 } from "../src/lib/notifications";
+import { getNotificationRoute } from "../src/lib/notificationRouting";
 import { captureException, installGlobalErrorHandlers } from "../src/lib/observability";
 import { queryClient } from "../src/lib/queryClient";
 import { DialogProvider } from "../src/components/ui/dialog/DialogProvider";
@@ -77,8 +78,9 @@ function AppContent({ fontsReady }: { fontsReady: boolean }) {
   useEffect(() => {
     responseListener.current = addNotificationResponseListener((response) => {
       const data = response.notification.request.content.data as Record<string, string> | undefined;
-      if (data?.type === "think_of_you") {
-        router.push("/(protected)/(tabs)/dashboard");
+      const targetRoute = getNotificationRoute(data);
+      if (targetRoute) {
+        router.push(targetRoute as Href);
       }
     });
 
