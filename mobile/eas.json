@@ -1,0 +1,29 @@
+{
+  "cli": {
+    "version": ">= 18.0.5",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal"
+    },
+    "preview": {
+      "distribution": "internal"
+    },
+    "production": {
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://api.example.com",
+        "EXPO_PUBLIC_PUSH_NOTIFICATIONS_ENABLED": "true",
+        "EXPO_PUBLIC_EAS_PROJECT_ID": "00000000-0000-0000-0000-000000000000",
+        "EXPO_PUBLIC_AUTH_WEB_BASE_URL": "https://bizimanilarimiz.example.com",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ornek-proje.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "ORNEK_ANAHTAR"
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}
