@@ -175,7 +175,7 @@ npm run ios
 - Backend'i bir platforma deploy edin (Railway, Render, Fly.io vb.)
 - `EXPO_PUBLIC_API_URL`'i production backend adresinize güncelleyin
 - Push bildirimler için APNs/FCM sertifikalarını yapılandırın
-- Zamanlanmış bildirimler için scheduler kurun ve `POST /internal/notifications/dispatch` çağrısını `X-Internal-Job-Token` header'ı ile tetikleyin
+- Zamanlanmış bildirimler için Supabase tarafında `notification_dispatch_url` ve `notification_dispatch_token` Vault secret'larını tanımlayın; migration `20_schedule_notification_dispatch.sql` bu endpoint'i `pg_cron + pg_net` ile her 5 dakikada bir tetikler
 - `eas build` ile production build alın
 
 ---
