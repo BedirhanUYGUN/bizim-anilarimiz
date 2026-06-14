@@ -146,6 +146,58 @@ def test_recover_pair_invite_ignores_used_invites(store: InMemoryStore) -> None:
     assert exc_info.value.status_code == 404
 
 
+def test_create_pair_invite_refreshes_expired_unaccepted_invite(store: InMemoryStore) -> None:
+    """B-030 — Süresi dolmuş ama kabul edilmemiş davet varken create_pair_invite
+    hata vermeden mevcut satırı tazeler: yeni kod, yeni geçerlilik, duplicate yok.
+
+    SupabaseStore tarafında migration 18'deki partial unique index süresi dolmuş
+    kabul edilmemiş daveti reuse zorunlu kılar; InMemoryStore de aynı semantiğe
+    hizalanır (yeni satır yerine satır yeniden kullanılır)."""
+    bootstrap_profiles(store)
+    first = store.create_pair_invite("alice", "bob@example.com")
+    first_id = next(
+        inv_id for inv_id, inv in store.invites.items() if inv["code"] == first["code"]
+    )
+    # Daveti elle süresi dolmuş yap (cleanup cron öncesi durum).
+    store.invites[first_id]["expires_at"] = utcnow() - timedelta(hours=1)
+    old_code = store.invites[first_id]["code"]
+
+    second = store.create_pair_invite("alice", "bob@example.com")
+
+    # Aynı satır yeniden kullanıldı; ikinci bir davet oluşmadı.
+    assert len(store.invites) == 1
+    assert second["id"] == first_id
+    # Kod ve geçerlilik tazelendi.
+    assert second["code"] != old_code
+    assert store.invites[first_id]["expires_at"] > utcnow()
+    assert store.invites[first_id]["accepted_by"] is None
+
+
+def test_create_pair_invite_keeps_code_when_valid_invite_exists(store: InMemoryStore) -> None:
+    """B-031 — GEÇERLİ kabul edilmemiş davet varken create_pair_invite tekrar
+    çağrıldığında AYNI kod ve aynı expires_at döner (idempotency korunur). Aksi
+    halde kullanıcının zaten paylaştığı kod geçersiz kalırdı. invitee_email ve
+    attach_existing_memories yine güncellenebilir (B-021)."""
+    bootstrap_profiles(store)
+    first = store.create_pair_invite("alice", "bob@example.com", attach_existing_memories=False)
+    first_id = next(
+        inv_id for inv_id, inv in store.invites.items() if inv["code"] == first["code"]
+    )
+    first_expires_at = store.invites[first_id]["expires_at"]
+
+    # Kullanıcı ekranı tekrar açıp toggle'ı değiştirip yeniden çağırır.
+    second = store.create_pair_invite("alice", "carol@example.com", attach_existing_memories=True)
+
+    # Tek satır; kod ve geçerlilik DEĞİŞMEDİ (paylaşılan kod korunur).
+    assert len(store.invites) == 1
+    assert second["id"] == first_id
+    assert second["code"] == first["code"]
+    assert store.invites[first_id]["expires_at"] == first_expires_at
+    # invitee_email + attach toggle güncellenebilir.
+    assert second["invitee_email"] == "carol@example.com"
+    assert second["attach_existing_memories"] is True
+
+
 def test_update_couple_fields(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     today = date.today()
@@ -1294,7 +1346,8 @@ def test_future_capsule_unlocks_when_time_passed(store: InMemoryStore) -> None:
     )
     unlocked = store.unlock_future_capsule("alice", capsule["id"])
     assert unlocked["payload"] == "secret-message"
-    assert unlocked["status"] == "available"
+    # SupabaseStore paritesi: açılan kapsül "opened" döner ("available" değil).
+    assert unlocked["status"] == "opened"
 
 
 def test_future_capsule_list_shows_correct_status(store: InMemoryStore) -> None:
@@ -1320,6 +1373,31 @@ def test_future_capsule_list_shows_correct_status(store: InMemoryStore) -> None:
     # Payload should not be revealed in list
     for c in capsules:
         assert c["payload"] is None
+
+
+def test_future_capsule_opened_status_preserved_when_open_at_past(store: InMemoryStore) -> None:
+    """B-031 — Saklı durumu "opened" olan ve open_at'i geçmişte kalan kapsül
+    "opened" döner ("available"'a düşmez). SupabaseStore._normalize_capsule
+    paritesi: yalnızca "locked" → "available" yükseltilir, "opened" korunur.
+    Aksi halde açılmış kapsül dev'de tekrar açılabilir görünürdü."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice",
+        {
+            "title": "Opened capsule",
+            "payload": "opened-stays-opened",
+            "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "media_path": None,
+        },
+    )
+    store.unlock_future_capsule("alice", capsule["id"])
+    # Saklı durum gerçekten "opened" ve open_at geçmişte.
+    assert store.future_capsules[capsule["id"]]["status"] == "opened"
+
+    listed = {c["title"]: c for c in store.list_future_capsules("alice")}
+    assert listed["Opened capsule"]["status"] == "opened"
+    # Liste yüzeyinde payload yine açığa çıkmaz.
+    assert listed["Opened capsule"]["payload"] is None
 
 
 def test_future_capsule_not_found_raises_404(store: InMemoryStore) -> None:
@@ -1457,7 +1535,8 @@ def test_unlock_capsule_already_opened_returns_existing_state(store: InMemorySto
     first = store.unlock_future_capsule("alice", capsule["id"])
     first_opened_at = store.future_capsules[capsule["id"]].get("opened_at")
     assert first_opened_at is not None
-    assert first["status"] == "available"
+    # SupabaseStore paritesi: açılmış kapsül "opened" durumunu korur.
+    assert first["status"] == "opened"
     assert first["payload"] == "once-opened-stays-opened"
 
     second = store.unlock_future_capsule("alice", capsule["id"])

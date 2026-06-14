@@ -617,7 +617,13 @@ class SupabaseStore:
         if invitee_profile and invitee_profile.get("id") == user_id:
             raise HTTPException(status_code=400, detail="Kendinize davet gönderemezsiniz.")
 
-        # B-010 idempotency: aynı kullanıcı için aktif davet varsa onu döndür.
+        # B-010 idempotency: aynı kullanıcı için kabul edilmemiş davet varsa onu
+        # tazele. B-030: `expires_at gte now` filtresi KALDIRILDI; süresi dolmuş
+        # ama kabul edilmemiş davet de bulunmalı. Aksi halde migration 18'deki
+        # partial unique index (accepted_by_profile_id IS NULL, expiry koşulu yok)
+        # yeni INSERT'i engeller → PostgREST 23505 → HTTP 409 ve kullanıcı temizlik
+        # cron'una kadar yeni davet oluşturamaz. Satırı reuse edip code + expires_at
+        # resetleyerek unique index çakışması olmadan taze geçerli kod üretilir.
         existing = self._request(
             "GET",
             self._table_url("pair_invites"),
@@ -626,7 +632,6 @@ class SupabaseStore:
                 "select": "*",
                 "created_by_profile_id": f"eq.{user_id}",
                 "accepted_by_profile_id": "is.null",
-                "expires_at": f"gte.{utcnow().isoformat()}",
                 "order": "created_at.desc",
                 "limit": "1",
             },
@@ -640,6 +645,19 @@ class SupabaseStore:
                 "invitee_email": normalized_invitee,
                 "attach_existing_memories": attach_existing_memories,
             }
+            # B-031: code + expires_at YALNIZCA mevcut davet süresi dolmuşsa
+            # tazelenir. Hâlâ geçerli davette kodu yeniden üretmek, kullanıcının
+            # zaten paylaştığı kodu geçersiz kılar → eşleşme akışında regresyon.
+            # B-030: süresi dolmuş kabul edilmemiş davet bu dalda reuse edilir;
+            # böylece migration 18'deki partial unique index INSERT'i engellemez.
+            existing_expires_at = datetime.fromisoformat(
+                existing["expires_at"].replace("Z", "+00:00")
+            )
+            if existing_expires_at <= utcnow():
+                patch_payload["code"] = generate_invite_code()
+                patch_payload["expires_at"] = (
+                    utcnow() + timedelta(hours=self.settings.invite_ttl_hours)
+                ).isoformat()
             return self._patch_one(
                 "pair_invites",
                 filters={"id": f"eq.{existing['id']}"},

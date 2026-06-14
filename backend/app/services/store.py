@@ -617,27 +617,37 @@ class InMemoryStore:
         if matching_profile_id == user_id:
             raise HTTPException(status_code=400, detail="Kendinize davet gönderemezsiniz.")
 
-        # B-010 idempotency: aynı kullanıcı için aktif davet varsa onu döndür.
-        # Birden fazla aktif davet üretmek partner bağlama akışını karıştırır.
+        now = utcnow()
+
+        # B-010 idempotency: aynı kullanıcı için kabul edilmemiş davet varsa onu
+        # yeniden kullan. Birden fazla davet üretmek partner bağlama akışını
+        # karıştırır. B-030: süresi dolmuş ama kabul edilmemiş davet de bulunur
+        # (expiry filtresi yok); aksi halde production'da migration 18'deki partial
+        # unique index INSERT'i engeller, InMemory tarafında da gereksiz duplicate
+        # satır kalırdı.
         existing = next(
             (
                 entry
                 for entry in self.invites.values()
-                if entry["created_by"] == user_id
-                and not entry["accepted_by"]
-                and entry["expires_at"] >= utcnow()
+                if entry["created_by"] == user_id and not entry["accepted_by"]
             ),
             None,
         )
         if existing is not None:
-            # Mevcut daveti güncellenmiş invitee_email ile senkronize et.
-            # B-021: attach_existing_memories de güncel çağrıdaki opt-in değerine
-            # senkronlanır (kullanıcı UI'da toggle'ı değiştirip yeniden çağırabilir).
+            # B-021: invitee_email + attach_existing_memories her idempotent çağrıda
+            # güncel opt-in değerine senkronlanır (kullanıcı UI'da toggle'ı değiştirip
+            # yeniden çağırabilir).
             existing["invitee_email"] = normalized_invitee
             existing["attach_existing_memories"] = attach_existing_memories
+            # B-031: kod + geçerlilik YALNIZCA mevcut davet süresi dolmuşsa tazelenir.
+            # Hâlâ geçerli davette kodu yeniden üretmek, kullanıcının zaten paylaştığı
+            # kodu geçersiz kılar → eşleşme akışında regresyon. Geçerli davette mevcut
+            # code/expires_at korunur (B-010 idempotency).
+            if existing["expires_at"] <= now:
+                existing["code"] = generate_invite_code()
+                existing["expires_at"] = now + timedelta(hours=get_settings().invite_ttl_hours)
             return existing
 
-        now = utcnow()
         invite = {
             "id": generate_id(),
             "code": generate_invite_code(),
@@ -1419,14 +1429,19 @@ class InMemoryStore:
         return view
 
     def _capsule_view(self, capsule: dict[str, Any], include_payload: bool = False) -> dict[str, Any]:
-        available = capsule["open_at"] <= utcnow()
+        # SupabaseStore._normalize_capsule paritesi: yalnızca `locked` → `available`
+        # yükseltilir; saklı `opened` durumu korunur (aksi halde açılmış kapsül
+        # tekrar `available` görünüp payload'ı yeniden açığa çıkarırdı).
+        status = capsule["status"]
+        if status == "locked" and capsule["open_at"] <= utcnow():
+            status = "available"
         return {
             "id": capsule["id"],
             "title": capsule["title"],
             "open_at": capsule["open_at"],
-            "status": "available" if available else capsule["status"],
+            "status": status,
             "media_path": capsule.get("media_path"),
-            "payload": capsule["payload"] if include_payload and available else None,
+            "payload": capsule["payload"] if include_payload and status != "locked" else None,
             "created_at": capsule["created_at"],
         }
 
