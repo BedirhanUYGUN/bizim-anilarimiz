@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 
 from app.api.rate_limit import limiter
-from app.api.routes import auth, couple, engagement, memories, observability, profile
+from app.api.routes import auth, couple, engagement, internal, memories, observability, profile
 from app.core.config import get_settings
 from app.core.observability import log_extra, new_request_id, reset_request_id, set_request_id
 
@@ -157,6 +157,7 @@ def create_app() -> FastAPI:
     app.include_router(couple.router)
     app.include_router(memories.router)
     app.include_router(engagement.router)
+    app.include_router(internal.router)
     app.include_router(observability.router)
     return app
 

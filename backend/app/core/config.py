@@ -49,6 +49,7 @@ class Settings:
         # Sadece legacy HS256 imzalı projeler için gerekli; ES256/JWKS projelerinde boş kalabilir.
         self.supabase_jwt_secret = os.getenv("SUPABASE_JWT_SECRET", "")
         self.supabase_timeout_seconds = float(os.getenv("SUPABASE_TIMEOUT_SECONDS", "15"))
+        self.internal_job_token = os.getenv("INTERNAL_JOB_TOKEN", "")
         self.storage_bucket_memories = os.getenv("SUPABASE_STORAGE_BUCKET_MEMORIES", "memories")
         self.storage_bucket_avatars = os.getenv("SUPABASE_STORAGE_BUCKET_AVATARS", "avatars")
         self.storage_bucket_capsules = os.getenv("SUPABASE_STORAGE_BUCKET_CAPSULES", "capsules")
