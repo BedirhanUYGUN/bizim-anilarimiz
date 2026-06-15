@@ -29,9 +29,9 @@ coverage/
 # Python build artifacts
 *.egg-info/
 
-# Firebase config (lokal tutulur, repo'ya girmez)
-mobile/google-services.json
-
 # Supabase local temp
 supabase/.temp/
+
+# MCP sunucu ayarı (credential içerebilir, lokal tutulur)
+.mcp.json
 
