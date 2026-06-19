@@ -38,6 +38,11 @@
     "android": {
       "googleServicesFile": "./google-services.json",
       "package": "com.novagraph.bizimanilarimiz",
+      "config": {
+        "googleMaps": {
+          "apiKey": ""
+        }
+      },
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/app-icon.png",
         "backgroundColor": "#fff7f1"
