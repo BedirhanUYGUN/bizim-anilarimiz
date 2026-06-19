@@ -28,7 +28,7 @@ async def create_supabase_session(
     settings = get_settings()
     access_token = payload.access_token or extract_bearer_token(authorization)
     auth_mode = "development-fallback"
-    user_id = payload.user_id
+    user_id = str(payload.user_id) if payload.user_id is not None else None
     email = payload.email
     full_name = payload.full_name
 
