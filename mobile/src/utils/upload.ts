@@ -52,11 +52,12 @@ function parseSupabaseError(status: number, responseText: string): UploadError {
   return new UploadError("unknown", rawMessage || `Yükleme başarısız (HTTP ${status}).`, status);
 }
 
-// M-013: 50MB üstü dosyalar (genelde video) için XHR + blob() yolu RN
-// üzerinde tüm dosyayı RAM'e yükler ve düşük belleğe sahip cihazlarda crash
-// yapar. Bu eşiğin üstünde FileSystem.uploadAsync ile streaming PUT kullan;
-// progress event yine onProgress callback'i tetikler.
-const STREAM_UPLOAD_THRESHOLD_BYTES = 50 * 1024 * 1024;
+// M-013: XHR + blob() yolu RN üzerinde tüm dosyayı RAM'e yükler ve düşük
+// belleğe sahip cihazlarda crash riski yaratır. 20 MB üstü dosyalarda
+// FileSystem.uploadAsync ile streaming PUT kullan; progress event yine
+// onProgress callback'i tetikler. (Eski eşik 50 MB idi; orta boy videolar
+// da RAM baskısı yaratabildiğinden 20 MB'a çekildi.)
+const STREAM_UPLOAD_THRESHOLD_BYTES = 20 * 1024 * 1024;
 
 async function uploadViaFileSystem(
   uri: string,

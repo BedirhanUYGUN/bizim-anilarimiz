@@ -27,10 +27,17 @@ import { useCoupleGate } from "../../src/hooks/useCoupleGate";
 import type { SpecialDate, SpecialDateCategory } from "../../src/types/api";
 
 function daysSince(dateStr: string): number {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const target = new Date(dateStr + "T00:00:00");
-  return Math.floor((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
+  // TZ-güvenli parse: "YYYY-MM-DD" formatını UTC olarak yorumla. Backend
+  // days_since değerini doğrudan sunuyorsa o tercih edilmeli; bu fonksiyon
+  // local UI'da fallback hesaplama yapar.
+  const todayUtc = Date.UTC(
+    new Date().getFullYear(),
+    new Date().getMonth(),
+    new Date().getDate(),
+  );
+  const [year, month, day] = dateStr.split("-").map(Number);
+  const targetUtc = Date.UTC(year, month - 1, day);
+  return Math.floor((todayUtc - targetUtc) / (1000 * 60 * 60 * 24));
 }
 
 export default function SpecialDatesScreen() {

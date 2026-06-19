@@ -27,8 +27,11 @@ import { useConfetti } from "../../../src/hooks/useConfetti";
 import type { RelationshipCounter, SpecialDateCategory } from "../../../src/types/api";
 
 function formatNextOccurrence(isoDate: string): string {
-  const d = new Date(isoDate + "T00:00:00");
-  return d.toLocaleDateString("tr-TR", { day: "numeric", month: "long" });
+  // TZ-güvenli parse: "YYYY-MM-DD" formatını UTC olarak yorumla; cihaz TZ'sine
+  // göre gün kayması olmasın. toLocaleDateString ile yerel görüntü yine Türkçe.
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.toLocaleDateString("tr-TR", { day: "numeric", month: "long", timeZone: "UTC" });
 }
 
 function countdownBorderColor(

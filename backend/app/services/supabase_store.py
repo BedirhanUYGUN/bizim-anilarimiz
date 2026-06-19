@@ -705,7 +705,13 @@ class SupabaseStore:
                 detail="Çok fazla davet denemesi. Lütfen sonra tekrar dene.",
             )
         attempts.append(now)
-        self._redeem_attempts[user_id] = attempts
+        # Pencere kırpımından sonra liste her zaman dolu (en az `now` var); yine de
+        # defansif: boşsa anahtarı düşürerek sözlüğün sınırsız büyümesini önle
+        # (kullanıcı bir daha denemese bile eski boş liste kalmasın).
+        if attempts:
+            self._redeem_attempts[user_id] = attempts
+        else:
+            self._redeem_attempts.pop(user_id, None)
         if self.get_active_couple_id(user_id):
             raise HTTPException(status_code=400, detail="Zaten aktif bir bağlantın var.")
 
@@ -2298,6 +2304,18 @@ class SupabaseStore:
         )
         return [device["token"] for device in devices]
 
+    def remove_push_token(self, token: str) -> None:
+        # Expo DeviceNotRegistered vb. kalıcı hata dönen token'ı sil. token text
+        # alanı eq.{} filtresine girer; S-001 defansif kaçışla güvenli kıl.
+        safe_token = _safe_eq_value(token)
+        self._request(
+            "DELETE",
+            self._table_url("device_tokens"),
+            headers=self._service_headers(),
+            params={"token": f"eq.{safe_token}"},
+            allow_404=True,
+        )
+
     def list_pending_notifications(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._get_many(
             "notifications_log",
@@ -2308,11 +2326,56 @@ class SupabaseStore:
             },
         )
 
+    def claim_notification(self, notification_id: str) -> bool:
+        """At-most-once CLAIM: `PATCH ... delivered_at=now() WHERE id=X AND
+        delivered_at IS NULL`. PostgREST etkilenen satırları döndürür; dönen
+        liste boşsa bildirim zaten claim'lenmiş (başka dispatch aldı) → False.
+        Bu, uzun dispatch sırasında ikinci cron'un aynı bildirimi yeniden
+        göndermesini engeller (çift push koruması).
+        """
+        safe_id = _safe_eq_value(notification_id)
+        rows = self._request(
+            "PATCH",
+            self._table_url("notifications_log"),
+            headers=self._service_headers(prefer="return=representation"),
+            params={
+                "select": "id",
+                "id": f"eq.{safe_id}",
+                "delivered_at": "is.null",
+            },
+            json={"delivered_at": utcnow().isoformat()},
+            allow_404=True,
+        )
+        if not rows:
+            return False
+        if isinstance(rows, list):
+            return len(rows) > 0
+        return True
+
     def mark_notification_delivered(self, notification_id: str) -> None:
-        self._patch_one(
-            "notifications_log",
-            filters={"id": f"eq.{notification_id}"},
-            payload={"delivered_at": utcnow().isoformat()},
+        # Best-effort: bildirim cascade ile silinmiş olabilir (örn. ilişkili
+        # memory/couple). allow_404 ile dispatch patlamasın.
+        safe_id = _safe_eq_value(notification_id)
+        self._request(
+            "PATCH",
+            self._table_url("notifications_log"),
+            headers=self._service_headers(prefer="return=minimal"),
+            params={"id": f"eq.{safe_id}"},
+            json={"delivered_at": utcnow().isoformat()},
+            allow_404=True,
+        )
+
+    def unmark_notification_delivered(self, notification_id: str) -> None:
+        # Claim geri alma: geçici push hatasında bildirim yeniden pending'e döner.
+        # Best-effort — kayıt silinmişse sessizce geç.
+        safe_id = _safe_eq_value(notification_id)
+        self._request(
+            "PATCH",
+            self._table_url("notifications_log"),
+            headers=self._service_headers(prefer="return=minimal"),
+            params={"id": f"eq.{safe_id}"},
+            json={"delivered_at": None},
+            allow_404=True,
         )
 
     def build_dashboard(self, user_id: str) -> dict[str, Any]:

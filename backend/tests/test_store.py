@@ -3482,3 +3482,76 @@ def test_memory_media_preserves_insertion_order(store: InMemoryStore) -> None:
 
     result = store.get_memory("alice", memory["id"])
     assert [m["storage_path"] for m in result["media"]] == initial_paths + appended_paths
+
+
+# ---------------------------------------------------------------------------
+# Notification dispatch — claim (at-most-once) & invalid token cleanup
+# ---------------------------------------------------------------------------
+
+
+def _seed_pending_notification(
+    store: InMemoryStore, couple_id: str, recipient: str, notif_id: str = "notif-x"
+) -> dict:
+    pending = {
+        "id": notif_id,
+        "couple_id": couple_id,
+        "recipient_profile_id": recipient,
+        "type": "nostalgia",
+        "title": "Bir yıl önce bugün",
+        "body": "Eski anını hatırla.",
+        "created_at": utcnow(),
+        "delivered_at": None,
+    }
+    store.notifications.setdefault(couple_id, []).append(pending)
+    return pending
+
+
+def test_claim_notification_first_call_wins(store: InMemoryStore) -> None:
+    """At-most-once: ilk claim True döner ve delivered_at set edilir; ikinci
+    claim False döner (zaten claim'li)."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    pending = _seed_pending_notification(store, couple_id, "bob")
+
+    assert store.claim_notification("notif-x") is True
+    assert pending["delivered_at"] is not None
+    assert store.claim_notification("notif-x") is False
+
+
+def test_claim_notification_missing_returns_false(store: InMemoryStore) -> None:
+    assert store.claim_notification("does-not-exist") is False
+
+
+def test_unmark_notification_returns_to_pending(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    pending = _seed_pending_notification(store, couple_id, "bob")
+    store.claim_notification("notif-x")
+    assert pending["delivered_at"] is not None
+
+    store.unmark_notification_delivered("notif-x")
+    assert pending["delivered_at"] is None
+    # Yeniden claim edilebilir olmalı (retry).
+    assert store.claim_notification("notif-x") is True
+
+
+def test_remove_push_token_deletes_token(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.register_device(
+        "bob", {"token": "ExponentPushToken[bob1234567890]", "platform": "ios"}
+    )
+    assert store.get_user_push_tokens("bob") == ["ExponentPushToken[bob1234567890]"]
+
+    store.remove_push_token("ExponentPushToken[bob1234567890]")
+    assert store.get_user_push_tokens("bob") == []
+    # Owner anahtarı boş listeyle kalmamalı (sözlük temizliği).
+    assert "bob" not in store.devices
+
+
+def test_remove_push_token_keeps_other_tokens(store: InMemoryStore) -> None:
+    bootstrap_couple(store)
+    store.register_device("bob", {"token": "ExponentPushToken[keep111]", "platform": "ios"})
+    store.register_device("bob", {"token": "ExponentPushToken[drop222]", "platform": "ios"})
+
+    store.remove_push_token("ExponentPushToken[drop222]")
+    assert store.get_user_push_tokens("bob") == ["ExponentPushToken[keep111]"]

@@ -299,17 +299,42 @@ export const api = {
   },
 
   /**
-   * Anılarımı dışa aktar (ZIP). Auth barrier + single-flight refresh applied,
-   * same as request().
+   * Anılarımı dışa aktar (ZIP). Auth barrier + abort/timeout + single-flight
+   * refresh applied, same as request(). authReady AbortSignal'a duyarlı beklenir
+   * (nadir kilit riski kapatılır).
    */
   async exportMemoriesZip(): Promise<Blob> {
-    await authReady;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-    async function doFetch(): Promise<Response> {
-      return fetch(`${API_URL}/memories/export`, { headers: buildHeaders() });
+    try {
+      await awaitReadyOrAbort(controller.signal);
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (err instanceof Error && err.name === "AbortError") {
+        throw new ApiError(0, "İstek iptal edildi.");
+      }
+      throw err;
     }
 
-    const response = await withAuthRetry(doFetch);
+    async function doFetch(): Promise<Response> {
+      return fetch(`${API_URL}/memories/export`, {
+        signal: controller.signal,
+        headers: buildHeaders(),
+      });
+    }
+
+    let response: Response;
+    try {
+      response = await withAuthRetry(doFetch);
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === "AbortError") {
+        throw new ApiError(0, "Bağlantı zaman aşımına uğradı.");
+      }
+      throw new ApiError(0, "Ağ bağlantısı kurulamadı. İnternet bağlantınızı kontrol edin.");
+    } finally {
+      clearTimeout(timeoutId);
+    }
 
     if (!response.ok) {
       if (response.status === 403) {

@@ -389,17 +389,19 @@ export function AuthProvider({ children }: PropsWithChildren) {
     // Do NOT call markReady() yet. Barrier kapalı kalır; auth state'i Supabase
     // event ile yerleştiğinde veya aşağıdaki watchdog ile açılır.
     if (supabaseEnabled) {
-      // F3: Unregister push token before sign-out so server stops delivering
-      // notifications to a device that is no longer authenticated. Failure is
-      // intentionally swallowed — it must not block sign-out.
-      try {
-        const pushToken = await getExpoPushToken();
-        if (pushToken) {
-          await api.unregisterDevice(pushToken);
+      // F3: Unregister push token so server stops delivering notifications to a
+      // device no longer authenticated. Fire-and-forget: signOut must not block
+      // on a potentially slow/failing network request (15 s timeout risk).
+      void (async () => {
+        try {
+          const pushToken = await getExpoPushToken();
+          if (pushToken) {
+            await api.unregisterDevice(pushToken);
+          }
+        } catch {
+          // Silently skip — device might lack notification permission or be offline.
         }
-      } catch {
-        // Silently skip — device might lack notification permission or be offline.
-      }
+      })();
 
       // M-004: Watchdog — Supabase `onAuthStateChange("SIGNED_OUT")` event'i
       // tetiklenmezse (örn. ağ kesintisi, supabase-js iç hata) barrier sonsuza

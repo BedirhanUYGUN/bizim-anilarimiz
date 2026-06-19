@@ -73,12 +73,12 @@ const TURKEY_FALLBACK_REGION: Region = {
 // ─── Yardımcı fonksiyonlar ────────────────────────────────────────────────────
 
 function pinsBoundingRegion(pins: MemoryMapPoint[]): Region {
-  const lats = pins.map((p) => p.latitude);
-  const lngs = pins.map((p) => p.longitude);
-  const minLat = Math.min(...lats);
-  const maxLat = Math.max(...lats);
-  const minLng = Math.min(...lngs);
-  const maxLng = Math.max(...lngs);
+  // reduce yerine spread kullanmak çok büyük dizilerde "Maximum call stack" riski
+  // yaratır. reduce her zaman güvenli ve dizi boyutundan bağımsız çalışır.
+  const minLat = pins.reduce((acc, p) => Math.min(acc, p.latitude), pins[0].latitude);
+  const maxLat = pins.reduce((acc, p) => Math.max(acc, p.latitude), pins[0].latitude);
+  const minLng = pins.reduce((acc, p) => Math.min(acc, p.longitude), pins[0].longitude);
+  const maxLng = pins.reduce((acc, p) => Math.max(acc, p.longitude), pins[0].longitude);
   return {
     latitude: (minLat + maxLat) / 2,
     longitude: (minLng + maxLng) / 2,
@@ -424,15 +424,23 @@ export default function MapScreen() {
 
   // ─── Cluster render callback ────────────────────────────────────────────────
 
-  const renderCluster = (cluster: any) => {
-    const { id, geometry, onPress, properties } = cluster;
-    const { point_count: count } = properties;
-    const [lng, lat] = geometry.coordinates;
+  const renderCluster = (cluster: {
+    id?: unknown;
+    geometry?: { coordinates?: [number, number] };
+    onPress?: () => void;
+    properties?: { point_count?: number };
+  }) => {
+    // Defansif guard: react-native-map-clustering cluster shape'i farklı
+    // versiyonlarda değişebilir; erişim öncesi varlık kontrolü yapılır.
+    const coordinates = cluster.geometry?.coordinates;
+    if (!coordinates || coordinates.length < 2) return null;
+    const [lng, lat] = coordinates;
+    const count = cluster.properties?.point_count ?? 0;
     return (
       <Marker
-        key={`cluster-${id}`}
+        key={`cluster-${String(cluster.id ?? "")}`}
         coordinate={{ latitude: lat, longitude: lng }}
-        onPress={onPress}
+        onPress={cluster.onPress}
       >
         <View style={styles.clusterBubble}>
           <Text style={styles.clusterText}>{count}</Text>

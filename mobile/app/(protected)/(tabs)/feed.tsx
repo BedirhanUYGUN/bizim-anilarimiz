@@ -427,6 +427,16 @@ export default function FeedScreen() {
         </View>
       ) : null}
 
+      {/* Sayfalama hatası — mevcut liste korunur, inline hata gösterilir */}
+      {memoriesQuery.isError && memories.length > 0 ? (
+        <View style={[styles.nextPageLoader, styles.padded]}>
+          <ErrorBanner
+            message={extractDetail(memoriesQuery.error) ?? "Sonraki sayfa yüklenemedi."}
+            onRetry={() => void memoriesQuery.refetch()}
+          />
+        </View>
+      ) : null}
+
       {/* Sadece sonuncusu render edildiğinde ve filtre yokken "yeni anı" CTA */}
       {!isFiltering && !memoriesQuery.hasNextPage && memories.length > 0 ? (
         <View style={styles.endRow}>
@@ -469,7 +479,10 @@ export default function FeedScreen() {
     );
   }
 
-  if (memoriesQuery.isError) {
+  // Tam-ekran hata sadece mevcut veri yoksa gösterilir. Sayfalama hatası
+  // (sonraki sayfa yüklenemedi) durumunda liste içinde inline gösterilir;
+  // kullanıcı elindeki anıları kaybetmez.
+  if (memoriesQuery.isError && memories.length === 0) {
     return (
       <View style={styles.screen}>
         <View style={[styles.contentContainer, styles.padded]}>

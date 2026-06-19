@@ -340,9 +340,15 @@ class StoreProtocol(Protocol):
 
     def get_user_push_tokens(self, user_id: str) -> list[str]: ...
 
+    def remove_push_token(self, token: str) -> None: ...
+
     def list_pending_notifications(self, limit: int = 50) -> list[dict[str, Any]]: ...
 
+    def claim_notification(self, notification_id: str) -> bool: ...
+
     def mark_notification_delivered(self, notification_id: str) -> None: ...
+
+    def unmark_notification_delivered(self, notification_id: str) -> None: ...
 
     def build_dashboard(self, user_id: str) -> dict[str, Any]: ...
 
@@ -1571,6 +1577,17 @@ class InMemoryStore:
     def get_user_push_tokens(self, user_id: str) -> list[str]:
         return [device["token"] for device in self.devices.get(user_id, [])]
 
+    def remove_push_token(self, token: str) -> None:
+        # Expo DeviceNotRegistered vb. kalıcı hata dönen token'ı her kullanıcıdan
+        # temizle. SupabaseStore ile parite: token globally unique olduğu için
+        # tek bir owner'da bulunur ama defansif olarak tüm owner'larda taranır.
+        for owner_id, devices in list(self.devices.items()):
+            filtered = [entry for entry in devices if entry.get("token") != token]
+            if filtered:
+                self.devices[owner_id] = filtered
+            else:
+                self.devices.pop(owner_id, None)
+
     def list_pending_notifications(self, limit: int = 50) -> list[dict[str, Any]]:
         pending: list[dict[str, Any]] = []
         for items in self.notifications.values():
@@ -1580,12 +1597,39 @@ class InMemoryStore:
         pending.sort(key=lambda item: item.get("created_at") or utcnow())
         return pending[:limit]
 
+    def claim_notification(self, notification_id: str) -> bool:
+        """At-most-once: bildirimi yalnızca hâlâ pending ise atomik olarak
+        delivered işaretle. True = bu çağrı claim'i aldı (gönderilmeli);
+        False = zaten claim'li (başka dispatch aldı, atla).
+
+        InMemoryStore tek process içinde `_redeem_lock` ile serileştirilir;
+        SupabaseStore'da `PATCH ... WHERE delivered_at IS NULL` + dönen satır
+        kontrolü ile aynı garanti sağlanır.
+        """
+        with self._redeem_lock:
+            for items in self.notifications.values():
+                for item in items:
+                    if item.get("id") == notification_id:
+                        if item.get("delivered_at") is not None:
+                            return False
+                        item["delivered_at"] = utcnow()
+                        return True
+        return False
+
     def mark_notification_delivered(self, notification_id: str) -> None:
         delivered_at = utcnow()
         for items in self.notifications.values():
             for item in items:
                 if item.get("id") == notification_id:
                     item["delivered_at"] = delivered_at
+                    return
+
+    def unmark_notification_delivered(self, notification_id: str) -> None:
+        # Claim geri alma: geçici push hatasında bildirim yeniden pending'e döner.
+        for items in self.notifications.values():
+            for item in items:
+                if item.get("id") == notification_id:
+                    item["delivered_at"] = None
                     return
 
     def build_dashboard(self, user_id: str) -> dict[str, Any]:

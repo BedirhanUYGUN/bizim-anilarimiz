@@ -288,23 +288,33 @@ export default function CreateMemoryScreen() {
         {
           onSuccess: () => {
             if (failures.length > 0) {
-              const failureSummary = failures.map((f) => f.reason).join("; ");
-              toast.show({ tone: "error", title: `${failures.length} dosya yüklenemedi`, description: failureSummary });
+              // Kısmi başarı: anı oluşturuldu ama bazı dosyalar yüklenemedi.
+              // Başarısız asset URI'larını listede seçili bırak; kullanıcı
+              // hangi dosyanın eksik kaldığını görebilsin ve tekrar deneyebilsin.
+              const failedUris = new Set(failures.map((f) => f.fileName));
+              setSelectedAssets((prev) => prev.filter((a) => failedUris.has(a.fileName)));
+              const failureSummary = failures.map((f) => `${f.fileName}: ${f.reason}`).join("\n");
+              toast.show({
+                tone: "error",
+                title: `${failures.length} dosya yüklenemedi — anı yine de oluşturuldu`,
+                description: failureSummary,
+              });
+              // Kısmi başarıda navigate yok; kullanıcı ekranda kalır.
             } else {
               toast.show({ tone: "success", title: "Anı oluşturuldu." });
+              triggerConfetti();
+              // M-006: ref ile sakla, unmount'ta temizlenir; navigate'den önce
+              // can-go-back kontrolü deep-link senaryosunu da güvenli kılar.
+              if (backTimerRef.current) clearTimeout(backTimerRef.current);
+              backTimerRef.current = setTimeout(() => {
+                backTimerRef.current = null;
+                if (router.canGoBack()) {
+                  router.back();
+                } else {
+                  router.replace("/(protected)/(tabs)/feed");
+                }
+              }, 1200);
             }
-            triggerConfetti();
-            // M-006: ref ile sakla, unmount'ta temizlenir; navigate'den önce
-            // can-go-back kontrolü deep-link senaryosunu da güvenli kılar.
-            if (backTimerRef.current) clearTimeout(backTimerRef.current);
-            backTimerRef.current = setTimeout(() => {
-              backTimerRef.current = null;
-              if (router.canGoBack()) {
-                router.back();
-              } else {
-                router.replace("/(protected)/(tabs)/feed");
-              }
-            }, 1200);
           },
           onError: (error) => {
             toast.show({

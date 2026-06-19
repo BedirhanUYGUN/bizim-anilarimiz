@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Linking, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -70,10 +70,16 @@ function notificationSummary(profile: Profile | null): string {
 }
 
 function daysSince(dateStr: string): number {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const target = new Date(dateStr + "T00:00:00");
-  return Math.floor((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
+  // TZ-güvenli parse: "YYYY-MM-DD" formatını UTC olarak yorumla; cihaz TZ'sine
+  // göre gün kayması olmasın.
+  const todayUtc = Date.UTC(
+    new Date().getFullYear(),
+    new Date().getMonth(),
+    new Date().getDate(),
+  );
+  const [year, month, day] = dateStr.split("-").map(Number);
+  const targetUtc = Date.UTC(year, month - 1, day);
+  return Math.floor((todayUtc - targetUtc) / (1000 * 60 * 60 * 24));
 }
 
 function categoryIcon(category: string): keyof typeof Ionicons.glyphMap {
@@ -241,6 +247,20 @@ export default function ProfileScreen() {
         },
       },
     );
+  }
+
+  function handleReportChildSafetyConcern() {
+    const subject = encodeURIComponent("Child Safety Concern - Bizim Anılarımız");
+    const body = encodeURIComponent(
+      "Please describe the child safety concern, affected content or account, and any relevant details.",
+    );
+    Linking.openURL(`mailto:destek@example.com?subject=${subject}&body=${body}`).catch(() => {
+      toast.show({
+        tone: "error",
+        title: "E-posta uygulaması açılamadı",
+        description: "Lütfen bildiriminizi destek@example.com adresine iletin.",
+      });
+    });
   }
 
   function handleStartEditingCouple() {
@@ -617,6 +637,11 @@ export default function ProfileScreen() {
               <AnimatedPressable style={styles.linkRow} onPress={openPasswordSheet}>
                 <Ionicons name="lock-closed-outline" size={16} color={colors.secondary} />
                 <Text style={styles.linkLabel}>Şifreyi Değiştir</Text>
+                <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+              </AnimatedPressable>
+              <AnimatedPressable style={styles.linkRow} onPress={handleReportChildSafetyConcern}>
+                <Ionicons name="shield-checkmark-outline" size={16} color={colors.secondary} />
+                <Text style={styles.linkLabel}>Çocuk güvenliği bildirimi</Text>
                 <Ionicons name="chevron-forward" size={16} color={colors.muted} />
               </AnimatedPressable>
               <AnimatedPressable style={styles.editButton} onPress={handleStartEditing}>

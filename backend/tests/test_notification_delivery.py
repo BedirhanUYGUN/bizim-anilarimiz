@@ -8,6 +8,7 @@ from app.api.deps import get_data_store
 from app.core.config import get_settings
 from app.main import create_app
 from app.services.notifications import dispatch_pending_notifications
+from app.services.push import PushResult
 from app.services.store import InMemoryStore, utcnow
 
 ALICE_ID = "11111111-1111-4111-8111-111111111111"
@@ -17,6 +18,7 @@ BOB_ID = "22222222-2222-4222-8222-222222222222"
 class FakePushService:
     def __init__(self) -> None:
         self.calls: list[dict] = []
+        self.result: PushResult | None = None
 
     def send(
         self,
@@ -24,7 +26,7 @@ class FakePushService:
         title: str,
         body: str,
         data: dict[str, str] | None = None,
-    ) -> bool:
+    ) -> PushResult:
         self.calls.append(
             {
                 "tokens": push_tokens,
@@ -33,7 +35,9 @@ class FakePushService:
                 "data": data,
             }
         )
-        return True
+        if self.result is not None:
+            return self.result
+        return PushResult(accepted=len(push_tokens))
 
 
 def build_store() -> InMemoryStore:
@@ -284,3 +288,150 @@ def test_internal_dispatch_endpoint_sends_pending_notifications(monkeypatch) -> 
     ]
     assert pending["delivered_at"] is not None
     get_settings.cache_clear()
+
+
+def _seed_pending(store: InMemoryStore, couple_id: str, notif_id: str = "notif-claim") -> dict:
+    pending = {
+        "id": notif_id,
+        "couple_id": couple_id,
+        "recipient_profile_id": BOB_ID,
+        "type": "nostalgia",
+        "title": "Bir yıl önce bugün",
+        "body": "Eski anını hatırla.",
+        "created_at": utcnow(),
+        "delivered_at": None,
+    }
+    store.notifications.setdefault(couple_id, []).append(pending)
+    return pending
+
+
+def test_double_dispatch_sends_push_only_once(monkeypatch) -> None:
+    """At-most-once (CLAIM-before-send): aynı bildirim iki kez dispatch edilirse
+    yalnızca BİR push.send çağrısı olur; ikinci tur claim'i alamaz."""
+    from app.services import notifications as notifications_module
+
+    store = build_store()
+    bootstrap_couple(store)
+    store.notifications.clear()
+    couple_id = store.get_active_couple_id(ALICE_ID)
+    _seed_pending(store, couple_id)
+    fake_push = FakePushService()
+    monkeypatch.setattr(notifications_module, "get_push_service", lambda: fake_push)
+
+    first = dispatch_pending_notifications(store, limit=10)
+    # İkinci tur: bildirim artık claim'li (delivered_at set), list_pending boş.
+    second = dispatch_pending_notifications(store, limit=10)
+
+    assert first == 1
+    assert second == 0
+    assert len(fake_push.calls) == 1
+
+
+def test_claim_blocks_resend_when_already_delivered(monkeypatch) -> None:
+    """Bir bildirim zaten claim'liyse dispatch_push_notification gönderim
+    yapmadan False döner (yarışan ikinci cron senaryosu)."""
+    from app.services import notifications as notifications_module
+
+    store = build_store()
+    bootstrap_couple(store)
+    store.notifications.clear()
+    couple_id = store.get_active_couple_id(ALICE_ID)
+    pending = _seed_pending(store, couple_id)
+    # Önceden claim edilmiş gibi davran.
+    store.claim_notification("notif-claim")
+    fake_push = FakePushService()
+    monkeypatch.setattr(notifications_module, "get_push_service", lambda: fake_push)
+
+    sent = notifications_module.dispatch_push_notification(store, pending)
+
+    assert sent is False
+    assert fake_push.calls == []
+
+
+def test_device_not_registered_removes_token_and_marks_delivered(monkeypatch) -> None:
+    """Kalıcı hata (DeviceNotRegistered): token device_tokens'tan silinir ve
+    bildirim delivered işaretlenir (sonsuz retry kesilir)."""
+    from app.services import notifications as notifications_module
+    from app.services.push import PushResult
+
+    store = build_store()
+    bootstrap_couple(store)
+    store.notifications.clear()
+    couple_id = store.get_active_couple_id(ALICE_ID)
+    pending = _seed_pending(store, couple_id)
+    bob_token = "ExponentPushToken[bob12345678901234567890]"
+    assert store.get_user_push_tokens(BOB_ID) == [bob_token]
+
+    fake_push = FakePushService()
+    fake_push.result = PushResult(accepted=0, invalid_tokens=[bob_token], transient_error=False)
+    monkeypatch.setattr(notifications_module, "get_push_service", lambda: fake_push)
+
+    dispatched = dispatch_pending_notifications(store, limit=10)
+
+    # Kalıcı hata → delivered (retry yok), token temizlendi.
+    assert dispatched == 1
+    assert pending["delivered_at"] is not None
+    assert store.get_user_push_tokens(BOB_ID) == []
+    assert len(fake_push.calls) == 1
+
+
+def test_transient_error_rolls_back_claim(monkeypatch) -> None:
+    """Geçici hata (5xx/timeout) + hiç kabul yok: claim geri alınır, bildirim
+    pending'e döner; sonraki dispatch yeniden dener."""
+    from app.services import notifications as notifications_module
+    from app.services.push import PushResult
+
+    store = build_store()
+    bootstrap_couple(store)
+    store.notifications.clear()
+    couple_id = store.get_active_couple_id(ALICE_ID)
+    pending = _seed_pending(store, couple_id)
+
+    fake_push = FakePushService()
+    fake_push.result = PushResult(accepted=0, transient_error=True)
+    monkeypatch.setattr(notifications_module, "get_push_service", lambda: fake_push)
+
+    dispatched = dispatch_pending_notifications(store, limit=10)
+
+    assert dispatched == 0
+    # Claim geri alındı — yeniden pending.
+    assert pending["delivered_at"] is None
+
+    # İkinci deneme başarılı olunca teslim edilmeli.
+    fake_push.result = PushResult(accepted=1)
+    dispatched_retry = dispatch_pending_notifications(store, limit=10)
+    assert dispatched_retry == 1
+    assert pending["delivered_at"] is not None
+
+
+def test_dispatch_queries_tokens_once_per_recipient(monkeypatch) -> None:
+    """N+1 önlemi: aynı recipient için birden çok pending bildirim olsa bile
+    get_user_push_tokens recipient başına yalnızca bir kez çağrılır."""
+    from app.services import notifications as notifications_module
+
+    store = build_store()
+    bootstrap_couple(store)
+    store.notifications.clear()
+    couple_id = store.get_active_couple_id(ALICE_ID)
+    _seed_pending(store, couple_id, "notif-a")
+    _seed_pending(store, couple_id, "notif-b")
+    _seed_pending(store, couple_id, "notif-c")
+
+    fake_push = FakePushService()
+    monkeypatch.setattr(notifications_module, "get_push_service", lambda: fake_push)
+
+    calls: list[str] = []
+    original = store.get_user_push_tokens
+
+    def counting_tokens(user_id: str) -> list[str]:
+        calls.append(user_id)
+        return original(user_id)
+
+    monkeypatch.setattr(store, "get_user_push_tokens", counting_tokens)
+
+    dispatched = dispatch_pending_notifications(store, limit=10)
+
+    assert dispatched == 3
+    # 3 bildirim, tek recipient → tek token sorgusu.
+    assert calls == [BOB_ID]
+    assert len(fake_push.calls) == 3

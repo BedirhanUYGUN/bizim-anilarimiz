@@ -9,6 +9,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { Subscription } from "expo-notifications";
+import * as Notifications from "expo-notifications";
 import * as NavigationBar from "expo-navigation-bar";
 import {
   Fraunces_400Regular,
@@ -44,6 +45,8 @@ function AppContent({ fontsReady }: { fontsReady: boolean }) {
   const responseListener = useRef<Subscription | null>(null);
   const pushRegistered = useRef(false);
   const splashHidden = useRef(false);
+  // İşlenen bildirim identifier'ını tutar; cold-start + hot-start çift yönlendirmeyi önler.
+  const coldStartHandled = useRef<string | null>(null);
 
   // Hide splash only when both fonts are ready AND auth hydration is complete.
   const authBooting = status === "idle" || status === "hydrating";
@@ -74,14 +77,38 @@ function AppContent({ fontsReady }: { fontsReady: boolean }) {
     }
   }, [isAuthenticated, status]);
 
-  // Handle notification taps (navigate to relevant screen)
+  // Handle notification taps (navigate to relevant screen).
+  // Cold-start: uygulama kapalıyken bildirime tıklanıp açılmışsa
+  // getLastNotificationResponseAsync() ile ilk response'u yakala.
+  // addNotificationResponseListener ile sıcak açılış da yakalanır.
+  // Çift yönlendirmeyi önlemek için işlenen response identifier'ı ref'te tutulur.
   useEffect(() => {
-    responseListener.current = addNotificationResponseListener((response) => {
+    function handleNotificationResponse(response: Notifications.NotificationResponse) {
+      // Her unique identifier tek sefer işlenir (cold-start + hot-start yarışı kapatılır).
+      const identifier = response.notification.request.identifier;
+      if (coldStartHandled.current === identifier) return;
+      coldStartHandled.current = identifier;
       const data = response.notification.request.content.data as Record<string, string> | undefined;
       const targetRoute = getNotificationRoute(data);
       if (targetRoute) {
         router.push(targetRoute as Href);
       }
+    }
+
+    // Cold-start: uygulama kapalıyken bildirime tıklanıp açılma
+    Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        if (response) {
+          handleNotificationResponse(response);
+        }
+      })
+      .catch(() => {
+        // Sessizce geç — bildirim izni yoksa veya API mevcut değilse
+      });
+
+    // Hot-start / ön planda bildirim yanıtı
+    responseListener.current = addNotificationResponseListener((response) => {
+      handleNotificationResponse(response);
     });
 
     return () => {
