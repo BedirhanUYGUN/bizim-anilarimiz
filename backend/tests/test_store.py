@@ -1603,12 +1603,8 @@ def test_nudge_without_couple_raises_error(store: InMemoryStore) -> None:
 def test_multiple_nudges_accumulate(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     couple_id = store.get_active_couple_id("alice")
-    # G1: 5dk içinde aynı couple için ikinci nudge 429 verir. Eski testin
-    # birikim davranışını korumak için aradaki nudge'ları eski tarihe çek.
     store.create_nudge("alice")
-    store.notifications[couple_id][-1]["created_at"] = utcnow() - timedelta(minutes=10)
     store.create_nudge("bob")
-    store.notifications[couple_id][-1]["created_at"] = utcnow() - timedelta(minutes=6)
     store.create_nudge("alice")
 
     notifications = store.notifications.get(couple_id, [])
@@ -2797,28 +2793,56 @@ def test_unregister_device_rejects_other_users_token(store: InMemoryStore) -> No
 
 
 # ---------------------------------------------------------------------------
-# 36. Paket 5a regression — G1 nudge 5dk rate limit
+# 36. Paket 5a regression — G1 nudge dakika bazlı rate limit
 # ---------------------------------------------------------------------------
 
-def test_nudge_rate_limit_blocks_within_5_minutes(store: InMemoryStore) -> None:
-    """G1 — Aynı couple için 5dk içindeki ikinci think_of_you 429 ile reddedilir.
-    Geçmişe çekilen birinci nudge sonrası tekrar serbest kalır."""
+def test_nudge_rate_limit_blocks_after_5_per_sender_per_minute(
+    store: InMemoryStore,
+) -> None:
+    """G1 — Kişi başına dakikada 5 think_of_you serbest, 6.'sı 429."""
     bootstrap_couple(store)
     couple_id = store.get_active_couple_id("alice")
 
-    first = store.create_nudge("alice")
-    assert first["type"] == "think_of_you"
+    for _ in range(5):
+        nudge = store.create_nudge("alice")
+        assert nudge["type"] == "think_of_you"
 
     with pytest.raises(HTTPException) as exc_info:
         store.create_nudge("alice")
     assert exc_info.value.status_code == 429
     assert "Çok sık dürtüyorsun" in exc_info.value.detail
 
-    # Birinci nudge'ı 6dk önceye çek → rate-limit penceresinden çıkar.
-    store.notifications[couple_id][0]["created_at"] = utcnow() - timedelta(minutes=6)
+    # Alice'in kayıtlarını 2 dakika önceye çek → dakika penceresinden çıkar.
+    for notification in store.notifications[couple_id]:
+        notification["created_at"] = utcnow() - timedelta(minutes=2)
 
-    third = store.create_nudge("alice")
-    assert third["type"] == "think_of_you"
+    next_nudge = store.create_nudge("alice")
+    assert next_nudge["type"] == "think_of_you"
+
+
+def test_nudge_rate_limit_blocks_after_10_per_couple_per_minute(
+    store: InMemoryStore,
+) -> None:
+    """G1 — Çift toplamında dakikada 10 think_of_you serbest, 11.'si 429."""
+    bootstrap_couple(store)
+    couple_id = store.get_active_couple_id("alice")
+    now = utcnow()
+    notifications = store.notifications.setdefault(couple_id, [])
+    for i in range(10):
+        notifications.append(
+            {
+                "id": f"n-{i}",
+                "type": "think_of_you",
+                "recipient_profile_id": "bob" if i % 2 == 0 else "alice",
+                "sender_profile_id": "alice" if i % 2 == 0 else "bob",
+                "created_at": now,
+            }
+        )
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_nudge("alice")
+    assert exc_info.value.status_code == 429
+    assert "Çok sık dürtüyorsun" in exc_info.value.detail
 
 
 # ---------------------------------------------------------------------------
@@ -2934,20 +2958,20 @@ def test_complete_bucket_item_rejects_solo_proof(store: InMemoryStore) -> None:
 
 
 def test_nudge_daily_cap(store: InMemoryStore) -> None:
-    """B-026 — 24 saatte couple başına 10'dan fazla dürtme 429."""
+    """B-026 — 24 saatte couple başına 50'den fazla dürtme 429."""
     from datetime import timedelta as _td
 
     bootstrap_couple(store)
     couple_id = store.get_active_couple_id("alice")
-    # 5dk rate-limit'i bypass etmek için doğrudan notification entry'leri ekleyelim.
+    # Dakika limitlerini bypass etmek için doğrudan eski notification entry'leri ekleyelim.
     now = utcnow()
     self_notifications = store.notifications.setdefault(couple_id, [])
-    for _ in range(10):
+    for i in range(50):
         self_notifications.append(
             {
-                "id": "n",
+                "id": f"n-{i}",
                 "type": "think_of_you",
-                "created_at": now - _td(hours=2),  # >5dk, <24h
+                "created_at": now - _td(hours=2),  # >1dk, <24h
             }
         )
     with pytest.raises(HTTPException) as exc_info:

@@ -20,6 +20,8 @@ from app.services.store import (
     MEMORY_COMMENT_HOURLY_CAP,
     MEMORY_MEDIA_MAX_TOTAL,
     NUDGE_DAILY_CAP_PER_COUPLE,
+    NUDGE_PER_COUPLE_PER_MINUTE_CAP,
+    NUDGE_PER_SENDER_PER_MINUTE_CAP,
     build_relationship_counter,
     compute_countdown,
     ensure_couple_storage_path,
@@ -2241,21 +2243,34 @@ class SupabaseStore:
         partner_ids = [member["id"] for member in couple["members"] if member["id"] != user_id]
         if not partner_ids:
             raise HTTPException(status_code=400, detail="Dürtmek için partnerin gerekli.")
-        # G1: 5dk içinde aynı couple için ikinci think_of_you spam sayılır.
-        # App-layer rate limit; PostgREST'ten son think_of_you çekilir.
-        rate_threshold_iso = (utcnow() - timedelta(minutes=5)).isoformat()
-        recent = self._get_many(
+        minute_threshold_iso = (utcnow() - timedelta(minutes=1)).isoformat()
+        sender_recent = self._get_many(
+            "notifications_log",
+            filters={
+                "couple_id": f"eq.{couple['id']}",
+                "recipient_profile_id": f"eq.{partner_ids[0]}",
+                "type": "eq.think_of_you",
+                "created_at": f"gte.{minute_threshold_iso}",
+                "order": "created_at.desc",
+                "limit": str(NUDGE_PER_SENDER_PER_MINUTE_CAP),
+            },
+            select="id",
+        )
+        couple_recent = self._get_many(
             "notifications_log",
             filters={
                 "couple_id": f"eq.{couple['id']}",
                 "type": "eq.think_of_you",
-                "created_at": f"gte.{rate_threshold_iso}",
+                "created_at": f"gte.{minute_threshold_iso}",
                 "order": "created_at.desc",
-                "limit": "1",
+                "limit": str(NUDGE_PER_COUPLE_PER_MINUTE_CAP),
             },
             select="id",
         )
-        if recent:
+        if (
+            len(sender_recent) >= NUDGE_PER_SENDER_PER_MINUTE_CAP
+            or len(couple_recent) >= NUDGE_PER_COUPLE_PER_MINUTE_CAP
+        ):
             raise HTTPException(status_code=429, detail="Çok sık dürtüyorsun, biraz bekle.")
         # B-026: 24 saatlik couple başına dürtme tavanı. count exact endpoint
         # yerine PostgREST Range header'ı kullanılır; düşük trafikte tek round-trip

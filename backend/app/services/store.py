@@ -89,9 +89,10 @@ MEMORY_MEDIA_MAX_TOTAL = 30
 # sınırladığı için pratikte düşük etki ama kötüye kullanım için savunma.
 MEMORY_COMMENT_HOURLY_CAP = 50
 
-# B-026: per-couple per-day nudge cap. 5dk hızlı-spam koruması ile birlikte:
-# 24 saatte 10 dürtme her iki tarafa da yeterli. Cap aşılırsa 429.
-NUDGE_DAILY_CAP_PER_COUPLE = 10
+# B-026 / G1: think_of_you spam koruması.
+NUDGE_PER_SENDER_PER_MINUTE_CAP = 5
+NUDGE_PER_COUPLE_PER_MINUTE_CAP = 10
+NUDGE_DAILY_CAP_PER_COUPLE = 50
 
 
 def relationship_breakdown(start_date: date, now_date: date) -> tuple[int, int, int]:
@@ -1542,20 +1543,32 @@ class InMemoryStore:
         partner_ids = [mid for mid in couple["member_ids"] if mid != user_id]
         if not partner_ids:
             raise HTTPException(status_code=400, detail="Dürtmek için partnerin gerekli.")
-        # G1: 5dk içinde aynı couple için ikinci think_of_you spam sayılır.
-        # App-layer rate limit (Redis yok — düşük trafikte yeterli).
-        rate_threshold = utcnow() - timedelta(minutes=5)
-        # B-026: ek olarak 24 saatlik couple başına dürtme tavanı.
+        minute_threshold = utcnow() - timedelta(minutes=1)
         daily_threshold = utcnow() - timedelta(hours=24)
+        sender_minute_count = 0
+        couple_minute_count = 0
         daily_count = 0
         for entry in self.notifications.get(couple_id, []):
             if entry.get("type") != "think_of_you":
                 continue
             created_at = entry.get("created_at")
-            if isinstance(created_at, datetime) and created_at >= rate_threshold:
-                raise HTTPException(status_code=429, detail="Çok sık dürtüyorsun, biraz bekle.")
+            if not isinstance(created_at, datetime):
+                continue
+            if created_at >= minute_threshold:
+                couple_minute_count += 1
+                sent_by_user = entry.get("sender_profile_id") == user_id or (
+                    entry.get("sender_profile_id") is None
+                    and entry.get("recipient_profile_id") == partner_ids[0]
+                )
+                if sent_by_user:
+                    sender_minute_count += 1
             if isinstance(created_at, datetime) and created_at >= daily_threshold:
                 daily_count += 1
+        if (
+            sender_minute_count >= NUDGE_PER_SENDER_PER_MINUTE_CAP
+            or couple_minute_count >= NUDGE_PER_COUPLE_PER_MINUTE_CAP
+        ):
+            raise HTTPException(status_code=429, detail="Çok sık dürtüyorsun, biraz bekle.")
         if daily_count >= NUDGE_DAILY_CAP_PER_COUPLE:
             raise HTTPException(
                 status_code=429,
@@ -1566,6 +1579,7 @@ class InMemoryStore:
             "id": generate_id(),
             "couple_id": couple_id,
             "recipient_profile_id": partner_ids[0],
+            "sender_profile_id": user_id,
             "type": "think_of_you",
             "title": "Seni düşünüyorum",
             "body": f"{sender_name} seni düşünüyor.",
