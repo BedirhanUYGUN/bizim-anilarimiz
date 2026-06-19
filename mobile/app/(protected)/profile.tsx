@@ -28,7 +28,7 @@ import { compressImage } from "../../src/utils/imageCompression";
 import { extractDetail } from "../../src/utils/extractDetail";
 import { retryWithBackoff } from "../../src/utils/retry";
 import { UploadError, uploadFile, verifyUpload } from "../../src/utils/upload";
-import { isValidDateString } from "../../src/utils/validation";
+import { getRelationshipStartDateError } from "../../src/utils/validation";
 import { safeBack } from "../../src/utils/safeBack";
 import {
   useMeQuery,
@@ -271,8 +271,9 @@ export default function ProfileScreen() {
 
   function handleSaveCouple() {
     setCoupleFormError("");
-    if (relationshipStart.trim() && !isValidDateString(relationshipStart.trim())) {
-      setCoupleFormError("Geçersiz başlangıç tarihi. YYYY-MM-DD kullanın.");
+    const relationshipStartError = getRelationshipStartDateError(relationshipStart);
+    if (relationshipStartError) {
+      setCoupleFormError(relationshipStartError);
       return;
     }
     updateCoupleMutation.mutate(

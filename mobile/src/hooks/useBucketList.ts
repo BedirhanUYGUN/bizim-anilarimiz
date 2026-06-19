@@ -4,9 +4,10 @@ import type { InfiniteData } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { qk } from "../lib/queryKeys";
-import type { BucketItem, BucketItemCreate, BucketItemUpdate } from "../types/api";
+import type { BucketItem, BucketItemCreate, BucketItemUpdate, Memory } from "../types/api";
 
 const BUCKET_PAGE_SIZE = 50;
+const PROOF_MEMORY_PAGE_SIZE = 100;
 
 function optimisticId(): string {
   // base36 random + timestamp keeps IDs unique under any realistic burst
@@ -58,16 +59,30 @@ export function useBucketListQuery() {
 // yol açıyor: completion sheet açıldığında bu hook'un staleTime'ı (30s)
 // useMemoriesQuery'nin staleTime: 0 davranışını etkiliyor ve feed listesi
 // kısaca "yalnız fotoğraflı" filtreli görünebiliyordu.
-// Çözüm: ayrı queryKey ile bağımsız cache entry. Aynı endpoint çağrılır,
-// network davranışı değişmez; sadece cache izolasyonu sağlanır.
+// Çözüm: ayrı queryKey ile bağımsız cache entry. Proof sheet tüm sayfaları
+// dolaşır ki ilk 20 anının dışında kalan fotoğraflar da seçilebilsin.
+async function listProofMemories(): Promise<Memory[]> {
+  const proofMemories: Memory[] = [];
+  let offset = 0;
+
+  for (;;) {
+    const page = await api.listMemoriesPaged(PROOF_MEMORY_PAGE_SIZE, offset);
+    proofMemories.push(
+      ...page.filter((memory) => memory.media.some((media) => media.media_type === "photo")),
+    );
+    if (page.length < PROOF_MEMORY_PAGE_SIZE) break;
+    offset += page.length;
+  }
+
+  return proofMemories;
+}
+
 export function useProofMemoriesQuery(enabled: boolean) {
   const { status } = useAuth();
   return useQuery({
     queryKey: qk.memoriesProofEligible(),
-    queryFn: () => api.listMemories(),
+    queryFn: listProofMemories,
     enabled: enabled && status === "authenticated",
-    select: (memories) =>
-      memories.filter((m) => m.media.some((media) => media.media_type === "photo")),
     staleTime: 30_000,
   });
 }

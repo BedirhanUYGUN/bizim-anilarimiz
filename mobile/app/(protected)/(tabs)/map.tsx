@@ -22,6 +22,7 @@ import { useToast } from "../../../src/components/ui/toast/useToast";
 import { useTheme } from "../../../src/context/ThemeContext";
 import type { Palette } from "../../../src/constants/theme";
 import { extractDetail } from "../../../src/utils/extractDetail";
+import { hasCoordinatePair, parseCoordinatePair } from "../../../src/utils/validation";
 import { useMemoryMapQuery, useMemoriesQuery } from "../../../src/hooks/useMemories";
 import { useBucketListQuery } from "../../../src/hooks/useBucketList";
 import { useCoupleQuery } from "../../../src/hooks/useCouple";
@@ -97,7 +98,7 @@ type BucketLocationProps = {
 
 function BucketBottomCardLocation({ latitude, longitude, textStyle }: BucketLocationProps) {
   const geo = useReverseGeocode(latitude, longitude);
-  if (!latitude || !longitude) return null;
+  if (!hasCoordinatePair(latitude, longitude)) return null;
   const text = geo.address ?? (geo.loading ? "Konum çözümleniyor…" : "Konum");
   return <Text style={textStyle} numberOfLines={1}>{text}</Text>;
 }
@@ -172,6 +173,7 @@ export default function MapScreen() {
 
   const showMemories = layerMode === "memories" || layerMode === "all";
   const showBuckets = layerMode === "buckets" || layerMode === "all";
+  const focusCoordinate = useMemo(() => parseCoordinatePair(focusLat, focusLng), [focusLat, focusLng]);
 
   // ─── UI state ──────────────────────────────────────────────────────────────
 
@@ -236,7 +238,7 @@ export default function MapScreen() {
   // ─── Konum izni ────────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (focusLat && focusLng) {
+    if (focusCoordinate) {
       setLocationResolved(true);
       return;
     }
@@ -266,34 +268,30 @@ export default function MapScreen() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusLat, focusLng]);
+  }, [focusCoordinate]);
 
   // ─── initialRegion ─────────────────────────────────────────────────────────
 
   const initialRegion = useMemo<Region>(() => {
-    if (focusLat && focusLng) {
-      const lat = parseFloat(focusLat);
-      const lng = parseFloat(focusLng);
-      if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
-        return { latitude: lat, longitude: lng, latitudeDelta: 0.01, longitudeDelta: 0.01 };
-      }
+    if (focusCoordinate) {
+      return { ...focusCoordinate, latitudeDelta: 0.01, longitudeDelta: 0.01 };
     }
     if (userLocation) {
       return { ...userLocation, latitudeDelta: 0.05, longitudeDelta: 0.05 };
     }
     if (pins.length > 0) return pinsBoundingRegion(pins);
     return TURKEY_FALLBACK_REGION;
-  }, [focusLat, focusLng, pins, userLocation]);
+  }, [focusCoordinate, pins, userLocation]);
 
   // ─── Deep-link focus ───────────────────────────────────────────────────────
 
   useEffect(() => {
     if (!mapRef.current) return;
-    if (focusLat && focusLng && !focusApplied.current) {
+    if (focusCoordinate && !focusApplied.current) {
       focusApplied.current = true;
       mapRef.current.animateToRegion(initialRegion, 500);
     }
-  }, [focusLat, focusLng, initialRegion]);
+  }, [focusCoordinate, initialRegion]);
 
   // ─── Olay yöneticileri ─────────────────────────────────────────────────────
 

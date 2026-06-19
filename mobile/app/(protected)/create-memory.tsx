@@ -33,6 +33,7 @@ import { useConfetti } from "../../src/hooks/useConfetti";
 import { compressImage } from "../../src/utils/imageCompression";
 import { retryWithBackoff } from "../../src/utils/retry";
 import { UploadError, uploadFile, verifyUpload } from "../../src/utils/upload";
+import { parseCoordinatePair } from "../../src/utils/validation";
 import { useCreateMemory } from "../../src/hooks/useMemories";
 
 type SelectedAsset = {
@@ -90,11 +91,7 @@ export default function CreateMemoryScreen() {
   const [happenedAt, setHappenedAt] = useState<Date>(new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [location, setLocation] = useState<Coordinate | null>(() => {
-    if (typeof lat !== "string" || typeof lng !== "string") return null;
-    const parsedLat = parseFloat(lat);
-    const parsedLng = parseFloat(lng);
-    if (Number.isNaN(parsedLat) || Number.isNaN(parsedLng)) return null;
-    return { latitude: parsedLat, longitude: parsedLng };
+    return parseCoordinatePair(lat, lng);
   });
 
   const [selectedAssets, setSelectedAssets] = useState<SelectedAsset[]>([]);
