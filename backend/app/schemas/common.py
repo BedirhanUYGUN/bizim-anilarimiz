@@ -15,6 +15,7 @@ NotificationType = Literal[
     "think_of_you",
     "capsule",
     "capsule_available",
+    "capsule_ready",
     "memory_activity",
     "bucket_activity",
 ]

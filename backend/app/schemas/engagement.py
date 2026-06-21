@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 
 from pydantic import UUID4, ConfigDict, Field, field_validator, model_validator
 
@@ -182,19 +182,20 @@ class FutureCapsuleCreateRequest(APIModel):
     # yok). Surface'i sade "payload" olarak yeniden adlandırdık. DB kolon adı
     # `encrypted_payload` korunuyor; mapping store katmanında yapılır.
     payload: str = Field(..., min_length=8)
-    open_at: datetime
+    # Kontrat (karar 2-3): kullanıcı yalnızca açılış GÜNÜNÜ seçer. Backend bu
+    # günün oluşturanın `profiles.timezone`'undaki 00:00'ını UTC'ye çevirip
+    # `timestamptz` saklar. "En erken yarın" min-date kuralı store katmanında
+    # uygulanır (oluşturanın tz'sine bağlı olduğu için schema'da bilinemez).
+    open_at: date
     media_path: str | None = Field(default=None, max_length=500)
 
-    @field_validator("open_at")
+    @field_validator("title")
     @classmethod
-    def _open_at_must_be_future(cls, value: datetime) -> datetime:
-        # B-007: En az 1 saat ileride olmalı; "yarın açılır" gibi anlamlı bir
-        # gelecek garantilenir, anlık açılan/yanlış kullanılan kapsüller engellenir.
-        threshold = datetime.now(timezone.utc) + timedelta(hours=1)
-        compared = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        if compared <= threshold:
-            raise ValueError("Kapsül açılış tarihi en az 1 saat ileride olmalı.")
-        return value
+    def _trim_title(cls, v: str) -> str:
+        trimmed = v.strip()
+        if not trimmed:
+            raise ValueError("Başlık boş olamaz.")
+        return trimmed
 
 
 class FutureCapsuleUpdateRequest(APIModel):
@@ -205,7 +206,9 @@ class FutureCapsuleUpdateRequest(APIModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
     title: str | None = Field(default=None, min_length=1, max_length=160)
-    open_at: datetime | None = None
+    # Create ile parite: yalnızca gün; tz→UTC dönüşüm ve "en erken yarın" min-date
+    # kuralı store katmanında uygulanır.
+    open_at: date | None = None
     media_path: str | None = Field(default=None, max_length=500)
 
     @field_validator("title")
@@ -218,22 +221,15 @@ class FutureCapsuleUpdateRequest(APIModel):
             raise ValueError("Başlık boş olamaz.")
         return trimmed
 
-    @field_validator("open_at")
-    @classmethod
-    def _open_at_must_be_future(cls, value: datetime | None) -> datetime | None:
-        # B-007 parite: en az 1 saat ileride olmalı.
-        if value is None:
-            return None
-        threshold = datetime.now(timezone.utc) + timedelta(hours=1)
-        compared = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        if compared <= threshold:
-            raise ValueError("Kapsül açılış tarihi en az 1 saat ileride olmalı.")
-        return value
-
 
 class FutureCapsuleResponse(APIModel):
     id: UUID4
-    title: str
+    # Kontrat karar 1: kilitli kapsülde viewer oluşturan değilse `title` ağ
+    # seviyesinde de None döner. Bu nedenle nullable.
+    title: str | None = None
+    # Kontrat karar 1 için mobil tarafın "ben mi oluşturdum?" kararını verebilmesi
+    # adına oluşturanın profil id'si yanıta eklenir.
+    created_by_profile_id: UUID4
     open_at: datetime
     status: CapsuleStatus
     media_path: str | None = None

@@ -27,6 +27,7 @@ from app.services.store import (
     ensure_couple_storage_path,
     ensure_memory_media_paths,
     generate_invite_code,
+    normalize_capsule_open_at,
     public_member_view,
 )
 
@@ -2096,13 +2097,20 @@ class SupabaseStore:
             params={"id": f"eq.{date_id}"},
         )
 
-    def _normalize_capsule(self, capsule: dict[str, Any], *, include_payload: bool) -> dict[str, Any]:
+    def _normalize_capsule(
+        self, capsule: dict[str, Any], *, viewer_id: str, include_payload: bool
+    ) -> dict[str, Any]:
         status = capsule["status"]
         if status == "locked" and datetime.fromisoformat(capsule["open_at"].replace("Z", "+00:00")) <= utcnow():
             status = "available"
+        # Kontrat karar 1: kapsül kilitliyken oluşturan dışındaki üyeye `title`
+        # ağ seviyesinde de None döner. InMemoryStore._capsule_view paritesi.
+        is_creator = capsule.get("created_by_profile_id") == viewer_id
+        title = capsule["title"] if (status != "locked" or is_creator) else None
         return {
             "id": capsule["id"],
-            "title": capsule["title"],
+            "title": title,
+            "created_by_profile_id": capsule.get("created_by_profile_id"),
             "open_at": capsule["open_at"],
             "status": status,
             "media_path": capsule.get("media_path"),
@@ -2120,8 +2128,14 @@ class SupabaseStore:
         # S-011: API yüzeyinde sade `payload`, DB tarafında tarihsel `encrypted_payload`.
         # Schema `payload` alanını zorunlu kılar (min_length=8).
         body = payload["payload"]
+        # Kontrat karar 2-3: gelen `open_at` (gün) oluşturanın tz'sinde 00:00 alınıp
+        # UTC'ye çevrilir; min-date kontrolü (en erken yarın) burada uygulanır.
+        # SupabaseStore `open_at`'i ISO string olarak saklar (timestamptz kolonu).
+        creator = self.get_profile(user_id)
+        open_at = normalize_capsule_open_at(payload["open_at"], creator.get("timezone"))
         db_row = {k: v for k, v in payload.items() if k != "payload"}
         db_row["encrypted_payload"] = body
+        db_row["open_at"] = open_at.isoformat()
         capsule = self._insert_one(
             "future_capsules",
             {
@@ -2130,8 +2144,7 @@ class SupabaseStore:
                 **db_row,
             },
         )
-        sender = self.get_profile(user_id)
-        sender_name = sender.get("full_name") or "Partnerin"
+        sender_name = creator.get("full_name") or "Partnerin"
         notification = self._create_partner_notification(
             couple_id=couple_id,
             sender_id=user_id,
@@ -2141,7 +2154,7 @@ class SupabaseStore:
             body=f"{sender_name} yeni bir zaman kapsülü hazırladı.",
             related_resource_id=capsule["id"],
         )
-        result = self._normalize_capsule(capsule, include_payload=False)
+        result = self._normalize_capsule(capsule, viewer_id=user_id, include_payload=False)
         if notification:
             result["_notification"] = notification
         return result
@@ -2159,7 +2172,10 @@ class SupabaseStore:
                 "offset": str(offset),
             },
         )
-        return [self._normalize_capsule(capsule, include_payload=False) for capsule in capsules]
+        return [
+            self._normalize_capsule(capsule, viewer_id=user_id, include_payload=False)
+            for capsule in capsules
+        ]
 
     def unlock_future_capsule(self, user_id: str, capsule_id: str) -> dict[str, Any]:
         capsule = self._get_one("future_capsules", filters={"id": f"eq.{capsule_id}"})
@@ -2169,19 +2185,20 @@ class SupabaseStore:
             raise HTTPException(status_code=400, detail="Kapsül henüz açılmaya hazır değil.")
         # İdempotent: zaten açılmışsa mevcut satırı dön (opened_at korunur).
         if capsule.get("status") == "opened":
-            return self._normalize_capsule(capsule, include_payload=True)
+            return self._normalize_capsule(capsule, viewer_id=user_id, include_payload=True)
         updated = self._patch_one(
             "future_capsules",
             filters={"id": f"eq.{capsule_id}"},
             payload={"status": "opened", "opened_at": utcnow().isoformat()},
         )
-        return self._normalize_capsule(updated, include_payload=True)
+        return self._normalize_capsule(updated, viewer_id=user_id, include_payload=True)
 
     def _assert_capsule_locked_for_mutation(
-        self, capsule: dict[str, Any], *, action: str
+        self, capsule: dict[str, Any], *, viewer_id: str, action: str
     ) -> None:
-        """C4 — InMemoryStore parite. open_at <= now() ise locked status DB'de
-        kalsa bile "available" sayılır (normalize akışıyla uyumlu)."""
+        """Kontrat karar 5 — InMemoryStore parite. open_at <= now() ise locked
+        status DB'de kalsa bile "available" sayılır (normalize akışıyla uyumlu).
+        Kontrat sırası: önce durum (açılmış/hazır → 409), sonra oluşturan (403)."""
         open_at = datetime.fromisoformat(capsule["open_at"].replace("Z", "+00:00"))
         effective_locked = capsule.get("status") == "locked" and open_at > utcnow()
         if not effective_locked:
@@ -2190,28 +2207,41 @@ class SupabaseStore:
             else:
                 detail = "Açılmış veya açılmaya hazır kapsül silinemez."
             raise HTTPException(status_code=409, detail=detail)
+        if capsule.get("created_by_profile_id") != viewer_id:
+            if action == "update":
+                detail = "Bu kapsülü yalnızca oluşturan düzenleyebilir."
+            else:
+                detail = "Bu kapsülü yalnızca oluşturan silebilir."
+            raise HTTPException(status_code=403, detail=detail)
 
     def update_future_capsule(
         self, user_id: str, capsule_id: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """C4 — Locked kapsülün title / open_at / media_path düzenlemesi."""
+        """Kontrat karar 5 — Locked kapsülün title / open_at / media_path düzenlemesi
+        (yalnızca oluşturan)."""
         if not payload:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
         capsule = self._get_one("future_capsules", filters={"id": f"eq.{capsule_id}"})
         if capsule["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu kapsülü düzenleyemezsin.")
-        self._assert_capsule_locked_for_mutation(capsule, action="update")
+        self._assert_capsule_locked_for_mutation(capsule, viewer_id=user_id, action="update")
 
         if "media_path" in payload:
             ensure_couple_storage_path(
                 payload["media_path"], bucket="capsules", couple_id=capsule["couple_id"]
             )
         _allowed_keys = {"title", "open_at", "media_path"}
+        creator = self.get_profile(user_id)
         sanitized: dict[str, Any] = {}
         for key, value in payload.items():
             if key not in _allowed_keys:
                 continue
             if value is None and key in {"title", "open_at"}:
+                continue
+            if key == "open_at":
+                # Kontrat karar 2-3: yeni gün de oluşturanın tz'sinde 00:00 → UTC,
+                # "en erken yarın" min-date kontrolüne tabi. ISO string saklanır.
+                sanitized[key] = normalize_capsule_open_at(value, creator.get("timezone")).isoformat()
                 continue
             sanitized[key] = value
         if not sanitized:
@@ -2219,15 +2249,16 @@ class SupabaseStore:
         updated = self._patch_one(
             "future_capsules", filters={"id": f"eq.{capsule_id}"}, payload=sanitized
         )
-        return self._normalize_capsule(updated, include_payload=False)
+        return self._normalize_capsule(updated, viewer_id=user_id, include_payload=False)
 
     def delete_future_capsule(self, user_id: str, capsule_id: str) -> None:
-        """C4 — Locked kapsülün silinmesi. Storage media_path varsa best-effort
-        cleanup; storage hatası DB silmeyi engellemez (DB-first tutarlılık)."""
+        """Kontrat karar 5 — Locked kapsülü yalnızca oluşturan siler. Storage
+        media_path varsa best-effort cleanup; storage hatası DB silmeyi
+        engellemez (DB-first tutarlılık)."""
         capsule = self._get_one("future_capsules", filters={"id": f"eq.{capsule_id}"})
         if capsule["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu kapsülü silemezsin.")
-        self._assert_capsule_locked_for_mutation(capsule, action="delete")
+        self._assert_capsule_locked_for_mutation(capsule, viewer_id=user_id, action="delete")
         media_path = capsule.get("media_path")
         self._request(
             "DELETE",

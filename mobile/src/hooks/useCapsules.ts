@@ -42,18 +42,21 @@ export function useCapsulesQuery() {
 
 export function useCreateCapsule() {
   const queryClient = useQueryClient();
+  const { session } = useAuth();
   return useMutation({
     mutationFn: (data: CapsuleCreate) => api.createCapsule(data),
     onMutate: async (data) => {
       await queryClient.cancelQueries({ queryKey: qk.capsules() });
       const previous = queryClient.getQueryData<FutureCapsule[]>(qk.capsules());
+      // open_at optimistic değeri yaklaşık; onSettled'de invalidate gerçek değerle düzeltir.
       const optimistic: FutureCapsule = {
         id: optimisticId(),
         title: data.title,
-        open_at: data.open_at,
+        open_at: new Date(data.open_at + "T00:00:00").toISOString(),
         status: "locked",
         media_path: data.media_path ?? null,
         payload: null,
+        created_by_profile_id: session?.user.id ?? "",
         created_at: new Date().toISOString(),
       };
       queryClient.setQueryData<FutureCapsule[]>(

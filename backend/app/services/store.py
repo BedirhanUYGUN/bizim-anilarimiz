@@ -5,9 +5,10 @@ import secrets
 import string
 import threading
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Protocol
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
@@ -31,6 +32,61 @@ def utcnow() -> datetime:
 
 def generate_id() -> str:
     return str(uuid4())
+
+
+# Kontrat karar 2-3: kapsül açılış zamanı, seçilen GÜNÜN oluşturanın
+# `profiles.timezone`'undaki 00:00'ı; backend bunu UTC'ye çevirip saklar.
+# Min tarih: en erken yarın (oluşturanın tz'sinde). "En az 1 saat ileride"
+# eski kuralı kalkar. Geçersiz/boş tz değerleri için Europe/Istanbul fallback.
+_CAPSULE_DEFAULT_TIMEZONE = "Europe/Istanbul"
+
+
+def _resolve_timezone(timezone_name: str | None) -> ZoneInfo:
+    """Oluşturanın tz adını ZoneInfo'ya çevirir; geçersizse Istanbul fallback."""
+    if timezone_name:
+        try:
+            return ZoneInfo(timezone_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return ZoneInfo(_CAPSULE_DEFAULT_TIMEZONE)
+
+
+def capsule_open_at_utc(open_date: date, creator_timezone: str | None) -> datetime:
+    """Seçilen günün, oluşturanın tz'sindeki 00:00'ını UTC datetime'a çevirir.
+
+    Örn. 2026-06-21 + Europe/Istanbul (UTC+3) → 2026-06-20T21:00:00+00:00.
+    """
+    tz = _resolve_timezone(creator_timezone)
+    local_midnight = datetime.combine(open_date, time.min, tzinfo=tz)
+    return local_midnight.astimezone(timezone.utc)
+
+
+def capsule_min_open_date(creator_timezone: str | None) -> date:
+    """En erken seçilebilecek açılış günü: oluşturanın tz'sinde yarın."""
+    tz = _resolve_timezone(creator_timezone)
+    today_local = datetime.now(tz).date()
+    return today_local + timedelta(days=1)
+
+
+def normalize_capsule_open_at(open_at_value: Any, creator_timezone: str | None) -> datetime:
+    """Gelen `open_at` değerini saklanacak UTC datetime'a çevirir + min-date kontrolü.
+
+    Route katmanı `date` gönderir (kontrat); bu değer oluşturanın tz'sindeki
+    00:00 alınarak UTC'ye çevrilir. "En erken yarın" kuralı ihlal edilirse 400.
+    `datetime` gelirse (doğrudan store çağrıları / geriye dönük uyum) tarih
+    bileşeni alınıp aynı kural uygulanır.
+    """
+    if isinstance(open_at_value, datetime):
+        open_date = open_at_value.date()
+    elif isinstance(open_at_value, date):
+        open_date = open_at_value
+    else:
+        raise HTTPException(status_code=400, detail="Geçersiz açılış tarihi.")
+    if open_date < capsule_min_open_date(creator_timezone):
+        raise HTTPException(
+            status_code=400, detail="Kapsül en erken yarın açılacak şekilde ayarlanmalı."
+        )
+    return capsule_open_at_utc(open_date, creator_timezone)
 
 
 NOTIFICATION_PREFERENCE_DEFAULTS: dict[str, bool] = {
@@ -1409,13 +1465,17 @@ class InMemoryStore:
         # S-011: API surface "payload" anahtarını kullanır. Schema zaten
         # min_length=8 ile zorunlu kılar; KeyError programcı hatası olur.
         body = payload["payload"]
+        # Kontrat karar 2-3: gelen `open_at` (gün) oluşturanın tz'sinde 00:00 alınıp
+        # UTC'ye çevrilir; "en erken yarın" min-date kontrolü oluşturanın tz'sine göre.
+        creator_timezone = self.profiles.get(user_id, {}).get("timezone")
+        open_at = normalize_capsule_open_at(payload["open_at"], creator_timezone)
         capsule = {
             "id": generate_id(),
             "couple_id": couple_id,
             "created_by": user_id,
             "title": payload["title"],
             "payload": body,
-            "open_at": payload["open_at"],
+            "open_at": open_at,
             "media_path": payload.get("media_path"),
             "status": "locked",
             "created_at": utcnow(),
@@ -1430,21 +1490,28 @@ class InMemoryStore:
             title="Yeni zaman kapsülü",
             body=f"{sender_name} yeni bir zaman kapsülü hazırladı.",
         )
-        view = self._capsule_view(capsule)
+        view = self._capsule_view(capsule, viewer_id=user_id)
         if notification:
             view["_notification"] = notification
         return view
 
-    def _capsule_view(self, capsule: dict[str, Any], include_payload: bool = False) -> dict[str, Any]:
+    def _capsule_view(
+        self, capsule: dict[str, Any], *, viewer_id: str, include_payload: bool = False
+    ) -> dict[str, Any]:
         # SupabaseStore._normalize_capsule paritesi: yalnızca `locked` → `available`
         # yükseltilir; saklı `opened` durumu korunur (aksi halde açılmış kapsül
         # tekrar `available` görünüp payload'ı yeniden açığa çıkarırdı).
         status = capsule["status"]
         if status == "locked" and capsule["open_at"] <= utcnow():
             status = "available"
+        # Kontrat karar 1: kapsül kilitliyken oluşturan dışındaki üyeye `title`
+        # ağ seviyesinde de None döner (sürpriz sızmasın).
+        is_creator = capsule.get("created_by") == viewer_id
+        title = capsule["title"] if (status != "locked" or is_creator) else None
         return {
             "id": capsule["id"],
-            "title": capsule["title"],
+            "title": title,
+            "created_by_profile_id": capsule.get("created_by"),
             "open_at": capsule["open_at"],
             "status": status,
             "media_path": capsule.get("media_path"),
@@ -1458,7 +1525,7 @@ class InMemoryStore:
             return []
         capsules = [item for item in self.future_capsules.values() if item["couple_id"] == couple_id]
         capsules.sort(key=lambda item: item["open_at"])
-        return [self._capsule_view(item) for item in capsules[offset : offset + limit]]
+        return [self._capsule_view(item, viewer_id=user_id) for item in capsules[offset : offset + limit]]
 
     def unlock_future_capsule(self, user_id: str, capsule_id: str) -> dict[str, Any]:
         capsule = self.future_capsules.get(capsule_id)
@@ -1472,16 +1539,18 @@ class InMemoryStore:
         if capsule.get("status") != "opened":
             capsule["status"] = "opened"
             capsule.setdefault("opened_at", utcnow())
-        return self._capsule_view(capsule, include_payload=True)
+        return self._capsule_view(capsule, viewer_id=user_id, include_payload=True)
 
     def _assert_capsule_locked_for_mutation(
-        self, capsule: dict[str, Any], *, action: str
+        self, capsule: dict[str, Any], *, viewer_id: str, action: str
     ) -> None:
-        """C4 — Yalnızca `locked` durumdaki kapsüller düzenlenir veya silinir.
+        """Kontrat karar 5 — Kilitli kapsülü yalnızca OLUŞTURAN düzenler/siler;
+        açıldıktan (veya açılmaya hazır hale geldikten) sonra kimse.
 
-        `_capsule_view` runtime'da `open_at <= now()` ise `locked` durumunu
-        `available`'a yükseltir; dolayısıyla "açılmaya hazır" kapsüller de
-        burada kilitsiz sayılır (idempotent: aynı surface'i kullanıyoruz).
+        Kontrat sırası: önce durum kontrolü (açılmış/hazır → 409), sonra
+        oluşturan kontrolü (creator değil → 403). `_capsule_view` runtime'da
+        `open_at <= now()` ise `locked` durumunu `available`'a yükseltir;
+        burada da "açılmaya hazır" kapsüller kilitsiz sayılır.
         """
         effective_locked = (
             capsule.get("status") == "locked" and capsule["open_at"] > utcnow()
@@ -1492,14 +1561,20 @@ class InMemoryStore:
             else:
                 detail = "Açılmış veya açılmaya hazır kapsül silinemez."
             raise HTTPException(status_code=409, detail=detail)
+        if capsule.get("created_by") != viewer_id:
+            if action == "update":
+                detail = "Bu kapsülü yalnızca oluşturan düzenleyebilir."
+            else:
+                detail = "Bu kapsülü yalnızca oluşturan silebilir."
+            raise HTTPException(status_code=403, detail=detail)
 
     def update_future_capsule(
         self, user_id: str, capsule_id: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """C4 — Locked kapsülün title / open_at / media_path düzenlemesi.
+        """Kontrat karar 5 — Locked kapsülün title / open_at / media_path düzenlemesi.
 
-        Couple üyeliği gereklidir (her iki partner düzenleyebilir). Encrypted
-        body (`payload`) ve `status` PATCH yüzeyinden hariç (schema extra=forbid).
+        Yalnızca oluşturan düzenleyebilir. Encrypted body (`payload`) ve `status`
+        PATCH yüzeyinden hariç (schema extra=forbid).
         """
         if not payload:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
@@ -1508,7 +1583,7 @@ class InMemoryStore:
             raise HTTPException(status_code=404, detail="Kapsül bulunamadı.")
         if capsule["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu kapsülü düzenleyemezsin.")
-        self._assert_capsule_locked_for_mutation(capsule, action="update")
+        self._assert_capsule_locked_for_mutation(capsule, viewer_id=user_id, action="update")
 
         if "media_path" in payload:
             ensure_couple_storage_path(
@@ -1517,22 +1592,28 @@ class InMemoryStore:
         # Whitelist + skip-None: title/open_at için None="değiştirme";
         # media_path için None="temizle".
         _allowed_keys = {"title", "open_at", "media_path"}
+        creator_timezone = self.profiles.get(user_id, {}).get("timezone")
         for key, value in payload.items():
             if key not in _allowed_keys:
                 continue
             if value is None and key in {"title", "open_at"}:
                 continue
+            if key == "open_at":
+                # Kontrat karar 2-3: yeni gün de oluşturanın tz'sinde 00:00 → UTC,
+                # "en erken yarın" min-date kontrolüne tabi.
+                capsule[key] = normalize_capsule_open_at(value, creator_timezone)
+                continue
             capsule[key] = value
-        return self._capsule_view(capsule)
+        return self._capsule_view(capsule, viewer_id=user_id)
 
     def delete_future_capsule(self, user_id: str, capsule_id: str) -> None:
-        """C4 — Locked kapsülün silinmesi (her iki partner)."""
+        """Kontrat karar 5 — Locked kapsülü yalnızca oluşturan siler."""
         capsule = self.future_capsules.get(capsule_id)
         if not capsule:
             raise HTTPException(status_code=404, detail="Kapsül bulunamadı.")
         if capsule["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu kapsülü silemezsin.")
-        self._assert_capsule_locked_for_mutation(capsule, action="delete")
+        self._assert_capsule_locked_for_mutation(capsule, viewer_id=user_id, action="delete")
         del self.future_capsules[capsule_id]
 
     def create_nudge(self, user_id: str) -> dict[str, Any]:
