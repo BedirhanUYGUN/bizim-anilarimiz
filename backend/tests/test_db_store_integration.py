@@ -609,6 +609,89 @@ def test_account_deletion_removes_everything(store) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Bakım işleri
+# ---------------------------------------------------------------------------
+
+
+def test_nostalgia_job_queues_and_is_idempotent(store) -> None:
+    alice = _make_user(store, "alice")
+    bob = _make_user(store, "bob")
+    _pair(store, alice, bob)
+    happened = utcnow() - timedelta(days=365)
+    store.create_memory(alice, {"text": "bir yıl önce", "happened_at": happened})
+
+    run_date = happened.date().replace(year=happened.year + 1)
+    assert store.queue_nostalgia_notifications(run_date) > 0
+    # dedupe_key sayesinde ikinci koşum yeni kayıt üretmez.
+    assert store.queue_nostalgia_notifications(run_date) == 0
+
+
+def test_unlock_due_capsules_job(store) -> None:
+    alice = _make_user(store, "alice")
+    bob = _make_user(store, "bob")
+    _pair(store, alice, bob)
+    capsule = store.create_future_capsule(
+        alice, {"title": "Mektup", "payload": "gizli mesaj", "open_at": date.today() + timedelta(days=5)}
+    )
+    store._update(
+        "future_capsules",
+        filters={"id": capsule["id"]},
+        payload={"open_at": utcnow() - timedelta(minutes=1)},
+    )
+
+    assert store.unlock_due_capsules() == 2  # iki uyeye birer bildirim
+    assert store.unlock_due_capsules() == 0
+    assert store.list_future_capsules(alice)[0]["status"] == "available"
+
+
+def test_cleanup_expired_invites_job(store) -> None:
+    alice = _make_user(store, "alice")
+    bob = _make_user(store, "bob")
+    invite = store.create_pair_invite(alice, store.get_profile(bob)["email"])
+    store._update(
+        "pair_invites",
+        filters={"id": invite["id"]},
+        payload={"expires_at": utcnow() - timedelta(days=30)},
+    )
+
+    assert store.cleanup_expired_invites(retention_days=7) == 1
+    assert store.cleanup_expired_invites(retention_days=7) == 0
+
+
+def test_cleanup_orphan_storage_keeps_referenced_and_recent(store) -> None:
+    import os
+    import time as time_module
+
+    alice = _make_user(store, "alice")
+    bob = _make_user(store, "bob")
+    _pair(store, alice, bob)
+
+    referenced = store.create_upload_presign(alice, "kayitli.jpg", "memories")
+    orphan_old = store.create_upload_presign(alice, "yetim.jpg", "memories")
+    orphan_new = store.create_upload_presign(alice, "yeni.jpg", "memories")
+    for ticket in (referenced, orphan_old, orphan_new):
+        store.storage.write(ticket["storage_path"], b"veri", content_type="image/jpeg")
+
+    store.create_memory(
+        alice,
+        {
+            "text": "kanıtlı",
+            "media": [{"storage_path": referenced["storage_path"], "media_type": "photo"}],
+        },
+    )
+
+    # Yalnızca eski yetim dosyayı eskitiyoruz.
+    old_path = store.storage.resolve(*store.storage.split(orphan_old["storage_path"]))
+    stale = time_module.time() - 48 * 3600
+    os.utime(old_path, (stale, stale))
+
+    assert store.cleanup_orphan_storage(older_than_hours=24) == 1
+    assert store.storage.exists(referenced["storage_path"])
+    assert store.storage.exists(orphan_new["storage_path"])
+    assert not store.storage.exists(orphan_old["storage_path"])
+
+
+# ---------------------------------------------------------------------------
 # InMemoryStore ↔ DatabaseStore paritesi
 # ---------------------------------------------------------------------------
 

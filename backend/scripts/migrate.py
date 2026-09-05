@@ -47,14 +47,13 @@ def _checksum(sql: str) -> str:
     return hashlib.sha256(sql.encode("utf-8")).hexdigest()
 
 
-def discover_migrations() -> list[tuple[str, Path, str]]:
-    """(version, path, sql) üçlülerini dosya adına göre sıralı döndür."""
+def discover_migrations() -> list[tuple[str, str]]:
+    """(version, sql) çiftlerini dosya adına göre sıralı döndür."""
     if not MIGRATIONS_DIR.is_dir():
         raise MigrationError(f"Migration dizini yok: {MIGRATIONS_DIR}")
     found = []
     for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        sql = path.read_text(encoding="utf-8")
-        found.append((path.stem, path, sql))
+        found.append((path.stem, path.read_text(encoding="utf-8")))
     if not found:
         raise MigrationError(f"Migration dizini bos: {MIGRATIONS_DIR}")
     return found
@@ -77,7 +76,7 @@ def run(database_url: str, *, dry_run: bool = False) -> int:
         try:
             applied = _applied_state(conn)
 
-            for version, path, sql in migrations:
+            for version, sql in migrations:
                 checksum = _checksum(sql)
                 previous = applied.get(version)
                 if previous is not None:

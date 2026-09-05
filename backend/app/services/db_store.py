@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -375,6 +376,70 @@ class DatabaseStore:
         removed = self._delete("refresh_tokens", filters={"expires_at": Lte(utcnow())})
         removed += self._delete("auth_email_tokens", filters={"expires_at": Lte(utcnow())})
         return len(removed)
+
+    # -----------------------------------------------------------------------
+    # Bakım işleri
+    #
+    # Eskiden pg_cron bu işleri veritabanının içinden çağırıyordu. Artık
+    # scheduler container'ı `/internal/jobs/*` uçlarını tetikliyor; iş mantığı
+    # aynı SQL fonksiyonlarında kalmaya devam ediyor.
+    # -----------------------------------------------------------------------
+
+    def queue_nostalgia_notifications(self, run_date: date) -> int:
+        """Bir yıl önceki anılar için bildirim kuyruğa ekle; eklenen sayıyı döndür."""
+        value = self.db.fetch_value(sql.SQL("select public.queue_nostalgia_notifications(%s)"), [run_date])
+        return int(value or 0)
+
+    def unlock_due_capsules(self, now: datetime | None = None) -> int:
+        """Açılma zamanı gelen kapsülleri aç ve üyeleri bilgilendir.
+
+        Dönen sayı, kuyruğa eklenen bildirim sayısıdır (kapsül sayısı değil).
+        """
+        value = self.db.fetch_value(sql.SQL("select public.unlock_due_future_capsules(%s)"), [now or utcnow()])
+        return int(value or 0)
+
+    def cleanup_expired_invites(self, retention_days: int = 7) -> int:
+        """Süresi çoktan geçmiş, kabul edilmemiş davetleri sil."""
+        value = self.db.fetch_value(sql.SQL("select public.cleanup_expired_pair_invites(%s)"), [retention_days])
+        return int(value or 0)
+
+    def cleanup_orphan_storage(self, older_than_hours: int = 24) -> int:
+        """Hiçbir kayda bağlı olmayan eski dosyaları sil; silinen sayıyı döndür.
+
+        Yükleme bileti alınıp kayıt oluşturulmadan bırakılan dosyalar burada
+        toplanır. Yakın zamanda yüklenenlere dokunulmaz: bilet alıp yükleyen bir
+        istemci kaydı birkaç saniye sonra oluşturur.
+
+        Eskiden bu iş `cleanup_orphan_storage()` SQL fonksiyonuydu ve
+        `storage.objects` tablosunu okuyordu; kendi depomuzda dosya listesi
+        diskten geliyor.
+        """
+        referenced: set[str] = set()
+        for row in self._select("memory_media", select="storage_path,thumbnail_path"):
+            referenced.add(row["storage_path"])
+            if row.get("thumbnail_path"):
+                referenced.add(row["thumbnail_path"])
+        for row in self._select("future_capsules", select="media_path"):
+            if row.get("media_path"):
+                referenced.add(row["media_path"])
+        for row in self._select("profiles", select="avatar_url"):
+            if row.get("avatar_url"):
+                referenced.add(row["avatar_url"])
+
+        cutoff = time.time() - older_than_hours * 3600
+        removed = 0
+        for bucket in (
+            self.settings.storage_bucket_memories,
+            self.settings.storage_bucket_capsules,
+            self.settings.storage_bucket_bucket_proofs,
+        ):
+            for storage_path, modified_at in list(self.storage.iter_objects(bucket)):
+                if storage_path in referenced or modified_at > cutoff:
+                    continue
+                if self.storage.delete(storage_path):
+                    removed += 1
+                    logger.info("orphan_storage_removed path=%s", storage_path)
+        return removed
 
     def ensure_profile(self, user_id: str, email: str | None = None, full_name: str | None = None) -> dict[str, Any]:
         existing = self._find_one("profiles", filters={"id": user_id})

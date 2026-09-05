@@ -332,6 +332,19 @@ class StoreProtocol(Protocol):
 
     def purge_expired_auth_tokens(self) -> int: ...
 
+    # -- bakım işleri ---------------------------------------------------------
+    # Zamanlanmış işler bu metodları `/internal/jobs/*` uçları üzerinden çağırır.
+
+    def queue_nostalgia_notifications(self, run_date: date) -> int: ...
+
+    def unlock_due_capsules(self, now: datetime | None = None) -> int:
+        """Kuyruğa eklenen `capsule_ready` bildirim sayısını döndürür."""
+        ...
+
+    def cleanup_expired_invites(self, retention_days: int = 7) -> int: ...
+
+    def cleanup_orphan_storage(self, older_than_hours: int = 24) -> int: ...
+
     # -- profil ve uygulama verisi -------------------------------------------
 
     def ensure_profile(
@@ -594,6 +607,112 @@ class InMemoryStore:
         for key in expired_email:
             del self.email_tokens[key]
         return len(expired_refresh) + len(expired_email)
+
+    # -- bakım işleri ---------------------------------------------------------
+
+    def queue_nostalgia_notifications(self, run_date: date) -> int:
+        """Tam bir yıl önce yaşanmış anılar için partnerlere bildirim kuyruğa ekle."""
+        target = run_date.replace(year=run_date.year - 1)
+        queued = 0
+        for memory in self.memories.values():
+            happened = memory.get("happened_at")
+            if happened is None:
+                continue
+            happened_date = happened.date() if isinstance(happened, datetime) else happened
+            if happened_date != target:
+                continue
+            couple_id = memory.get("couple_id")
+            if not couple_id:
+                continue
+            for member_id in self._active_member_ids(couple_id):
+                dedupe_key = f"nostalgia:{memory['id']}:{member_id}"
+                bucket = self.notifications.setdefault(couple_id, [])
+                if any(item.get("dedupe_key") == dedupe_key for item in bucket):
+                    continue
+                bucket.append(
+                    {
+                        "id": generate_id(),
+                        "couple_id": couple_id,
+                        "recipient_profile_id": member_id,
+                        "type": "nostalgia",
+                        "title": "Bugün bir yıldönümü",
+                        "body": "Bir yıl önce bugün bir anı biriktirmiştiniz.",
+                        "related_memory_id": memory["id"],
+                        "dedupe_key": dedupe_key,
+                        "delivered_at": None,
+                        "created_at": utcnow(),
+                    }
+                )
+                queued += 1
+        return queued
+
+    def unlock_due_capsules(self, now: datetime | None = None) -> int:
+        """Açılma zamanı gelen kapsülleri aç ve üyeleri bilgilendir.
+
+        Dönen sayı, kuyruğa eklenen bildirim sayısıdır (kapsül sayısı değil) —
+        üretimdeki `unlock_due_future_capsules` SQL fonksiyonuyla aynı sözleşme.
+        """
+        moment = now or utcnow()
+        queued = 0
+        for capsule in self.future_capsules.values():
+            if capsule.get("status") != "locked":
+                continue
+            open_at = capsule.get("open_at")
+            if not isinstance(open_at, datetime) or open_at > moment:
+                continue
+            capsule["status"] = "available"
+
+            couple_id = capsule.get("couple_id")
+            if not couple_id:
+                continue
+            for member_id in self._active_member_ids(couple_id):
+                profile = self.profiles.get(member_id) or {}
+                if not (profile.get("notification_enabled", True) and profile.get("notify_capsules", True)):
+                    continue
+                dedupe_key = f"capsule_ready:{capsule['id']}:{member_id}"
+                bucket = self.notifications.setdefault(couple_id, [])
+                if any(item.get("dedupe_key") == dedupe_key for item in bucket):
+                    continue
+                bucket.append(
+                    {
+                        "id": generate_id(),
+                        "couple_id": couple_id,
+                        "recipient_profile_id": member_id,
+                        "type": "capsule_ready",
+                        "title": "Zaman kapsülün açıldı",
+                        "body": "Birlikte sakladığınız zaman kapsülü artık açılabilir. Hemen göz at.",
+                        "related_memory_id": None,
+                        "dedupe_key": dedupe_key,
+                        "delivered_at": None,
+                        "created_at": utcnow(),
+                    }
+                )
+                queued += 1
+        return queued
+
+    def cleanup_expired_invites(self, retention_days: int = 7) -> int:
+        cutoff = utcnow() - timedelta(days=retention_days)
+        stale = [
+            invite_id
+            for invite_id, invite in self.invites.items()
+            if invite.get("accepted_by") is None and invite.get("expires_at", utcnow()) < cutoff
+        ]
+        for invite_id in stale:
+            del self.invites[invite_id]
+        return len(stale)
+
+    def cleanup_orphan_storage(self, older_than_hours: int = 24) -> int:
+        # Bellek içi depoda dosya yok; iş yapılacak bir şey de yok.
+        return 0
+
+    def _active_member_ids(self, couple_id: str) -> list[str]:
+        couple = self.couples.get(couple_id) or {}
+        memberships = couple.get("memberships", {})
+        return [
+            profile_id
+            for profile_id in couple.get("member_ids", [])
+            if (memberships.get(profile_id) or {}).get("left_at") is None
+        ]
 
     def ensure_profile(
         self, user_id: str, email: str | None = None, full_name: str | None = None
