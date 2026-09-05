@@ -45,7 +45,7 @@ def _storage() -> ObjectStorage:
     return storage
 
 
-def _check(operation: str, storage_path: str, token: str) -> ObjectStorage:
+def _check(operation: str, storage_path: str, token: str | None) -> ObjectStorage:
     storage = _storage()
     try:
         storage.verify_token(operation, storage_path, token)
@@ -61,7 +61,7 @@ async def download_object(
     request: Request,
     bucket: str,
     object_path: str,
-    token: str = Query(...),
+    token: str | None = Query(default=None),
 ) -> Response:
     storage_path = f"{bucket}/{object_path}"
     storage = _check("get", storage_path, token)
@@ -90,7 +90,7 @@ async def upload_object(
     request: Request,
     bucket: str,
     object_path: str,
-    token: str = Query(...),
+    token: str | None = Query(default=None),
 ) -> dict[str, object]:
     storage_path = f"{bucket}/{object_path}"
     storage = _check("put", storage_path, token)

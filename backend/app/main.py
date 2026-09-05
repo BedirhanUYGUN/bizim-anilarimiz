@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 
@@ -112,6 +113,15 @@ def create_app() -> FastAPI:
         # olusturmasin diye disari sizdirilmaz; environment bilgisi log'lar
         # ve authenticated debug uclari uzerinden zaten erisilebilir.
         return {"status": "ok"}
+
+    @app.get("/health/version")
+    async def version() -> dict[str, str]:
+        """Calisan surumun commit'i. CI, deploy'un gercekten dondugunu bununla dogrular.
+
+        Commit SHA gizli bilgi degil (depo zaten GitHub'da); yayilan surumu
+        disaridan dogrulayabilmek operasyonel olarak daha degerli.
+        """
+        return {"commit": os.getenv("GIT_COMMIT", "unknown")}
 
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
