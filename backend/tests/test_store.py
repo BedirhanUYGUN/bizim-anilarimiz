@@ -1733,7 +1733,7 @@ def test_available_capsule_partner_mutation_409_before_403(store: InMemoryStore)
 #      masking + _assert_capsule_locked_for_mutation sırası, ağ olmadan).
 # ---------------------------------------------------------------------------
 
-def _supabase_store() -> "SupabaseStore":  # type: ignore[name-defined]
+def _supabase_store():
     from app.core.config import Settings
     from app.services.supabase_store import SupabaseStore
 
