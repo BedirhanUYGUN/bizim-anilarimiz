@@ -1,7 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
 
-import { supabase } from "../lib/supabase";
-
 export type UploadErrorCode =
   | "network"
   | "timeout"
@@ -24,7 +22,7 @@ export class UploadError extends Error {
   }
 }
 
-function parseSupabaseError(status: number, responseText: string): UploadError {
+function parseUploadError(status: number, responseText: string): UploadError {
   let body: { statusCode?: string; error?: string; message?: string } = {};
   try {
     body = JSON.parse(responseText);
@@ -91,7 +89,7 @@ async function uploadViaFileSystem(
     if (result.status >= 200 && result.status < 300) {
       return;
     }
-    throw parseSupabaseError(result.status, result.body ?? "");
+    throw parseUploadError(result.status, result.body ?? "");
   } catch (err) {
     if (err instanceof UploadError) throw err;
     if (err instanceof Error) {
@@ -133,7 +131,7 @@ function uploadViaXhr(
           if (xhr.status >= 200 && xhr.status < 300) {
             resolve();
           } else {
-            reject(parseSupabaseError(xhr.status, xhr.responseText));
+            reject(parseUploadError(xhr.status, xhr.responseText));
           }
         };
         xhr.onerror = () => reject(new UploadError("network", "Ağ hatası."));
@@ -177,27 +175,4 @@ export async function uploadFile(
     return uploadViaFileSystem(uri, uploadUrl, contentType, onProgress);
   }
   return uploadViaXhr(uri, uploadUrl, contentType, onProgress);
-}
-
-export async function verifyUpload(bucket: string, storagePath: string): Promise<void> {
-  const normalized = storagePath.startsWith(`${bucket}/`)
-    ? storagePath.slice(bucket.length + 1)
-    : storagePath;
-  const parts = normalized.split("/");
-  const fileName = parts.pop();
-  if (!fileName) {
-    throw new UploadError("verify_failed", "Geçersiz dosya yolu.");
-  }
-  const folder = parts.join("/");
-
-  const { data, error } = await supabase.storage.from(bucket).list(folder, {
-    limit: 1,
-    search: fileName,
-  });
-  if (error) {
-    throw new UploadError("verify_failed", error.message);
-  }
-  if (!data || data.length === 0) {
-    throw new UploadError("not_found", "Dosya sunucuda bulunamadı.");
-  }
 }

@@ -20,6 +20,7 @@ import type {
   Profile,
   ProfileUpdate,
   RestorableCouple,
+  MessageResponse,
   SessionResponse,
   SpecialDate,
   SpecialDateCreate,
@@ -31,7 +32,7 @@ import { captureException, createRequestId } from "../lib/observability";
 
 export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 export const DEMO_USER_ID = "demo-alice";
-let accessToken = process.env.EXPO_PUBLIC_SUPABASE_ACCESS_TOKEN ?? null;
+let accessToken: string | null = null;
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const DEV_FALLBACK_ENABLED =
@@ -161,6 +162,12 @@ function buildHeaders(extraHeaders?: HeadersInit): Record<string, string> {
 
 type RequestOptions = {
   silentStatuses?: number[];
+  /**
+   * Oturum gerektirmeyen uçlar (giriş, kayıt, token yenileme, şifre sıfırlama).
+   * Bunlar authReady barrier'ini beklemez ve 401 aldıklarında token yenileme
+   * denemez — aksi halde giriş isteği "oturum hazır" beklerken kilitlenirdi.
+   */
+  skipAuth?: boolean;
 };
 
 // Internal marker so the 401-retry path does not loop.
@@ -216,7 +223,9 @@ async function request<T>(path: string, init?: InternalInit, options?: RequestOp
   // sonrası kapanan barrier'da, devam eden istekler kilitlenip timeout'a kadar
   // bekleyebilir. Race ile timeout abort signal'i bekleme döngüsünü de keser.
   try {
-    await awaitReadyOrAbort(controller.signal);
+    if (!options?.skipAuth) {
+      await awaitReadyOrAbort(controller.signal);
+    }
   } catch (err) {
     clearTimeout(timeoutId);
     if (err instanceof Error && err.name === "AbortError") {
@@ -241,8 +250,8 @@ async function request<T>(path: string, init?: InternalInit, options?: RequestOp
 
   let response: Response;
   try {
-    if (isRetry) {
-      // Already a retry — call fetch directly, no further refresh loop.
+    if (isRetry || options?.skipAuth) {
+      // Retry ya da oturumsuz uç — token yenileme döngüsüne girme.
       response = await doFetch();
     } else {
       response = await withAuthRetry(doFetch);
@@ -262,10 +271,9 @@ async function request<T>(path: string, init?: InternalInit, options?: RequestOp
 
   if (!response.ok) {
     const responseRequestId = response.headers.get("X-Request-ID") ?? requestId;
-    // 403 triggers session-lost without attempting a refresh (access denied, not expired).
-    if (response.status === 403) {
-      onSessionLost?.();
-    }
+    // 403 = kimliği doğrulanmış ama bu işleme yetkili değil (başkasının anısını
+    // düzenlemek gibi). Oturum sorunu değildir; kullanıcıyı çıkışa zorlamayız.
+    // Oturum kaybı yalnızca yenilemesi de başarısız olan 401'de tetiklenir.
     const detail = await parseErrorDetail(response);
     if (!options?.silentStatuses?.includes(response.status)) {
       logApiFailure(path, detail, response.status, responseRequestId);
@@ -337,32 +345,76 @@ export const api = {
     }
 
     if (!response.ok) {
-      if (response.status === 403) {
-        onSessionLost?.();
-      }
       const detail = await parseErrorDetail(response);
       throw new ApiError(response.status, detail);
     }
     return response.blob();
   },
 
-  bootstrapSession(payload?: {
-    access_token?: string | null;
-    user_id?: string;
-    email?: string;
-    full_name?: string;
-  }) {
-    return request<SessionResponse>("/auth/session/supabase", {
+  // ─── Kimlik doğrulama ─────────────────────────────────────────────────────
+  // Bu uçlar oturum gerektirmez; `skipAuth` ile barrier beklemeden gönderilir,
+  // aksi halde giriş isteği "oturum hazır" beklerken kilitlenirdi.
+
+  register(payload: { email: string; password: string; full_name?: string }) {
+    return request<SessionResponse>(
+      "/auth/register",
+      { method: "POST", body: JSON.stringify(payload) },
+      { skipAuth: true },
+    );
+  },
+  login(payload: { email: string; password: string }) {
+    return request<SessionResponse>(
+      "/auth/login",
+      { method: "POST", body: JSON.stringify(payload) },
+      { skipAuth: true },
+    );
+  },
+  refreshSession(refreshToken: string) {
+    return request<SessionResponse>(
+      "/auth/refresh",
+      { method: "POST", body: JSON.stringify({ refresh_token: refreshToken }) },
+      { skipAuth: true },
+    );
+  },
+  logout(refreshToken: string | null, allSessions = false) {
+    return request<MessageResponse>(
+      "/auth/logout",
+      {
+        method: "POST",
+        body: JSON.stringify({ refresh_token: refreshToken, all_sessions: allSessions }),
+      },
+      { skipAuth: true },
+    );
+  },
+  requestPasswordReset(email: string) {
+    return request<MessageResponse>(
+      "/auth/forgot-password",
+      { method: "POST", body: JSON.stringify({ email }) },
+      { skipAuth: true },
+    );
+  },
+  resetPassword(token: string, password: string) {
+    return request<MessageResponse>(
+      "/auth/reset-password",
+      { method: "POST", body: JSON.stringify({ token, password }) },
+      { skipAuth: true },
+    );
+  },
+  verifyEmail(token: string) {
+    return request<MessageResponse>(
+      "/auth/verify-email",
+      { method: "POST", body: JSON.stringify({ token }) },
+      { skipAuth: true },
+    );
+  },
+  changePassword(currentPassword: string, newPassword: string) {
+    return request<MessageResponse>("/auth/change-password", {
       method: "POST",
-      body: JSON.stringify(
-        payload ?? {
-          access_token: accessToken,
-          user_id: DEV_FALLBACK_ENABLED ? DEMO_USER_ID : undefined,
-          email: "alice@example.com",
-          full_name: "Alice",
-        },
-      ),
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     });
+  },
+  getSession() {
+    return request<SessionResponse>("/auth/session");
   },
   getMe() {
     return request<Profile>("/me");

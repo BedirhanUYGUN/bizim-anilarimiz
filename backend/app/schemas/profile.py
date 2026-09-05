@@ -71,6 +71,9 @@ class SessionResponse(APIModel):
     token_type: str = "bearer"
     expires_in: int
     email_verified: bool = False
+    #: Sunucu e-posta doğrulaması zorunlu tutuyor mu? İstemci, kayıt sonrası
+    #: "posta kutunu kontrol et" mesajını buna bakarak gösterir.
+    verification_required: bool = False
 
 
 class MessageResponse(APIModel):

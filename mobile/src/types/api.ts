@@ -270,13 +270,26 @@ export type PairInviteResponse = {
   created_at: string;
 };
 
-// D-006: Bootstrap session yanıtı. `POST /auth/session/supabase` çıktısı.
+// Kayıt / giriş / token yenileme yanıtı.
 export type SessionResponse = {
   user_id: string;
   email: string | null;
   profile_completed: boolean;
   created_at: string;
-  auth_mode: "supabase" | "development-fallback";
+  auth_mode: "password" | "development-fallback";
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  /** Access token'ın kaç saniye geçerli olduğu. */
+  expires_in: number;
+  email_verified: boolean;
+  /** Sunucu e-posta doğrulamasını zorunlu tutuyor mu? */
+  verification_required: boolean;
+};
+
+/** Şifre sıfırlama, e-posta doğrulama ve çıkış uçlarının yanıtı. */
+export type MessageResponse = {
+  message: string;
 };
 
 export type PairInviteRecover = {

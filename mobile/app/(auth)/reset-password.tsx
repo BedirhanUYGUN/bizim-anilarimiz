@@ -17,7 +17,7 @@ import { isValidPassword } from "../../src/utils/validation";
 
 export default function ResetPasswordScreen() {
   const styles = useThemedStyles(makeStyles);
-  const { status, updatePassword } = useAuth();
+  const { status, recoveryToken, completePasswordReset } = useAuth();
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
@@ -30,7 +30,7 @@ export default function ResetPasswordScreen() {
     setConfirmError("");
     setSubmitStatus("");
 
-    if (status !== "recovering") {
+    if (status !== "recovering" || !recoveryToken) {
       setSubmitStatus("Bu ekrana yalnızca sıfırlama bağlantısıyla erişebilirsin.");
       return;
     }
@@ -45,10 +45,10 @@ export default function ResetPasswordScreen() {
 
     try {
       setSubmitting(true);
-      await updatePassword(newPassword);
-      setSubmitStatus("Şifren güncellendi.");
-      // Route guard in (auth)/_layout.tsx detects status === "authenticated"
-      // and redirects to (protected)/(tabs)/feed automatically.
+      await completePasswordReset(recoveryToken, newPassword);
+      setSubmitStatus("Şifren güncellendi. Yeni şifrenle giriş yapabilirsin.");
+      // Şifre sıfırlama sonrası oturum açılmaz; route guard "unauthenticated"
+      // durumunu görüp giriş ekranına yönlendirir.
     } catch (err) {
       setSubmitStatus(err instanceof Error ? err.message : "Şifre güncellenemedi.");
     } finally {

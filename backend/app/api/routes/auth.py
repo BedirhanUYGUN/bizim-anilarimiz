@@ -99,6 +99,7 @@ def _issue_session(
         refresh_token=refresh_token,
         expires_in=settings.access_token_ttl_minutes * 60,
         email_verified=user.get("email_verified_at") is not None,
+        verification_required=settings.require_email_verification,
     )
     return session, str(record["id"])
 

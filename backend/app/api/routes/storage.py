@@ -64,7 +64,17 @@ async def download_object(
     token: str | None = Query(default=None),
 ) -> Response:
     storage_path = f"{bucket}/{object_path}"
-    storage = _check("get", storage_path, token)
+    rule = BUCKET_RULES.get(bucket)
+    if rule is None:
+        raise _DENIED
+    if rule.public:
+        # Avatarlar herkese açıktır (Supabase döneminde de `public` bucket'tı).
+        # Yol içindeki UUID tahmin edilemez; profil fotoğrafının bilete
+        # bağlanması, kısa ömürlü bağlantılar yüzünden her açılışta yeniden
+        # indirilmesine yol açardı.
+        storage = _storage()
+    else:
+        storage = _check("get", storage_path, token)
 
     data = storage.read(storage_path)
     if data is None:
@@ -75,8 +85,9 @@ async def download_object(
         content=data,
         media_type=content_type,
         headers={
-            # Bilet kısa ömürlü; aracı önbellekler kopya tutmasın.
-            "Cache-Control": "private, max-age=60",
+            # Bilet kısa ömürlü; aracı önbellekler kopya tutmasın. Herkese
+            # açık bucket'larda (avatar) uzun önbellek verilir.
+            "Cache-Control": "public, max-age=86400" if rule.public else "private, max-age=60",
             "X-Content-Type-Options": "nosniff",
             # Tarayıcıda gömülü çalıştırma riskini kapat.
             "Content-Disposition": "inline",
