@@ -12,7 +12,16 @@ from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 
 from app.api.rate_limit import limiter
-from app.api.routes import auth, couple, engagement, internal, memories, observability, profile
+from app.api.routes import (
+    auth,
+    couple,
+    engagement,
+    internal,
+    memories,
+    observability,
+    profile,
+    storage,
+)
 from app.core.config import get_settings
 from app.core.observability import log_extra, new_request_id, reset_request_id, set_request_id
 
@@ -55,7 +64,7 @@ def create_app() -> FastAPI:
         if settings.auth_dev_fallback_enabled:
             logger.warning(
                 "AUTH_DEV_FALLBACK_ENABLED is true. Backend accepts X-User-Id "
-                "headers and bypasses Supabase auth verification. "
+                "headers and bypasses access token verification. "
                 "MUST be false in production (APP_ENV=production)."
             )
         yield
@@ -158,6 +167,7 @@ def create_app() -> FastAPI:
     app.include_router(memories.router)
     app.include_router(engagement.router)
     app.include_router(internal.router)
+    app.include_router(storage.router)
     app.include_router(observability.router)
     return app
 

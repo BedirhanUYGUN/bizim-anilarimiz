@@ -1,418 +1,264 @@
+"""Access token üretimi ve istek başına kimlik çözümü."""
+
 from __future__ import annotations
 
-import base64
-import json
-import time
-from collections.abc import Iterator
+from datetime import timedelta
 
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import HTTPException
-from jwt import PyJWKClient
-from jwt.algorithms import ECAlgorithm
-from jwt.exceptions import PyJWKClientError
 
-from app.core import config, security
-from app.core.security import (
-    expected_jwt_issuer,
-    jwt_verification_configured,
-    resolve_current_user_id,
-    verify_jwt,
-    verify_supabase_jwt,
+from app.core import security
+from app.core.config import Settings
+from app.services.auth import (
+    JWT_ALGORITHM,
+    JWT_AUDIENCE,
+    JWT_ISSUER,
+    create_access_token,
+    decode_access_token,
+    generate_opaque_token,
+    hash_opaque_token,
+    hash_password,
+    normalize_email,
+    tokens_match,
+    utcnow,
+    verify_password,
 )
 
-_SECRET = "test-secret-with-enough-length-for-hs256-algorithm"
-_PROJECT_URL = "https://example.supabase.co"
-_PROJECT_ISSUER = "https://example.supabase.co/auth/v1"
-_ES256_KID = "test-es256-kid"
+SECRET = "test-secret-" + "x" * 24
+USER_ID = "11111111-1111-4111-8111-111111111111"
 
 
-@pytest.fixture(autouse=True)
-def _clear_caches() -> Iterator[None]:
-    """Settings ve JWKS client cache'lerini her testin öncesinde ve sonrasında temizle.
-
-    Temizlik test gövdesinde yapılırsa ortada patlayan bir assertion kirli
-    cache'i sonraki testlere sızdırır; teardown (yield sonrası) bunu garantiler.
-    """
-    config.get_settings.cache_clear()
-    security._get_jwk_client.cache_clear()
-    yield
-    config.get_settings.cache_clear()
-    security._get_jwk_client.cache_clear()
-
-
-def _make_token(
-    *,
-    sub: str = "11111111-1111-1111-1111-111111111111",
-    exp_offset: int = 3600,
-    audience: str | None = "authenticated",
-    issuer: str | None = None,
-) -> str:
-    payload: dict[str, object] = {"sub": sub, "exp": int(time.time()) + exp_offset}
-    if audience is not None:
-        payload["aud"] = audience
-    if issuer is not None:
-        payload["iss"] = issuer
-    return jwt.encode(payload, _SECRET, algorithm="HS256")
-
-
-def test_verify_jwt_decodes_valid_token() -> None:
-    token = _make_token()
-    payload = verify_jwt(token, _SECRET)
-    assert payload["sub"] == "11111111-1111-1111-1111-111111111111"
-
-
-def test_verify_jwt_rejects_expired_token() -> None:
-    token = _make_token(exp_offset=-10)
-    with pytest.raises(HTTPException) as exc:
-        verify_jwt(token, _SECRET)
-    assert exc.value.status_code == 401
-    assert "süresi doldu" in exc.value.detail
-
-
-def test_verify_jwt_rejects_wrong_secret() -> None:
-    token = _make_token()
-    with pytest.raises(HTTPException) as exc:
-        verify_jwt(token, "different-secret-with-enough-length-for-hs256-test")
-    assert exc.value.status_code == 401
-    assert "Geçersiz" in exc.value.detail
-
-
-def test_verify_jwt_rejects_unsigned_token() -> None:
-    # algorithm=none ile imzasız token üretip HS256 sözleşmesini reddettiğimizi doğrula.
-    token = jwt.encode({"sub": "x", "exp": int(time.time()) + 60}, "", algorithm="none")
-    with pytest.raises(HTTPException) as exc:
-        verify_jwt(token, _SECRET)
-    assert exc.value.status_code == 401
-
-
-def test_verify_jwt_requires_secret() -> None:
-    with pytest.raises(HTTPException) as exc:
-        verify_jwt("ignored", "")
-    assert exc.value.status_code == 500
-
-
-def test_verify_jwt_accepts_correct_issuer() -> None:
-    token = _make_token(issuer=_PROJECT_ISSUER)
-    payload = verify_jwt(token, _SECRET, issuer=_PROJECT_ISSUER)
-    assert payload["sub"] == "11111111-1111-1111-1111-111111111111"
-    assert payload["iss"] == _PROJECT_ISSUER
-
-
-def test_verify_jwt_rejects_wrong_issuer() -> None:
-    """Yanlış issuer ile imzalı token (örn. başka Supabase projesi) reddedilmeli."""
-    token = _make_token(issuer="https://attacker.supabase.co/auth/v1")
-    with pytest.raises(HTTPException) as exc:
-        verify_jwt(token, _SECRET, issuer=_PROJECT_ISSUER)
-    assert exc.value.status_code == 401
-    assert "Geçersiz" in exc.value.detail
-
-
-def test_verify_jwt_rejects_missing_issuer_when_required() -> None:
-    """`issuer` parametresi verildiğinde `iss` claim'i zorunlu olmalı."""
-    token = _make_token(issuer=None)
-    with pytest.raises(HTTPException) as exc:
-        verify_jwt(token, _SECRET, issuer=_PROJECT_ISSUER)
-    assert exc.value.status_code == 401
-
-
-def test_verify_jwt_skips_issuer_when_not_provided() -> None:
-    """Geriye dönük uyumluluk: issuer verilmezse `iss` opsiyonel kalır."""
-    token = _make_token(issuer=None)
-    payload = verify_jwt(token, _SECRET)
-    assert payload["sub"] == "11111111-1111-1111-1111-111111111111"
-
-
-def test_expected_jwt_issuer_strips_trailing_slash() -> None:
-    class _S:
-        supabase_url = "https://example.supabase.co/"
-
-    assert expected_jwt_issuer(_S()) == "https://example.supabase.co/auth/v1"
-
-
-def test_expected_jwt_issuer_returns_none_when_url_missing() -> None:
-    class _S:
-        supabase_url = ""
-
-    assert expected_jwt_issuer(_S()) is None
-
-
-def test_resolve_current_user_id_uses_jwt_when_secret_present(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", _SECRET)
-    monkeypatch.setenv("AUTH_DEV_FALLBACK_ENABLED", "false")
-
-    token = _make_token(
-        sub="22222222-2222-2222-2222-222222222222",
-        issuer="https://example.supabase.co/auth/v1",
-    )
-    resolved = resolve_current_user_id(f"Bearer {token}", None)
-    assert resolved == "22222222-2222-2222-2222-222222222222"
-
-
-def test_resolve_current_user_id_falls_back_to_x_user_id_in_dev(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", "")
-    monkeypatch.setenv("AUTH_DEV_FALLBACK_ENABLED", "true")
-
-    resolved = resolve_current_user_id(None, "alice")
-    assert resolved == "alice"
-
-
-def test_resolve_current_user_id_rejects_missing_auth(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", "")
-    monkeypatch.setenv("AUTH_DEV_FALLBACK_ENABLED", "false")
-
-    with pytest.raises(HTTPException) as exc:
-        resolve_current_user_id(None, None)
-    assert exc.value.status_code == 401
-
-
-def test_resolve_current_user_id_rejects_wrong_issuer_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Başka Supabase projesinin imzaladığı token (yanlış issuer) reddedilmeli."""
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", _SECRET)
-    monkeypatch.setenv("AUTH_DEV_FALLBACK_ENABLED", "false")
-
-    token = _make_token(issuer="https://attacker.supabase.co/auth/v1")
-    with pytest.raises(HTTPException) as exc:
-        resolve_current_user_id(f"Bearer {token}", None)
-    assert exc.value.status_code == 401
-
-
-def test_resolve_current_user_id_rejects_expired_jwt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.delenv("SUPABASE_URL", raising=False)
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", _SECRET)
-    monkeypatch.setenv("AUTH_DEV_FALLBACK_ENABLED", "true")
-
-    token = _make_token(exp_offset=-100)
-    # Süresi dolmuş token X-User-Id'ye düşmemeli — yerel doğrulama hatası 401 ile patlar.
-    with pytest.raises(HTTPException) as exc:
-        resolve_current_user_id(f"Bearer {token}", "alice")
-    assert exc.value.status_code == 401
-
-
-# ---------------------------------------------------------------------------
-# ES256 / JWKS doğrulama testleri (yeni Supabase asimetrik imzalama anahtarları)
-# ---------------------------------------------------------------------------
-
-
-class _SettingsStub:
-    """verify_supabase_jwt için minimal settings double'ı."""
-
-    def __init__(self, supabase_url: str = _PROJECT_URL, supabase_jwt_secret: str = "") -> None:
-        self.supabase_url = supabase_url
-        self.supabase_jwt_secret = supabase_jwt_secret
+class _StubSettings:
+    def __init__(self, *, jwt_secret: str = SECRET, dev_fallback: bool = False) -> None:
+        self.jwt_secret = jwt_secret
+        self.auth_dev_fallback_enabled = dev_fallback
 
 
 @pytest.fixture
-def es256_private_key() -> ec.EllipticCurvePrivateKey:
-    return ec.generate_private_key(ec.SECP256R1())
+def stub_settings(monkeypatch: pytest.MonkeyPatch):
+    def _apply(**kwargs) -> _StubSettings:
+        settings = _StubSettings(**kwargs)
+        monkeypatch.setattr(security, "get_settings", lambda: settings)
+        return settings
+
+    return _apply
 
 
-def _patch_jwks(
-    monkeypatch: pytest.MonkeyPatch,
-    private_key: ec.EllipticCurvePrivateKey,
-    *,
-    kid: str = _ES256_KID,
-) -> None:
-    """PyJWKClient'in network çağrısını in-memory JWKS ile değiştir."""
-    jwk = ECAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
-    jwk.update({"kid": kid, "alg": "ES256", "use": "sig"})
-    monkeypatch.setattr(PyJWKClient, "fetch_data", lambda self: {"keys": [jwk]})
+# ---------------------------------------------------------------------------
+# Parola
+# ---------------------------------------------------------------------------
 
 
-def _make_es256_token(
-    private_key: ec.EllipticCurvePrivateKey,
-    *,
-    sub: str = "33333333-3333-3333-3333-333333333333",
-    exp_offset: int = 3600,
-    audience: str | None = "authenticated",
-    issuer: str | None = _PROJECT_ISSUER,
-    kid: str = _ES256_KID,
-) -> str:
-    payload: dict[str, object] = {"sub": sub, "exp": int(time.time()) + exp_offset}
-    if audience is not None:
-        payload["aud"] = audience
-    if issuer is not None:
-        payload["iss"] = issuer
-    return jwt.encode(payload, private_key, algorithm="ES256", headers={"kid": kid})
+def test_password_roundtrip() -> None:
+    stored = hash_password("cok-gizli-sifre")
+    assert stored != "cok-gizli-sifre"
+    assert verify_password("cok-gizli-sifre", stored)
+    assert not verify_password("baska-sifre", stored)
 
 
-def test_verify_supabase_jwt_es256_valid_token(
-    monkeypatch: pytest.MonkeyPatch,
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    _patch_jwks(monkeypatch, es256_private_key)
-    token = _make_es256_token(es256_private_key)
-    payload = verify_supabase_jwt(token, _SettingsStub())
-    assert payload["sub"] == "33333333-3333-3333-3333-333333333333"
-    assert payload["iss"] == _PROJECT_ISSUER
+def test_verify_password_handles_missing_hash() -> None:
+    # Kullanıcı bulunamadığında da çağrılabilmeli ve False dönmeli.
+    assert not verify_password("herhangi", None)
+    assert not verify_password("herhangi", "bozuk-hash-degeri")
 
 
-def test_verify_supabase_jwt_es256_expired_token(
-    monkeypatch: pytest.MonkeyPatch,
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    _patch_jwks(monkeypatch, es256_private_key)
-    token = _make_es256_token(es256_private_key, exp_offset=-100)
+def test_password_longer_than_bcrypt_limit_is_rejected() -> None:
     with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub())
+        hash_password("a" * 100)
+    assert exc.value.status_code == 400
+
+
+def test_bcrypt_hash_from_supabase_still_verifies() -> None:
+    """Göç sonrası eski parolalar çalışmaya devam etmeli.
+
+    Supabase Auth da bcrypt kullanıyordu; aşağıdaki özet `$2b$` biçiminde
+    üretilmiş bir bcrypt hash'idir.
+    """
+    stored = hash_password("eski-supabase-sifresi")
+    assert stored.startswith("$2b$")
+    assert verify_password("eski-supabase-sifresi", stored)
+
+
+# ---------------------------------------------------------------------------
+# Opak token'lar
+# ---------------------------------------------------------------------------
+
+
+def test_opaque_tokens_are_unique_and_hashed() -> None:
+    first, second = generate_opaque_token(), generate_opaque_token()
+    assert first != second
+    assert len(first) >= 32
+    assert hash_opaque_token(first) != first
+    assert tokens_match(first, hash_opaque_token(first))
+    assert not tokens_match(first, hash_opaque_token(second))
+
+
+# ---------------------------------------------------------------------------
+# Access token
+# ---------------------------------------------------------------------------
+
+
+def test_access_token_roundtrip() -> None:
+    token = create_access_token(USER_ID, secret=SECRET, ttl_minutes=30, email="a@b.com")
+    payload = decode_access_token(token, secret=SECRET)
+    assert payload["sub"] == USER_ID
+    assert payload["email"] == "a@b.com"
+    assert payload["aud"] == JWT_AUDIENCE
+    assert payload["iss"] == JWT_ISSUER
+
+
+def test_access_token_rejects_wrong_secret() -> None:
+    token = create_access_token(USER_ID, secret=SECRET, ttl_minutes=30)
+    with pytest.raises(HTTPException) as exc:
+        decode_access_token(token, secret="baska-secret-" + "y" * 20)
+    assert exc.value.status_code == 401
+
+
+def test_expired_access_token_is_rejected() -> None:
+    token = create_access_token(USER_ID, secret=SECRET, ttl_minutes=-1)
+    with pytest.raises(HTTPException) as exc:
+        decode_access_token(token, secret=SECRET)
     assert exc.value.status_code == 401
     assert "süresi doldu" in exc.value.detail
 
 
-def test_verify_supabase_jwt_es256_wrong_audience(
-    monkeypatch: pytest.MonkeyPatch,
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    _patch_jwks(monkeypatch, es256_private_key)
-    token = _make_es256_token(es256_private_key, audience="not-authenticated")
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub())
-    assert exc.value.status_code == 401
-    assert "Geçersiz" in exc.value.detail
-
-
-def test_verify_supabase_jwt_es256_wrong_issuer(
-    monkeypatch: pytest.MonkeyPatch,
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    _patch_jwks(monkeypatch, es256_private_key)
-    token = _make_es256_token(es256_private_key, issuer="https://attacker.supabase.co/auth/v1")
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub())
-    assert exc.value.status_code == 401
-
-
-def test_verify_supabase_jwt_es256_wrong_signing_key(
-    monkeypatch: pytest.MonkeyPatch,
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    """JWKS'teki anahtardan farklı bir anahtarla imzalanan token reddedilmeli."""
-    _patch_jwks(monkeypatch, es256_private_key)
-    other_key = ec.generate_private_key(ec.SECP256R1())
-    token = _make_es256_token(other_key)
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub())
-    assert exc.value.status_code == 401
-    assert "Geçersiz" in exc.value.detail
-
-
-def test_verify_supabase_jwt_es256_jwks_fetch_failure(
-    monkeypatch: pytest.MonkeyPatch,
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    """JWKS endpoint'ine ulaşılamazsa blanket 500 değil net 401 dönmeli."""
-
-    def _raise(self: PyJWKClient) -> dict[str, object]:
-        raise PyJWKClientError("connection failed")
-
-    monkeypatch.setattr(PyJWKClient, "fetch_data", _raise)
-    token = _make_es256_token(es256_private_key)
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub())
-    assert exc.value.status_code == 401
-
-
-def test_verify_supabase_jwt_es256_malformed_payload_returns_401(
-    monkeypatch: pytest.MonkeyPatch,
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    """Geçerli ES256 header + base64-geçerli ama JSON olmayan payload → 401, 500 değil.
-
-    PyJWKClient.get_signing_key_from_jwt token payload'ını parse ederken
-    DecodeError (InvalidTokenError alt sınıfı, PyJWKClientError DEĞİL) fırlatır;
-    yakalanmazsa korumalı her endpoint'te 500'e dönüşür (YÜKSEK bulgu regresyonu).
-    """
-    _patch_jwks(monkeypatch, es256_private_key)
-
-    def _b64url(data: bytes) -> str:
-        return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-    header = _b64url(json.dumps({"alg": "ES256", "typ": "JWT", "kid": _ES256_KID}).encode())
-    payload = _b64url(b"bu-bir-json-degil")  # base64 olarak geçerli, JSON olarak geçersiz
-    token = f"{header}.{payload}.{_b64url(b'imza')}"
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub())
-    assert exc.value.status_code == 401
-    assert "Geçersiz" in exc.value.detail
-
-
-def test_verify_supabase_jwt_es256_requires_supabase_url(
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    token = _make_es256_token(es256_private_key, issuer=None)
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub(supabase_url=""))
-    assert exc.value.status_code == 401
-
-
-def test_verify_supabase_jwt_hs256_fallback_still_works() -> None:
-    """Legacy HS256 projeler: secret tanımlıysa shared-secret yolu çalışmalı."""
-    token = _make_token(issuer=_PROJECT_ISSUER)
-    payload = verify_supabase_jwt(token, _SettingsStub(supabase_jwt_secret=_SECRET))
-    assert payload["sub"] == "11111111-1111-1111-1111-111111111111"
-
-
-def test_verify_supabase_jwt_hs256_without_secret_rejected() -> None:
-    """HS256 token gelir ama secret yapılandırılmamışsa 401 (JWKS'e düşmez)."""
-    token = _make_token(issuer=_PROJECT_ISSUER)
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub(supabase_jwt_secret=""))
-    assert exc.value.status_code == 401
-
-
-def test_verify_supabase_jwt_rejects_unsupported_alg() -> None:
-    """ES256/HS256 dışındaki algoritmalar (örn. HS512) reddedilmeli."""
-    payload = {"sub": "x", "exp": int(time.time()) + 60, "aud": "authenticated"}
-    token = jwt.encode(payload, _SECRET * 2, algorithm="HS512")
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt(token, _SettingsStub(supabase_jwt_secret=_SECRET))
-    assert exc.value.status_code == 401
-
-
-def test_verify_supabase_jwt_rejects_garbage_token() -> None:
-    with pytest.raises(HTTPException) as exc:
-        verify_supabase_jwt("not-a-jwt", _SettingsStub(supabase_jwt_secret=_SECRET))
-    assert exc.value.status_code == 401
-
-
-def test_jwt_verification_configured() -> None:
-    assert jwt_verification_configured(_SettingsStub()) is True
-    assert jwt_verification_configured(_SettingsStub(supabase_url="")) is False
-    assert (
-        jwt_verification_configured(_SettingsStub(supabase_url="", supabase_jwt_secret=_SECRET))
-        is True
+def test_alg_none_token_is_rejected() -> None:
+    """İmzasız token kabul edilmemeli (algorithm confusion)."""
+    forged = jwt.encode(
+        {
+            "sub": USER_ID,
+            "iat": utcnow(),
+            "exp": utcnow() + timedelta(minutes=5),
+            "aud": JWT_AUDIENCE,
+            "iss": JWT_ISSUER,
+        },
+        key="",
+        algorithm="none",
     )
+    with pytest.raises(HTTPException) as exc:
+        decode_access_token(forged, secret=SECRET)
+    assert exc.value.status_code == 401
 
 
-def test_resolve_current_user_id_verifies_es256_token(
-    monkeypatch: pytest.MonkeyPatch,
-    es256_private_key: ec.EllipticCurvePrivateKey,
-) -> None:
-    """Uçtan uca: JWT secret YOK, sadece SUPABASE_URL var → JWKS/ES256 yolu çalışmalı."""
+def test_token_from_other_audience_is_rejected() -> None:
+    foreign = jwt.encode(
+        {
+            "sub": USER_ID,
+            "iat": utcnow(),
+            "exp": utcnow() + timedelta(minutes=5),
+            "aud": "baska-uygulama",
+            "iss": JWT_ISSUER,
+        },
+        SECRET,
+        algorithm=JWT_ALGORITHM,
+    )
+    with pytest.raises(HTTPException) as exc:
+        decode_access_token(foreign, secret=SECRET)
+    assert exc.value.status_code == 401
+
+
+def test_token_missing_required_claim_is_rejected() -> None:
+    incomplete = jwt.encode(
+        {"exp": utcnow() + timedelta(minutes=5), "aud": JWT_AUDIENCE, "iss": JWT_ISSUER},
+        SECRET,
+        algorithm=JWT_ALGORITHM,
+    )
+    with pytest.raises(HTTPException) as exc:
+        decode_access_token(incomplete, secret=SECRET)
+    assert exc.value.status_code == 401
+
+
+def test_missing_secret_is_server_error() -> None:
+    with pytest.raises(HTTPException) as exc:
+        create_access_token(USER_ID, secret="", ttl_minutes=30)
+    assert exc.value.status_code == 500
+
+
+# ---------------------------------------------------------------------------
+# Bearer başlığı
+# ---------------------------------------------------------------------------
+
+
+def test_extract_bearer_token() -> None:
+    assert security.extract_bearer_token("Bearer abc") == "abc"
+    assert security.extract_bearer_token("bearer abc") == "abc"
+    assert security.extract_bearer_token(None) is None
+
+
+@pytest.mark.parametrize("header", ["abc", "Token abc", "Basic dXNlcjpwdw=="])
+def test_non_bearer_authorization_is_rejected(header: str) -> None:
+    with pytest.raises(HTTPException) as exc:
+        security.extract_bearer_token(header)
+    assert exc.value.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# resolve_current_user_id
+# ---------------------------------------------------------------------------
+
+
+def test_valid_token_resolves_user(stub_settings) -> None:
+    stub_settings()
+    token = create_access_token(USER_ID, secret=SECRET, ttl_minutes=30)
+    assert security.resolve_current_user_id(f"Bearer {token}", None) == USER_ID
+
+
+def test_token_wins_over_dev_header(stub_settings) -> None:
+    stub_settings(dev_fallback=True)
+    token = create_access_token(USER_ID, secret=SECRET, ttl_minutes=30)
+    assert security.resolve_current_user_id(f"Bearer {token}", "sahte-kullanici") == USER_ID
+
+
+def test_missing_credentials_is_unauthorized(stub_settings) -> None:
+    stub_settings()
+    with pytest.raises(HTTPException) as exc:
+        security.resolve_current_user_id(None, None)
+    assert exc.value.status_code == 401
+
+
+def test_dev_header_ignored_when_fallback_disabled(stub_settings) -> None:
+    stub_settings(dev_fallback=False)
+    with pytest.raises(HTTPException) as exc:
+        security.resolve_current_user_id(None, USER_ID)
+    assert exc.value.status_code == 401
+
+
+def test_dev_header_accepted_when_fallback_enabled(stub_settings) -> None:
+    stub_settings(dev_fallback=True, jwt_secret="")
+    assert security.resolve_current_user_id(None, USER_ID) == USER_ID
+
+
+def test_invalid_token_rejected_even_with_dev_header(stub_settings) -> None:
+    """JWT doğrulaması yapılandırılmışsa bozuk token dev başlığıyla kurtarılamaz."""
+    stub_settings(dev_fallback=True)
+    with pytest.raises(HTTPException) as exc:
+        security.resolve_current_user_id("Bearer bozuk.token.degeri", USER_ID)
+    assert exc.value.status_code == 401
+
+
+def test_jwt_verification_configured_reflects_secret() -> None:
+    assert security.jwt_verification_configured(_StubSettings())
+    assert not security.jwt_verification_configured(_StubSettings(jwt_secret=""))
+
+
+# ---------------------------------------------------------------------------
+# E-posta normalizasyonu
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("  deniz@example.COM ", "deniz@example.com"),
+        ("a@b.co", "a@b.co"),
+    ],
+)
+def test_normalize_email(raw: str, expected: str) -> None:
+    assert normalize_email(raw) == expected
+
+
+def test_settings_default_jwt_secret_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JWT_SECRET", raising=False)
     monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("SUPABASE_URL", _PROJECT_URL)
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", "")
-    monkeypatch.setenv("AUTH_DEV_FALLBACK_ENABLED", "false")
-
-    _patch_jwks(monkeypatch, es256_private_key)
-    token = _make_es256_token(es256_private_key, sub="44444444-4444-4444-4444-444444444444")
-    resolved = resolve_current_user_id(f"Bearer {token}", None)
-    assert resolved == "44444444-4444-4444-4444-444444444444"
+    assert Settings().jwt_secret == ""

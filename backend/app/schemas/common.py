@@ -20,7 +20,7 @@ NotificationType = Literal[
     "bucket_activity",
 ]
 SpecialDateCategory = Literal["anniversary", "birthday", "special"]
-AuthMode = Literal["supabase", "development-fallback"]
+AuthMode = Literal["password", "development-fallback"]
 
 
 class APIModel(BaseModel):

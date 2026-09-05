@@ -151,7 +151,7 @@ def test_create_pair_invite_refreshes_expired_unaccepted_invite(store: InMemoryS
     """B-030 — Süresi dolmuş ama kabul edilmemiş davet varken create_pair_invite
     hata vermeden mevcut satırı tazeler: yeni kod, yeni geçerlilik, duplicate yok.
 
-    SupabaseStore tarafında migration 18'deki partial unique index süresi dolmuş
+    DatabaseStore tarafında migration 18'deki partial unique index süresi dolmuş
     kabul edilmemiş daveti reuse zorunlu kılar; InMemoryStore de aynı semantiğe
     hizalanır (yeni satır yerine satır yeniden kullanılır)."""
     bootstrap_profiles(store)
@@ -281,9 +281,9 @@ def test_supabase_swap_couple_scope_in_path_archive_and_restore() -> None:
     Archive yönü: `{bucket}/{couple_id}/...` → `{bucket}/archived-{couple_id}/...`
     Restore yönü: tam tersi. Beklenen formatta olmayan path → None (defansif).
     """
-    from app.services.supabase_store import SupabaseStore
+    from app.services.db_store import DatabaseStore
 
-    swap = SupabaseStore._swap_couple_scope_in_path
+    swap = DatabaseStore._swap_couple_scope_in_path
     couple_id = "11111111-1111-1111-1111-111111111111"
 
     # Archive yönü
@@ -1358,7 +1358,7 @@ def test_future_capsule_unlocks_when_time_passed(store: InMemoryStore) -> None:
     _backdate_capsule(store, capsule["id"], minutes=60)
     unlocked = store.unlock_future_capsule("alice", capsule["id"])
     assert unlocked["payload"] == "secret-message"
-    # SupabaseStore paritesi: açılan kapsül "opened" döner ("available" değil).
+    # DatabaseStore paritesi: açılan kapsül "opened" döner ("available" değil).
     assert unlocked["status"] == "opened"
 
 
@@ -1390,7 +1390,7 @@ def test_future_capsule_list_shows_correct_status(store: InMemoryStore) -> None:
 
 def test_future_capsule_opened_status_preserved_when_open_at_past(store: InMemoryStore) -> None:
     """B-031 — Saklı durumu "opened" olan ve open_at'i geçmişte kalan kapsül
-    "opened" döner ("available"'a düşmez). SupabaseStore._normalize_capsule
+    "opened" döner ("available"'a düşmez). DatabaseStore._normalize_capsule
     paritesi: yalnızca "locked" → "available" yükseltilir, "opened" korunur.
     Aksi halde açılmış kapsül dev'de tekrar açılabilir görünürdü."""
     bootstrap_couple(store)
@@ -1578,7 +1578,7 @@ def test_unlock_capsule_already_opened_returns_existing_state(store: InMemorySto
     first = store.unlock_future_capsule("alice", capsule["id"])
     first_opened_at = store.future_capsules[capsule["id"]].get("opened_at")
     assert first_opened_at is not None
-    # SupabaseStore paritesi: açılmış kapsül "opened" durumunu korur.
+    # DatabaseStore paritesi: açılmış kapsül "opened" durumunu korur.
     assert first["status"] == "opened"
     assert first["payload"] == "once-opened-stays-opened"
 
@@ -1729,19 +1729,19 @@ def test_available_capsule_partner_mutation_409_before_403(store: InMemoryStore)
 
 
 # ---------------------------------------------------------------------------
-# 11.E Future Capsules — InMemoryStore ↔ SupabaseStore parite (_normalize_capsule
+# 11.E Future Capsules — InMemoryStore ↔ DatabaseStore parite (_normalize_capsule
 #      masking + _assert_capsule_locked_for_mutation sırası, ağ olmadan).
 # ---------------------------------------------------------------------------
 
-def _supabase_store():
+def _db_store():
     from app.core.config import Settings
-    from app.services.supabase_store import SupabaseStore
+    from app.services.db_store import DatabaseStore
 
-    return SupabaseStore(Settings())
+    return DatabaseStore(Settings())
 
 
 def _supabase_capsule_row(*, status: str = "locked", open_at: datetime | None = None) -> dict:
-    """SupabaseStore satır şekli: open_at ISO string, encrypted_payload, created_by_profile_id."""
+    """DatabaseStore satır şekli: open_at ISO string, encrypted_payload, created_by_profile_id."""
     if open_at is None:
         open_at = utcnow() + timedelta(days=5)
     return {
@@ -1758,9 +1758,9 @@ def _supabase_capsule_row(*, status: str = "locked", open_at: datetime | None = 
 
 
 def test_supabase_normalize_capsule_masks_title_for_partner() -> None:
-    """Parite — SupabaseStore._normalize_capsule kilitli kapsülde partnere title=None
+    """Parite — DatabaseStore._normalize_capsule kilitli kapsülde partnere title=None
     döner; created_by_profile_id ve InMemory ile aynı maskleme."""
-    sb = _supabase_store()
+    sb = _db_store()
     row = _supabase_capsule_row()
     creator_view = sb._normalize_capsule(row, viewer_id="alice", include_payload=False)
     partner_view = sb._normalize_capsule(row, viewer_id="bob", include_payload=False)
@@ -1774,8 +1774,8 @@ def test_supabase_normalize_capsule_masks_title_for_partner() -> None:
 
 
 def test_supabase_normalize_capsule_reveals_for_partner_when_available() -> None:
-    """Parite — available olunca SupabaseStore da partnere title gösterir."""
-    sb = _supabase_store()
+    """Parite — available olunca DatabaseStore da partnere title gösterir."""
+    sb = _db_store()
     row = _supabase_capsule_row(open_at=utcnow() - timedelta(minutes=1))
     partner_view = sb._normalize_capsule(row, viewer_id="bob", include_payload=True)
     assert partner_view["status"] == "available"
@@ -1784,9 +1784,9 @@ def test_supabase_normalize_capsule_reveals_for_partner_when_available() -> None
 
 
 def test_supabase_assert_mutation_409_before_403_parity() -> None:
-    """Parite — SupabaseStore._assert_capsule_locked_for_mutation: açılmaya hazır
+    """Parite — DatabaseStore._assert_capsule_locked_for_mutation: açılmaya hazır
     kapsülde 409 (403'ten önce), kilitli ama partner ise 403."""
-    sb = _supabase_store()
+    sb = _db_store()
     available_row = _supabase_capsule_row(open_at=utcnow() - timedelta(minutes=1))
     with pytest.raises(HTTPException) as exc_409:
         sb._assert_capsule_locked_for_mutation(available_row, viewer_id="bob", action="update")
@@ -1803,7 +1803,7 @@ def test_supabase_assert_mutation_409_before_403_parity() -> None:
 def test_inmemory_supabase_normalize_capsule_parity() -> None:
     """Parite — aynı mantıksal kapsül için InMemory ve Supabase view'ları (open_at
     formatı dışında) bit-bit aynı maskleme + alan setini döner."""
-    sb = _supabase_store()
+    sb = _db_store()
     store = InMemoryStore(
         profiles={}, devices={}, invites={}, couples={}, memories={},
         bucket_items={}, special_dates={}, future_capsules={}, notifications={},
@@ -2976,9 +2976,9 @@ def test_supabase_signed_url_default_ttl_is_300_seconds() -> None:
     Storage object rename Faz 4'e bırakıldığı için TTL düşürme tek koruma."""
     import inspect
 
-    from app.services.supabase_store import SupabaseStore
+    from app.services.db_store import DatabaseStore
 
-    sig = inspect.signature(SupabaseStore._create_signed_url)
+    sig = inspect.signature(DatabaseStore._create_signed_url)
     assert sig.parameters["expires_in"].default == 300
 
 
@@ -3747,7 +3747,7 @@ def test_relationship_breakdown_walk_back_invariant() -> None:
 
 def test_memory_media_preserves_insertion_order(store: InMemoryStore) -> None:
     """InMemoryStore medyayı ekleniş sırasıyla döndürür (append-only liste).
-    SupabaseStore created_at+id tiebreaker ile okumalar arası deterministik/stabil
+    DatabaseStore created_at+id tiebreaker ile okumalar arası deterministik/stabil
     sıra garanti eder; ancak aynı batch'te eklenen medyalarda sıra tanımsızdır
     (created_at statement bazlı aynıdır, id uuid'dir) — yükleme sırası garanti edilmez."""
     bootstrap_couple(store)

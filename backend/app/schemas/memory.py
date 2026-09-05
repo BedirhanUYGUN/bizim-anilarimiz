@@ -18,7 +18,7 @@ _UPLOAD_FILE_NAME_REGEX = re.compile(r"^(?![.\-])[A-Za-z0-9._\-]{1,200}(?<![.\-]
 _STORAGE_PATH_REGEX = re.compile(
     r"^(memories|avatars|capsules|bucket-proofs)/[A-Za-z0-9._\-/]+$"
 )
-# B-031: avatar_url Supabase public CDN veya https schema'sı bekler.
+# B-031: avatar_url imzalı depolama bağlantısı veya https adresi olabilir.
 _AVATAR_URL_REGEX = re.compile(r"^https?://[^\s<>\"]+$")
 
 

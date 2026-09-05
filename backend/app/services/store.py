@@ -189,7 +189,7 @@ def relationship_years(start_date: date, now_date: date) -> int:
 
 
 def build_relationship_counter(start_date: date, now: datetime) -> RelationshipCounter:
-    """Dashboard ilişki sayacı — InMemoryStore ve SupabaseStore ortak kullanır.
+    """Dashboard ilişki sayacı — InMemoryStore ve DatabaseStore ortak kullanır.
 
     `total_days` başlangıçtan bugüne toplam gün (eski `days` semantiği),
     `days` ise yıl/ay çıkarıldıktan sonra kalan gün. `hours` davranışı korunur.
@@ -207,7 +207,7 @@ def build_relationship_counter(start_date: date, now: datetime) -> RelationshipC
 
 # B-014: Bucket item PATCH yüzeyi için merkezi whitelist. status (state-machine
 # transition) PATCH'ten hariç; bucket_list/{id}/complete|archive|... ayrı yüzeylerden
-# yönetilir. Future-proof: yeni alan eklenirken hem InMemoryStore hem SupabaseStore
+# yönetilir. Future-proof: yeni alan eklenirken hem InMemoryStore hem DatabaseStore
 # tek noktadan güncellenir.
 _ALLOWED_BUCKET_UPDATE_FIELDS = {
     "type",
@@ -298,6 +298,42 @@ def ensure_memory_media_paths(media: list[dict[str, Any]], *, scope_ids: list[st
 
 
 class StoreProtocol(Protocol):
+    # -- kimlik doğrulama -----------------------------------------------------
+    # Kimlik kayıtları (users) profil kayıtlarından (profiles) ayrıdır ve aynı
+    # UUID'yi paylaşır: users kimlik bilgisini, profiles uygulama verisini tutar.
+
+    def create_user(self, email: str, password_hash: str) -> dict[str, Any]: ...
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None: ...
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None: ...
+
+    def update_user(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+    def create_refresh_token(
+        self,
+        user_id: str,
+        token_hash: str,
+        expires_at: datetime,
+        user_agent: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def get_refresh_token(self, token_hash: str) -> dict[str, Any] | None: ...
+
+    def revoke_refresh_token(self, token_id: str, replaced_by: str | None = None) -> None: ...
+
+    def revoke_user_refresh_tokens(self, user_id: str) -> int: ...
+
+    def create_email_token(
+        self, user_id: str, purpose: str, token_hash: str, expires_at: datetime
+    ) -> dict[str, Any]: ...
+
+    def consume_email_token(self, token_hash: str, purpose: str) -> dict[str, Any] | None: ...
+
+    def purge_expired_auth_tokens(self) -> int: ...
+
+    # -- profil ve uygulama verisi -------------------------------------------
+
     def ensure_profile(
         self, user_id: str, email: str | None = None, full_name: str | None = None
     ) -> dict[str, Any]: ...
@@ -430,6 +466,134 @@ class InMemoryStore:
     _redeem_attempts: dict[str, list[datetime]] = field(
         default_factory=dict, repr=False, compare=False
     )
+    # Kimlik doğrulama kayıtları. Üretimde bunların karşılığı users /
+    # refresh_tokens / auth_email_tokens tablolarıdır.
+    users: dict[str, dict[str, Any]] = field(default_factory=dict)
+    refresh_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
+    email_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    # -- kimlik doğrulama -----------------------------------------------------
+
+    def create_user(self, email: str, password_hash: str) -> dict[str, Any]:
+        normalized = email.strip().lower()
+        if any(user["email"].strip().lower() == normalized for user in self.users.values()):
+            raise HTTPException(status_code=409, detail="Bu e-posta zaten kayıtlı.")
+        now = utcnow()
+        user = {
+            "id": generate_id(),
+            "email": email.strip(),
+            "password_hash": password_hash,
+            "email_verified_at": None,
+            "disabled_at": None,
+            "last_login_at": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self.users[user["id"]] = user
+        return dict(user)
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        normalized = email.strip().lower()
+        for user in self.users.values():
+            if user["email"].strip().lower() == normalized:
+                return dict(user)
+        return None
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        user = self.users.get(user_id)
+        return dict(user) if user else None
+
+    def update_user(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        user = self.users.get(user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+        user.update(payload)
+        user["updated_at"] = utcnow()
+        return dict(user)
+
+    def create_refresh_token(
+        self,
+        user_id: str,
+        token_hash: str,
+        expires_at: datetime,
+        user_agent: str | None = None,
+    ) -> dict[str, Any]:
+        record = {
+            "id": generate_id(),
+            "user_id": user_id,
+            "token_hash": token_hash,
+            "expires_at": expires_at,
+            "revoked_at": None,
+            "replaced_by": None,
+            "user_agent": user_agent,
+            "created_at": utcnow(),
+        }
+        self.refresh_tokens[record["id"]] = record
+        return dict(record)
+
+    def get_refresh_token(self, token_hash: str) -> dict[str, Any] | None:
+        for record in self.refresh_tokens.values():
+            if record["token_hash"] == token_hash:
+                return dict(record)
+        return None
+
+    def revoke_refresh_token(self, token_id: str, replaced_by: str | None = None) -> None:
+        record = self.refresh_tokens.get(token_id)
+        if record is None or record["revoked_at"] is not None:
+            return
+        record["revoked_at"] = utcnow()
+        record["replaced_by"] = replaced_by
+
+    def revoke_user_refresh_tokens(self, user_id: str) -> int:
+        now = utcnow()
+        revoked = 0
+        for record in self.refresh_tokens.values():
+            if record["user_id"] == user_id and record["revoked_at"] is None:
+                record["revoked_at"] = now
+                revoked += 1
+        return revoked
+
+    def create_email_token(
+        self, user_id: str, purpose: str, token_hash: str, expires_at: datetime
+    ) -> dict[str, Any]:
+        record = {
+            "id": generate_id(),
+            "user_id": user_id,
+            "purpose": purpose,
+            "token_hash": token_hash,
+            "expires_at": expires_at,
+            "consumed_at": None,
+            "created_at": utcnow(),
+        }
+        self.email_tokens[record["id"]] = record
+        return dict(record)
+
+    def consume_email_token(self, token_hash: str, purpose: str) -> dict[str, Any] | None:
+        now = utcnow()
+        for record in self.email_tokens.values():
+            if (
+                record["token_hash"] == token_hash
+                and record["purpose"] == purpose
+                and record["consumed_at"] is None
+                and record["expires_at"] > now
+            ):
+                record["consumed_at"] = now
+                return dict(record)
+        return None
+
+    def purge_expired_auth_tokens(self) -> int:
+        now = utcnow()
+        expired_refresh = [
+            key for key, record in self.refresh_tokens.items() if record["expires_at"] <= now
+        ]
+        expired_email = [
+            key for key, record in self.email_tokens.items() if record["expires_at"] <= now
+        ]
+        for key in expired_refresh:
+            del self.refresh_tokens[key]
+        for key in expired_email:
+            del self.email_tokens[key]
+        return len(expired_refresh) + len(expired_email)
 
     def ensure_profile(
         self, user_id: str, email: str | None = None, full_name: str | None = None
@@ -503,7 +667,7 @@ class InMemoryStore:
         5. Cihazlar (push tokens): sil — kullanıcı artık push almaz.
         6. Nudge / bildirimler: bu couple'a ait kayıtlar duruyor; recipient/sender
            yok olduğu için zaten erişilemez. Cleanup nightly cron işi.
-        7. Profili sil (en son).
+        7. Profili ve kimlik kaydını sil (en son).
         """
         if user_id not in self.profiles:
             raise HTTPException(status_code=404, detail="Profil bulunamadı.")
@@ -515,7 +679,7 @@ class InMemoryStore:
             self.update_couple(user_id, {"status": "archived"})
 
         # 2) Bu kullanıcının yazdığı tüm anıları sil (storage path cleanup yok —
-        # InMemoryStore dev/test only; gerçek storage SupabaseStore'da temizlenir).
+        # InMemoryStore dev/test only; gerçek storage DatabaseStore'da temizlenir).
         memory_ids_to_delete = [
             mid for mid, memory in self.memories.items() if memory.get("author_id") == user_id
         ]
@@ -534,12 +698,21 @@ class InMemoryStore:
         # 4) Push token'ları sil.
         self.devices.pop(user_id, None)
 
-        # 5) Profili sil.
+        # 5) Profili ve kimlik kaydını sil (oturum/e-posta token'ları dahil).
         del self.profiles[user_id]
+        self.users.pop(user_id, None)
+        for token_id in [
+            key for key, record in self.refresh_tokens.items() if record["user_id"] == user_id
+        ]:
+            del self.refresh_tokens[token_id]
+        for token_id in [
+            key for key, record in self.email_tokens.items() if record["user_id"] == user_id
+        ]:
+            del self.email_tokens[token_id]
 
     def register_device(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         token = payload["token"]
-        # S-008: token hijack koruması. SupabaseStore ile parite — başka bir
+        # S-008: token hijack koruması. DatabaseStore ile parite — başka bir
         # kullanıcının kayıtlı token'ını talep eden bir istek 409 ile reddedilir.
         # Eski kullanıcı `unregister_device` ile token'ı bırakana kadar yeni
         # kullanıcıya yasak. Aksi halde saldırgan ele geçirdiği push token'ı
@@ -765,7 +938,7 @@ class InMemoryStore:
             # creator zaten couple'a sahip) tek generic 400 mesajına maskelenir.
             # Saldırgan status code veya detay üzerinden kodun durumunu
             # ayırt edemez. Self-redeem ayrı kalır: saldırgan zaten kendi kodunu
-            # bildiği için enumeration sızıntısı oluşmaz. SupabaseStore ile parite.
+            # bildiği için enumeration sızıntısı oluşmaz. DatabaseStore ile parite.
             generic_invalid = HTTPException(
                 status_code=400, detail="Geçersiz veya süresi dolmuş davet kodu."
             )
@@ -803,7 +976,7 @@ class InMemoryStore:
             # B-021 / S-018: solo anıların couple'a iliştirilmesi opt-in.
             # Davet sahibi create_pair_invite sırasında attach_existing_memories=True
             # set ettiyse aktarılır; aksi halde anılar kişisel kalır.
-            # SupabaseStore ile parite (supabase_store.py:redeem_pair_invite).
+            # DatabaseStore ile parite (db_store.py:redeem_pair_invite).
             if invite.get("attach_existing_memories"):
                 self._attach_solo_memories_to_couple(invite["created_by"], couple_id)
             return self.get_couple(user_id)
@@ -838,7 +1011,7 @@ class InMemoryStore:
             couple[key] = value
         now = utcnow()
         couple["updated_at"] = now
-        # D1: active→archived geçişinde membership rows'unu kapat. Supabase'te
+        # D1: active→archived geçişinde membership rows'unu kapat. Üretimde
         # couple_members(profile_id) where left_at is null unique index'i
         # active üyelik için tek satır şartı koyar; archived couple'ın member
         # satırları temizlenmezse aynı kullanıcı yeni bir couple'a katılamaz.
@@ -1039,7 +1212,7 @@ class InMemoryStore:
         self, user_id: str
     ) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
         # InMemoryStore production'da kullanılmaz; export sadece metadata döner
-        # (medya binary'leri Supabase storage'da, dev modunda yok).
+        # (medya binary'leri dosya deposunda, dev modunda yok).
         memories = self.list_memories(user_id, limit=100_000, offset=0)
         return memories, {}
 
@@ -1224,8 +1397,11 @@ class InMemoryStore:
         couple_id = self.get_active_couple_id(user_id) or user_id
         storage_path = f"{folder}/{couple_id}/{generate_id()}-{file_name}"
         return {
-            "upload_url": f"https://example.supabase.local/storage/v1/object/sign/{storage_path}",
+            # Dev/test deposu gerçek bir bilet üretmez; şeklen aynı yanıtı verir.
+            "upload_url": f"http://127.0.0.1:8000/storage/{storage_path}?token=dev",
             "storage_path": storage_path,
+            "bucket": folder,
+            "token": "dev",
             "expires_in_seconds": 900,
         }
 
@@ -1498,7 +1674,7 @@ class InMemoryStore:
     def _capsule_view(
         self, capsule: dict[str, Any], *, viewer_id: str, include_payload: bool = False
     ) -> dict[str, Any]:
-        # SupabaseStore._normalize_capsule paritesi: yalnızca `locked` → `available`
+        # DatabaseStore._normalize_capsule paritesi: yalnızca `locked` → `available`
         # yükseltilir; saklı `opened` durumu korunur (aksi halde açılmış kapsül
         # tekrar `available` görünüp payload'ı yeniden açığa çıkarırdı).
         status = capsule["status"]
@@ -1674,7 +1850,7 @@ class InMemoryStore:
 
     def remove_push_token(self, token: str) -> None:
         # Expo DeviceNotRegistered vb. kalıcı hata dönen token'ı her kullanıcıdan
-        # temizle. SupabaseStore ile parite: token globally unique olduğu için
+        # temizle. DatabaseStore ile parite: token globally unique olduğu için
         # tek bir owner'da bulunur ama defansif olarak tüm owner'larda taranır.
         for owner_id, devices in list(self.devices.items()):
             filtered = [entry for entry in devices if entry.get("token") != token]
@@ -1698,7 +1874,7 @@ class InMemoryStore:
         False = zaten claim'li (başka dispatch aldı, atla).
 
         InMemoryStore tek process içinde `_redeem_lock` ile serileştirilir;
-        SupabaseStore'da `PATCH ... WHERE delivered_at IS NULL` + dönen satır
+        DatabaseStore'da `PATCH ... WHERE delivered_at IS NULL` + dönen satır
         kontrolü ile aynı garanti sağlanır.
         """
         with self._redeem_lock:
@@ -1748,7 +1924,7 @@ class InMemoryStore:
         relationship_counter = None
         start_date = couple.get("relationship_start_date")
         if start_date:
-            # B-033 + yıl/ay/gün ayrıştırması: ortak helper, SupabaseStore ile aynı.
+            # B-033 + yıl/ay/gün ayrıştırması: ortak helper, DatabaseStore ile aynı.
             relationship_counter = build_relationship_counter(start_date, utcnow())
 
         today = date.today()
@@ -1785,24 +1961,29 @@ DEV_STORE = InMemoryStore(
 )
 
 
-SUPABASE_STORE = None
+DATABASE_STORE = None
 
 
 def get_store() -> StoreProtocol:
-    global SUPABASE_STORE
+    """Aktif veri deposunu döndür.
+
+    `DATABASE_URL` tanımlıysa üretim deposu (PostgreSQL + disk) kullanılır;
+    tanımlı değilse yalnızca geliştirme/test için bellek içi depo döner.
+    """
+    global DATABASE_STORE
 
     settings = get_settings()
-    if settings.supabase_url and settings.supabase_secret_key and settings.supabase_publishable_key:
-        if SUPABASE_STORE is None:
-            from app.services.supabase_store import SupabaseStore
+    if settings.database_url:
+        if DATABASE_STORE is None:
+            from app.services.db_store import DatabaseStore
 
-            SUPABASE_STORE = SupabaseStore(settings)
-        return SUPABASE_STORE
+            DATABASE_STORE = DatabaseStore(settings)
+        return DATABASE_STORE
     if settings.is_production:
-        # Production guard: InMemoryStore fallback yasak; Supabase env'leri
-        # eksikse Settings doğrulaması zaten başlatmayı reddetmeli — buraya
-        # ulaşıldıysa yapılandırma tutarsız demektir.
+        # Production guard: InMemoryStore fallback yasak. DATABASE_URL eksikse
+        # Settings doğrulaması zaten başlatmayı reddetmeli — buraya ulaşıldıysa
+        # yapılandırma tutarsız demektir.
         raise RuntimeError(
-            "Production ortamında Supabase yapılandırması zorunludur; InMemoryStore kullanılamaz."
+            "Production ortamında DATABASE_URL zorunludur; InMemoryStore kullanılamaz."
         )
     return DEV_STORE

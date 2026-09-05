@@ -1,18 +1,39 @@
+"""Uygulamanın üretim veri katmanı: PostgreSQL + disk tabanlı nesne deposu.
+
+`StoreProtocol`u SQL üzerinden karşılar. İş kuralları (nudge limitleri, kapsül
+durum geçişleri, bucket geçişleri, couple kapsamı kontrolleri) bu dosyada yaşar;
+altındaki veri erişimi `_select` / `_insert_*` / `_update` / `_delete`
+primitifleriyle, dosya erişimi `self.storage` üzerinden yapılır.
+"""
+
 from __future__ import annotations
 
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urljoin
 from uuid import uuid4
 
-import httpx
 from fastapi import HTTPException
+from psycopg import sql
 
 from app.core.config import Settings
 from app.core.observability import trace_public_methods
 from app.schemas.common import CountdownCard
+from app.services.db import (
+    Database,
+    Gt,
+    Gte,
+    In,
+    IsNull,
+    Lte,
+    NotEq,
+    NotNull,
+    build_order,
+    build_select_list,
+    build_where,
+)
+from app.services.storage import ObjectStorage
 from app.services.store import (
     _ALLOWED_BUCKET_UPDATE_FIELDS,
     _ALLOWED_PROFILE_UPDATE_KEYS,
@@ -41,9 +62,9 @@ logger = logging.getLogger(__name__)
 _ARCHIVED_PATH_PREFIX = "archived-"
 
 
-# S-001/S-007/S-013: PostgREST `eq.{value}` filtrelerinde kullanılan text alanları
-# için güvenli karakter seti. UUID değerleri zaten Pydantic UUID4 ile doğrulanıyor;
-# bu helper UUID dışı text alanları (token, code, vb.) için defansif son katman.
+# S-001/S-007/S-013: filtrelerde kullanılan UUID dışı text alanları (token, code)
+# için güvenli karakter seti. Sorgular parametreli kurulduğu için enjeksiyon
+# yüzeyi zaten yok; bu whitelist beklenmedik biçimleri erken reddeden ek katman.
 _SAFE_EQ_REGEX = re.compile(r"^[A-Za-z0-9_\-]+$")
 # Karakter seti aynı; ek olarak başında/sonunda '.' veya '-' olmamalı ve
 # herhangi bir yerde '..' literal'i bulunmamalı (path traversal defansif katmanı).
@@ -51,7 +72,7 @@ _FILE_NAME_REGEX = re.compile(r"^(?![.\-])[A-Za-z0-9._\-]{1,200}(?<![.\-])$")
 
 
 def _safe_eq_value(value: str) -> str:
-    """PostgREST `eq.{value}` filtresinde güvenli karakterler dışını reddet.
+    """Filtre değerinde beklenen karakter seti dışını reddet.
 
     Pydantic schema'sı zaten girdiyi doğruluyor olsa bile, store seviyesinde
     ikinci kapı bekçisi olarak çalışır. Uyumsuz değer için 400 fırlatır.
@@ -77,141 +98,152 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def json_ready(value: Any) -> Any:
+def as_datetime(value: Any) -> datetime:
+    """Zaman damgasını `datetime`a çevir.
+
+    Sürücü `timestamptz` kolonlarını doğrudan `datetime` döndürür; ancak aynı
+    yardımcı, dışarıdan (istek gövdesi, göç betiği) gelen ISO metinleri de
+    kabul eder. Saat dilimi bilgisi yoksa UTC varsayılır.
+    """
     if isinstance(value, datetime):
-        return value.isoformat()
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def as_date(value: Any) -> date:
+    """Tarihi `date`e çevir; `datetime` ya da ISO metin kabul eder."""
+    if isinstance(value, datetime):
+        return value.date()
     if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, list):
-        return [json_ready(item) for item in value]
-    if isinstance(value, dict):
-        return {key: json_ready(item) for key, item in value.items()}
-    return value
+        return value
+    return date.fromisoformat(str(value))
 
 
 @trace_public_methods
-class SupabaseStore:
-    def __init__(self, settings: Settings) -> None:
+class DatabaseStore:
+    def __init__(self, settings: Settings, database: Database | None = None) -> None:
         self.settings = settings
-        self.base_url = settings.supabase_url.rstrip("/")
-        self.rest_url = f"{self.base_url}/rest/v1"
-        self.storage_url = f"{self.base_url}/storage/v1"
-        self.timeout = settings.supabase_timeout_seconds
-        self.client = httpx.Client(timeout=self.timeout)
+        self.db = (
+            database
+            if database is not None
+            else Database(
+                settings.database_url,
+                max_size=settings.db_pool_size,
+                timeout=settings.db_timeout_seconds,
+            )
+        )
+        self.storage = ObjectStorage(settings)
         # D5: redeem brute-force koruması. Kullanıcı başına son 1 saatteki
         # deneme timestamp'leri tutulur; 10'u aşan istekler 429 ile reddedilir.
         self._redeem_attempts: dict[str, list[datetime]] = {}
 
-    def _service_headers(self, *, prefer: str | None = None, extra: dict[str, str] | None = None) -> dict[str, str]:
-        headers = {
-            "apikey": self.settings.supabase_secret_key,
-            "Authorization": f"Bearer {self.settings.supabase_secret_key}",
-        }
-        if prefer:
-            headers["Prefer"] = prefer
-        if extra:
-            headers.update(extra)
-        return headers
+    # -----------------------------------------------------------------------
+    # Sorgu primitifleri
+    #
+    # Store metodlarının veritabanına eriştiği tek yol burasıdır. Filtreler
+    # `{"kolon": deger}` sözlüğüdür; düz değer eşitlik, `IsNull` / `NotNull` /
+    # `NotEq(...)` / `Gte(...)` / `In([...])` diğer karşılaştırmalardır.
+    # Tüm değerler parametre olarak geçer, hiçbir değer SQL metnine gömülmez.
+    # -----------------------------------------------------------------------
 
-    def _request(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str],
-        params: dict[str, Any] | None = None,
-        json: Any | None = None,
-        allow_404: bool = False,
-    ) -> Any:
-        response = self.client.request(method, url, headers=headers, params=params, json=json)
-        if allow_404 and response.status_code in {404, 406}:
-            return None
-        if response.is_success:
-            if not response.content:
-                return None
-            return response.json()
-
-        detail = response.text
-        if response.headers.get("content-type", "").startswith("application/json"):
-            payload = response.json()
-            detail = payload.get("message") or payload.get("error_description") or payload.get("msg") or detail
-        raise HTTPException(status_code=response.status_code, detail=detail)
-
-    def _table_url(self, table: str) -> str:
-        return f"{self.rest_url}/{table}"
-
-    def _get_one(self, table: str, *, filters: dict[str, Any], select: str = "*") -> dict[str, Any]:
-        data = self._request(
-            "GET",
-            self._table_url(table),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={"select": select, **filters},
-            allow_404=True,
-        )
-        if not data:
-            raise HTTPException(status_code=404, detail="Kayıt bulunamadı.")
-        return data
-
-    def _get_many(
+    def _select(
         self,
         table: str,
         *,
         filters: dict[str, Any] | None = None,
         select: str = "*",
         order: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
     ) -> list[dict[str, Any]]:
-        # B-022: `order` ayrı parametre olarak alınır (filter dict'te `order` reserved
-        # keyword anti-pattern'iydi). Backwards-compat: filter dict'inde hâlâ `order`
-        # gelebilir ve PostgREST direkt aksepter.
-        params: dict[str, Any] = {"select": select, **(filters or {})}
-        if order:
-            params["order"] = order
-        data = self._request(
-            "GET",
-            self._table_url(table),
-            headers=self._service_headers(),
-            params=params,
+        where, params = build_where(filters)
+        query = (
+            sql.SQL("select {cols} from {table}").format(cols=build_select_list(select), table=sql.Identifier(table))
+            + where
+            + build_order(order)
         )
-        return data or []
+        if limit is not None:
+            query = query + sql.SQL(" limit %s")
+            params.append(int(limit))
+        if offset:
+            query = query + sql.SQL(" offset %s")
+            params.append(int(offset))
+        return self.db.fetch_all(query, params)
 
-    def _insert_one(
+    # Geriye dönük ad: store metodları bu adı kullanıyor.
+    _get_many = _select
+
+    def _find_one(
         self,
         table: str,
-        payload: dict[str, Any],
         *,
+        filters: dict[str, Any],
         select: str = "*",
-        on_conflict: str | None = None,
-        upsert: bool = False,
-    ) -> dict[str, Any]:
-        prefer = "return=representation"
-        if upsert:
-            prefer = "resolution=merge-duplicates,return=representation"
-        params = {"select": select}
-        if on_conflict:
-            params["on_conflict"] = on_conflict
-        data = self._request(
-            "POST",
-            self._table_url(table),
-            headers=self._service_headers(
-                prefer=prefer,
-                extra={"Accept": "application/vnd.pgrst.object+json"},
-            ),
-            params=params,
-            json=json_ready(payload),
-        )
-        if isinstance(data, list):
-            return data[0]
-        return data
+        order: str | None = None,
+    ) -> dict[str, Any] | None:
+        rows = self._select(table, filters=filters, select=select, order=order, limit=1)
+        return rows[0] if rows else None
+
+    def _get_one(self, table: str, *, filters: dict[str, Any], select: str = "*") -> dict[str, Any]:
+        row = self._find_one(table, filters=filters, select=select)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Kayıt bulunamadı.")
+        return row
+
+    def _insert_one(self, table: str, payload: dict[str, Any], *, select: str = "*") -> dict[str, Any]:
+        rows = self._insert_many(table, [payload], select=select)
+        if not rows:
+            raise HTTPException(status_code=500, detail="Kayıt oluşturulamadı.")
+        return rows[0]
 
     def _insert_many(self, table: str, payload: list[dict[str, Any]], *, select: str = "*") -> list[dict[str, Any]]:
-        data = self._request(
-            "POST",
-            self._table_url(table),
-            headers=self._service_headers(prefer="return=representation"),
-            params={"select": select},
-            json=json_ready(payload),
+        if not payload:
+            return []
+        columns = list(payload[0].keys())
+        for row in payload[1:]:
+            if list(row.keys()) != columns:
+                raise ValueError("Toplu insert'te tüm satırlar aynı kolonlara sahip olmalı.")
+
+        placeholder = sql.SQL("({})").format(sql.SQL(", ").join(sql.Placeholder() * len(columns)))
+        query = sql.SQL("insert into {table} ({cols}) values {vals} returning {ret}").format(
+            table=sql.Identifier(table),
+            cols=sql.SQL(", ").join(sql.Identifier(c) for c in columns),
+            vals=sql.SQL(", ").join([placeholder] * len(payload)),
+            ret=build_select_list(select),
         )
-        return data or []
+        params: list[Any] = []
+        for row in payload:
+            params.extend(row[c] for c in columns)
+        return self.db.fetch_all(query, params)
+
+    def _update(
+        self,
+        table: str,
+        *,
+        filters: dict[str, Any],
+        payload: dict[str, Any],
+        select: str = "*",
+    ) -> list[dict[str, Any]]:
+        """Filtreye uyan satırları güncelle ve güncellenenleri döndür.
+
+        Filtre zorunludur: filtresiz `update` tüm tabloyu değiştirirdi.
+        """
+        if not filters:
+            raise ValueError("Filtresiz update yapılamaz.")
+        if not payload:
+            return []
+        assignments = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(column)) for column in payload)
+        where, where_params = build_where(filters)
+        query = (
+            sql.SQL("update {table} set ").format(table=sql.Identifier(table))
+            + assignments
+            + where
+            + sql.SQL(" returning ")
+            + build_select_list(select)
+        )
+        params = list(payload.values()) + where_params
+        return self.db.fetch_all(query, params)
 
     def _patch_one(
         self,
@@ -221,30 +253,131 @@ class SupabaseStore:
         payload: dict[str, Any],
         select: str = "*",
     ) -> dict[str, Any]:
-        data = self._request(
-            "PATCH",
-            self._table_url(table),
-            headers=self._service_headers(
-                prefer="return=representation",
-                extra={"Accept": "application/vnd.pgrst.object+json"},
-            ),
-            params={"select": select, **filters},
-            json=json_ready(payload),
-        )
-        if isinstance(data, list):
-            return data[0]
-        return data
+        rows = self._update(table, filters=filters, payload=payload, select=select)
+        if not rows:
+            raise HTTPException(status_code=404, detail="Kayıt bulunamadı.")
+        return rows[0]
 
-    def ensure_profile(
-        self, user_id: str, email: str | None = None, full_name: str | None = None
-    ) -> dict[str, Any]:
-        existing = self._request(
-            "GET",
-            self._table_url("profiles"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={"select": "*", "id": f"eq.{user_id}"},
-            allow_404=True,
+    def _delete(self, table: str, *, filters: dict[str, Any], select: str = "id") -> list[dict[str, Any]]:
+        """Filtreye uyan satırları sil ve silinenleri döndür.
+
+        Filtre zorunludur: filtresiz `delete` tabloyu boşaltırdı.
+        """
+        if not filters:
+            raise ValueError("Filtresiz delete yapılamaz.")
+        where, params = build_where(filters)
+        query = (
+            sql.SQL("delete from {table}").format(table=sql.Identifier(table))
+            + where
+            + sql.SQL(" returning ")
+            + build_select_list(select)
         )
+        return self.db.fetch_all(query, params)
+
+    def _count(self, table: str, *, filters: dict[str, Any] | None = None) -> int:
+        where, params = build_where(filters)
+        query = sql.SQL("select count(*) as n from {table}").format(table=sql.Identifier(table)) + where
+        return int(self.db.fetch_value(query, params) or 0)
+
+    # -----------------------------------------------------------------------
+    # Kimlik doğrulama
+    #
+    # `users` kimlik bilgisini, `profiles` uygulama verisini tutar; ikisi aynı
+    # UUID'yi paylaşır. Token'ların kendisi hiçbir zaman saklanmaz, yalnızca
+    # SHA-256 özetleri.
+    # -----------------------------------------------------------------------
+
+    def create_user(self, email: str, password_hash: str) -> dict[str, Any]:
+        # Benzersizlik `lower(email)` indeksiyle veritabanında garanti altında;
+        # ihlal 409'a çevrilir (bkz. app/services/db.py).
+        return self._insert_one("users", {"email": email.strip(), "password_hash": password_hash})
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        return self.db.fetch_one(
+            sql.SQL("select * from users where lower(email) = lower(%s) limit 1"),
+            [email.strip()],
+        )
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        return self._find_one("users", filters={"id": user_id})
+
+    def update_user(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # updated_at trigger tarafından yazılır.
+        return self._patch_one("users", filters={"id": user_id}, payload=payload)
+
+    def create_refresh_token(
+        self,
+        user_id: str,
+        token_hash: str,
+        expires_at: datetime,
+        user_agent: str | None = None,
+    ) -> dict[str, Any]:
+        return self._insert_one(
+            "refresh_tokens",
+            {
+                "user_id": user_id,
+                "token_hash": token_hash,
+                "expires_at": expires_at,
+                "user_agent": user_agent,
+            },
+        )
+
+    def get_refresh_token(self, token_hash: str) -> dict[str, Any] | None:
+        return self._find_one("refresh_tokens", filters={"token_hash": token_hash})
+
+    def revoke_refresh_token(self, token_id: str, replaced_by: str | None = None) -> None:
+        self._update(
+            "refresh_tokens",
+            filters={"id": token_id, "revoked_at": IsNull},
+            payload={"revoked_at": utcnow(), "replaced_by": replaced_by},
+            select="id",
+        )
+
+    def revoke_user_refresh_tokens(self, user_id: str) -> int:
+        rows = self._update(
+            "refresh_tokens",
+            filters={"user_id": user_id, "revoked_at": IsNull},
+            payload={"revoked_at": utcnow()},
+            select="id",
+        )
+        return len(rows)
+
+    def create_email_token(self, user_id: str, purpose: str, token_hash: str, expires_at: datetime) -> dict[str, Any]:
+        return self._insert_one(
+            "auth_email_tokens",
+            {
+                "user_id": user_id,
+                "purpose": purpose,
+                "token_hash": token_hash,
+                "expires_at": expires_at,
+            },
+        )
+
+    def consume_email_token(self, token_hash: str, purpose: str) -> dict[str, Any] | None:
+        """Token'ı tek adımda tüket.
+
+        Kontrol ve işaretleme tek `update` içinde yapılır; iki eşzamanlı istek
+        aynı bağlantıyı iki kez kullanamaz.
+        """
+        rows = self._update(
+            "auth_email_tokens",
+            filters={
+                "token_hash": token_hash,
+                "purpose": purpose,
+                "consumed_at": IsNull,
+                "expires_at": Gt(utcnow()),
+            },
+            payload={"consumed_at": utcnow()},
+        )
+        return rows[0] if rows else None
+
+    def purge_expired_auth_tokens(self) -> int:
+        removed = self._delete("refresh_tokens", filters={"expires_at": Lte(utcnow())})
+        removed += self._delete("auth_email_tokens", filters={"expires_at": Lte(utcnow())})
+        return len(removed)
+
+    def ensure_profile(self, user_id: str, email: str | None = None, full_name: str | None = None) -> dict[str, Any]:
+        existing = self._find_one("profiles", filters={"id": user_id})
         if not existing:
             return self._insert_one(
                 "profiles",
@@ -256,7 +389,7 @@ class SupabaseStore:
             )
 
         # S-012: profile takeover korumasi. ensure_profile sadece BOS alanlari
-        # doldurur; mevcut email/full_name'i overwrite ETMEZ. /auth/session/supabase
+        # doldurur; mevcut email/full_name'i overwrite ETMEZ. /auth/session
         # body uzerinden user_id spoof denemesi var olan profili degistiremez.
         # InMemoryStore.ensure_profile ile parite.
         patch_payload: dict[str, Any] = {}
@@ -265,11 +398,11 @@ class SupabaseStore:
         if full_name and not existing.get("full_name"):
             patch_payload["full_name"] = full_name
         if patch_payload:
-            return self._patch_one("profiles", filters={"id": f"eq.{user_id}"}, payload=patch_payload)
+            return self._patch_one("profiles", filters={"id": user_id}, payload=patch_payload)
         return existing
 
     def get_profile(self, user_id: str) -> dict[str, Any]:
-        return self._get_one("profiles", filters={"id": f"eq.{user_id}"})
+        return self._get_one("profiles", filters={"id": user_id})
 
     def update_profile(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # J1 + F2: boş PATCH'i ve şema dışı anahtarları (email, created_at gibi)
@@ -279,10 +412,10 @@ class SupabaseStore:
         sanitized = {k: v for k, v in payload.items() if k in _ALLOWED_PROFILE_UPDATE_KEYS}
         if not sanitized:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
-        return self._patch_one("profiles", filters={"id": f"eq.{user_id}"}, payload=sanitized)
+        return self._patch_one("profiles", filters={"id": user_id}, payload=sanitized)
 
     def delete_account(self, user_id: str) -> None:
-        """F5 / KVKK — Hesap silme. Cascade temizlik (SupabaseStore).
+        """F5 / KVKK — Hesap silme. Cascade temizlik (DatabaseStore).
 
         Akış (InMemoryStore.delete_account ile parite):
         1. Profil yoksa 404.
@@ -298,10 +431,10 @@ class SupabaseStore:
            FK üzerinden profiles silindiğinde otomatik silinir; ama burada
            proaktif olarak siliyoruz ki invitee email cleanup'ı garanti olsun.
         5. Push token'ları sil (device_tokens cascade ama explicit).
-        6. Son olarak profile satırını sil. Bu cascade ile bağlı kalan tüm
-           memory_comments, devices, vb. temizlenir. auth.users(id) FK
-           on delete cascade — bu profile sayfası ayrı bir hesap silme akışı
-           gerektirebilir ama bu PR DB level cleanup'a odaklanıyor.
+        6. Son olarak `users` satırını sil. `profiles.id -> users.id` FK'si
+           `on delete cascade` olduğu için profil ve ona bağlı her şey
+           (memory_comments, device_tokens, refresh_tokens, e-posta
+           token'ları) aynı anda gider. Kimlik kaydı geride kalmaz.
         """
         # 1) Profil var mı?
         self.get_profile(user_id)  # raises 404 if missing.
@@ -320,7 +453,7 @@ class SupabaseStore:
         # 3) Bu kullanıcının yazdığı memories'i listele.
         authored = self._get_many(
             "memories",
-            filters={"author_profile_id": f"eq.{user_id}"},
+            filters={"author_profile_id": user_id},
             select="id",
         )
         memory_ids = [row["id"] for row in authored]
@@ -331,58 +464,30 @@ class SupabaseStore:
             # status'unu trigger ile planned'a sıfırlamaz; ama hesap silindiği
             # için bucket'lar partner'da görünmeye devam eder, completion
             # silinmesi sadece kanıtın yok olduğunu işaretler.
-            in_filter = ",".join(memory_ids)
-            self._request(
-                "DELETE",
-                self._table_url("bucket_list_completions"),
-                headers=self._service_headers(),
-                params={"proof_memory_id": f"in.({in_filter})"},
-            )
+            in_filter = list(memory_ids)
+            self._delete("bucket_list_completions", filters={"proof_memory_id": In(in_filter)})
             # 3b) Memory'leri sil. DB cascade memory_media, memory_comments,
             # notifications_log.related_memory_id (mig 18) ile beraber temizler.
-            self._request(
-                "DELETE",
-                self._table_url("memories"),
-                headers=self._service_headers(),
-                params={"id": f"in.({in_filter})"},
-            )
+            self._delete("memories", filters={"id": In(in_filter)})
 
         # 4) Pair invites — kullanıcının yarattığı veya kabul ettiği.
-        self._request(
-            "DELETE",
-            self._table_url("pair_invites"),
-            headers=self._service_headers(),
-            params={"or": f"(created_by_profile_id.eq.{user_id},accepted_by_profile_id.eq.{user_id})"},
+        # Tek `or` koşulu: filtre sözlüğü yalnızca `and` ürettiği için bu silme
+        # doğrudan yazılır.
+        self.db.execute(
+            sql.SQL("delete from pair_invites where created_by_profile_id = %s or accepted_by_profile_id = %s"),
+            [user_id, user_id],
         )
 
         # 5) Push token'ları sil.
-        self._request(
-            "DELETE",
-            self._table_url("device_tokens"),
-            headers=self._service_headers(),
-            params={"profile_id": f"eq.{user_id}"},
-        )
+        self._delete("device_tokens", filters={"profile_id": user_id})
 
-        # 6) Profili sil. couple_members.profile_id FK on delete cascade ile
-        # tüm couple membership satırları temizlenir.
-        self._request(
-            "DELETE",
-            self._table_url("profiles"),
-            headers=self._service_headers(),
-            params={"id": f"eq.{user_id}"},
-        )
+        # 6) Kimlik kaydını sil; profiles ve ona bağlı her şey cascade ile gider.
+        self._delete("users", filters={"id": user_id})
 
     def register_device(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # NOTE: Token formatı Pydantic DeviceTokenRequest pattern'i tarafından
-        # whitelist'leniyor (Expo veya FCM/APNS formatı). httpx params= URL-encoding
-        # yaptığı için PostgREST `eq.{token}` filtresine güvenle aktarılır.
-        existing = self._request(
-            "GET",
-            self._table_url("device_tokens"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={"select": "*", "token": f"eq.{payload['token']}"},
-            allow_404=True,
-        )
+        # whitelist'leniyor (Expo veya FCM/APNS formatı).
+        existing = self._find_one("device_tokens", filters={"token": payload["token"]})
         if existing:
             # S-008: token hijack koruması. Token başka bir kullanıcıya aitse
             # `profile_id` overwrite ETMEYIZ — aksi halde saldırgan log/leak ile
@@ -397,16 +502,15 @@ class SupabaseStore:
             # Aynı kullanıcı — token'ın platform/app_version meta verisini güncelle.
             return self._patch_one(
                 "device_tokens",
-                filters={"id": f"eq.{existing['id']}"},
-                payload={"profile_id": user_id, **payload, "updated_at": utcnow().isoformat()},
+                filters={"id": existing["id"]},
+                payload={"profile_id": user_id, **payload, "updated_at": utcnow()},
             )
         return self._insert_one("device_tokens", {"profile_id": user_id, **payload})
 
     def unregister_device(self, user_id: str, token: str) -> None:
-        # F3: token PostgREST eq.{token} filtresine girer. Pydantic katmanı
-        # ExponentPushToken[...] veya FCM/APNS karakter setini garantiler;
-        # store seviyesinde ek olarak yalnızca beklenen alfabe dışındaki
-        # karakterleri reddet (defansif). httpx params= URL-encoding yapar.
+        # F3: Pydantic katmanı ExponentPushToken[...] veya FCM/APNS karakter
+        # setini garantiler; store seviyesinde beklenen alfabe dışındaki
+        # karakterler yine de reddedilir (defansif).
         if not isinstance(token, str) or not re.match(
             r"^(ExponentPushToken\[[A-Za-z0-9_\-]+\]|[A-Za-z0-9:_\-]{20,500})$",
             token,
@@ -414,70 +518,63 @@ class SupabaseStore:
             raise HTTPException(status_code=400, detail="Geçersiz cihaz tokenı.")
         # profile_id=eq.{user_id} koşulu kullanıcının yalnızca kendi token'ını
         # silebilmesini garantiler (S-013 defansif katman).
-        self._request(
-            "DELETE",
-            self._table_url("device_tokens"),
-            headers=self._service_headers(),
-            params={
-                "token": f"eq.{token}",
-                "profile_id": f"eq.{user_id}",
-            },
-        )
+        self._delete("device_tokens", filters={"token": token, "profile_id": user_id})
 
     def get_active_couple_id(self, user_id: str) -> str | None:
-        # Single round-trip: embed the parent `couples` row with !inner so PostgREST
-        # filters out memberships whose couple is not active. The FK from
-        # couple_members.couple_id -> couples.id is unambiguous, so the embed
-        # resolves by table name without an explicit constraint name.
-        rows = self._get_many(
-            "couple_members",
-            filters={
-                "profile_id": f"eq.{user_id}",
-                "left_at": "is.null",
-                "couples.status": "eq.active",
-                "limit": "1",
-            },
-            select="couple_id,couples!inner(id,status)",
+        """Kullanıcının aktif couple'ının kimliği; yoksa None.
+
+        Tek sorgu: ayrılmamış üyelik satırı ile couple'ın kendisi birleştirilir,
+        böylece durumu `active` olmayan couple'lar baştan elenir.
+        """
+        row = self.db.fetch_one(
+            sql.SQL(
+                "select cm.couple_id from couple_members cm "
+                "join couples c on c.id = cm.couple_id "
+                "where cm.profile_id = %s and cm.left_at is null and c.status = 'active' "
+                "limit 1"
+            ),
+            [user_id],
         )
-        if not rows:
-            return None
-        return rows[0]["couple_id"]
+        return row["couple_id"] if row else None
 
     def _get_partner_id(self, couple_id: str, user_id: str) -> str | None:
         members = self._get_many(
             "couple_members",
-            filters={"couple_id": f"eq.{couple_id}", "left_at": "is.null", "profile_id": f"neq.{user_id}"},
+            filters={"couple_id": couple_id, "left_at": IsNull, "profile_id": NotEq(user_id)},
             select="profile_id",
         )
         return members[0]["profile_id"] if members else None
 
-    def _get_partner_with_preferences(
-        self, couple_id: str, user_id: str
-    ) -> dict[str, Any] | None:
-        """B-027 — partner_id + notification preferences tek embed query'de.
+    def _get_partner_with_preferences(self, couple_id: str, user_id: str) -> dict[str, Any] | None:
+        """B-027 — partner_id + bildirim tercihleri tek sorguda.
 
         Önceden iki ayrı round-trip (`_get_partner_id` + `get_profile`) yapılıyordu;
         bu hot path (her memory/bucket/capsule yazımında çağrılır) için fazladan
-        gecikme. PostgREST `profiles!inner(...)` embed'iyle tek istekte alınır.
-        Partner yoksa None döner.
+        gecikme. Tek join ile alınır. Partner yoksa None döner.
+
+        Dönen sözlük, çağıranın beklediği biçimi korur: üst düzeyde
+        `profile_id`, iç içe `profiles` anahtarında tercih alanları.
         """
-        rows = self._get_many(
-            "couple_members",
-            filters={
-                "couple_id": f"eq.{couple_id}",
-                "left_at": "is.null",
-                "profile_id": f"neq.{user_id}",
-                "limit": "1",
-            },
-            select=(
-                "profile_id,"
-                "profiles!inner(id,notification_enabled,notify_nostalgia,"
-                "notify_capsules,notify_memory_activity,notify_bucket_activity)"
+        row = self.db.fetch_one(
+            sql.SQL(
+                "select cm.profile_id, "
+                "  jsonb_build_object("
+                "    'id', p.id,"
+                "    'notification_enabled', p.notification_enabled,"
+                "    'notify_nostalgia', p.notify_nostalgia,"
+                "    'notify_capsules', p.notify_capsules,"
+                "    'notify_memory_activity', p.notify_memory_activity,"
+                "    'notify_bucket_activity', p.notify_bucket_activity"
+                "  ) as profiles "
+                "from couple_members cm "
+                "join profiles p on p.id = cm.profile_id "
+                "where cm.couple_id = %s and cm.left_at is null "
+                "  and cm.profile_id is distinct from %s "
+                "limit 1"
             ),
+            [couple_id, user_id],
         )
-        if not rows:
-            return None
-        return rows[0]
+        return row
 
     def _allows_notification(self, user_id: str, preference_key: str) -> bool:
         profile = self.get_profile(user_id)
@@ -503,7 +600,7 @@ class SupabaseStore:
             return None
         recipient_id = partner_row["profile_id"]
         profile = partner_row.get("profiles") or {}
-        # PostgREST !inner embed dict döner; allows kontrolü inline.
+        # Join'den gelen tercih sözlüğü; izin kontrolü inline.
         if not (bool(profile.get("notification_enabled", True)) and bool(profile.get(preference_key, True))):
             return None
         # B-015: deterministik dedupe_key. Önceden `{type}:{uuid}` her seferinde
@@ -513,14 +610,8 @@ class SupabaseStore:
         related_id = related_memory_id or related_resource_id or "none"
         dedupe_key = f"{notification_type}:{couple_id}:{related_id}"
         # Application-level idempotency check. DB'de `dedupe_key` UNIQUE constraint
-        # var (migration 01); race window'da PostgREST 409 dönerse onu sessizce yut.
-        existing = self._request(
-            "GET",
-            self._table_url("notifications_log"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={"select": "id", "dedupe_key": f"eq.{dedupe_key}"},
-            allow_404=True,
-        )
+        # var (migration 01); yarış durumunda benzersizlik ihlali sessizce yutulur.
+        existing = self._find_one("notifications_log", filters={"dedupe_key": dedupe_key}, select="id")
         if existing:
             return None
         try:
@@ -545,21 +636,19 @@ class SupabaseStore:
     def _get_profiles_by_ids(self, profile_ids: list[str]) -> list[dict[str, Any]]:
         if not profile_ids:
             return []
-        id_list = ",".join(profile_ids)
-        return self._get_many("profiles", filters={"id": f"in.({id_list})"})
+        id_list = list(profile_ids)
+        return self._get_many("profiles", filters={"id": In(id_list)})
 
-    def _public_members(
-        self, couple_id: str, *, include_left: bool = False
-    ) -> list[dict[str, Any]]:
+    def _public_members(self, couple_id: str, *, include_left: bool = False) -> list[dict[str, Any]]:
         """D-007 — `CoupleResponse.members` için public projeksiyon listesi.
 
         Active couple sorgularında `left_at IS NULL` filtresi uygulanır; archived
         couple görüntüleri (update_couple archive sonrası dönüş, restorable)
         için `include_left=True` ile tüm üyeler döner.
         """
-        filters: dict[str, Any] = {"couple_id": f"eq.{couple_id}"}
+        filters: dict[str, Any] = {"couple_id": couple_id}
         if not include_left:
-            filters["left_at"] = "is.null"
+            filters["left_at"] = IsNull
         members = self._get_many(
             "couple_members",
             filters=filters,
@@ -583,7 +672,7 @@ class SupabaseStore:
         if not couple_id:
             raise HTTPException(status_code=404, detail="Aktif bağlantı bulunamadı.")
 
-        couple = self._get_one("couples", filters={"id": f"eq.{couple_id}"})
+        couple = self._get_one("couples", filters={"id": couple_id})
         # D-007: Sadece public projeksiyon — email / notify_* alanları response'a sızmaz.
         return {**couple, "members": self._public_members(couple_id)}
 
@@ -598,25 +687,13 @@ class SupabaseStore:
         normalized_invitee = invitee_email.lower().strip()
 
         # B-008: kendine davet engeli.
-        creator_profile = self._request(
-            "GET",
-            self._table_url("profiles"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={"select": "email", "id": f"eq.{user_id}"},
-            allow_404=True,
-        )
+        creator_profile = self._find_one("profiles", filters={"id": user_id}, select="email")
         creator_email = (creator_profile.get("email") if creator_profile else None) or ""
         creator_email = creator_email.lower().strip()
         if creator_email and creator_email == normalized_invitee:
             raise HTTPException(status_code=400, detail="Kendinize davet gönderemezsiniz.")
         # E-posta farklı yazılmış olabilir (case/whitespace); UID düzeyinde de kontrol.
-        invitee_profile = self._request(
-            "GET",
-            self._table_url("profiles"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={"select": "id", "email": f"eq.{normalized_invitee}"},
-            allow_404=True,
-        )
+        invitee_profile = self._find_one("profiles", filters={"email": normalized_invitee}, select="id")
         if invitee_profile and invitee_profile.get("id") == user_id:
             raise HTTPException(status_code=400, detail="Kendinize davet gönderemezsiniz.")
 
@@ -627,18 +704,10 @@ class SupabaseStore:
         # yeni INSERT'i engeller → PostgREST 23505 → HTTP 409 ve kullanıcı temizlik
         # cron'una kadar yeni davet oluşturamaz. Satırı reuse edip code + expires_at
         # resetleyerek unique index çakışması olmadan taze geçerli kod üretilir.
-        existing = self._request(
-            "GET",
-            self._table_url("pair_invites"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={
-                "select": "*",
-                "created_by_profile_id": f"eq.{user_id}",
-                "accepted_by_profile_id": "is.null",
-                "order": "created_at.desc",
-                "limit": "1",
-            },
-            allow_404=True,
+        existing = self._find_one(
+            "pair_invites",
+            filters={"created_by_profile_id": user_id, "accepted_by_profile_id": IsNull},
+            order="created_at.desc",
         )
         if existing:
             # B-021: idempotent çağrıda mevcut daveti yeni invitee_email ve
@@ -653,17 +722,13 @@ class SupabaseStore:
             # zaten paylaştığı kodu geçersiz kılar → eşleşme akışında regresyon.
             # B-030: süresi dolmuş kabul edilmemiş davet bu dalda reuse edilir;
             # böylece migration 18'deki partial unique index INSERT'i engellemez.
-            existing_expires_at = datetime.fromisoformat(
-                existing["expires_at"].replace("Z", "+00:00")
-            )
+            existing_expires_at = as_datetime(existing["expires_at"])
             if existing_expires_at <= utcnow():
                 patch_payload["code"] = generate_invite_code()
-                patch_payload["expires_at"] = (
-                    utcnow() + timedelta(hours=self.settings.invite_ttl_hours)
-                ).isoformat()
+                patch_payload["expires_at"] = utcnow() + timedelta(hours=self.settings.invite_ttl_hours)
             return self._patch_one(
                 "pair_invites",
-                filters={"id": f"eq.{existing['id']}"},
+                filters={"id": existing["id"]},
                 payload=patch_payload,
             )
 
@@ -672,25 +737,21 @@ class SupabaseStore:
             "created_by_profile_id": user_id,
             "invitee_email": normalized_invitee,
             "attach_existing_memories": attach_existing_memories,
-            "expires_at": (utcnow() + timedelta(hours=self.settings.invite_ttl_hours)).isoformat(),
+            "expires_at": utcnow() + timedelta(hours=self.settings.invite_ttl_hours),
         }
         return self._insert_one("pair_invites", invite)
 
     def recover_pair_invite(self, email: str) -> dict[str, Any]:
         normalized = email.lower().strip()
-        invite = self._request(
-            "GET",
-            self._table_url("pair_invites"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={
-                "select": "code,expires_at",
-                "invitee_email": f"eq.{normalized}",
-                "accepted_by_profile_id": "is.null",
-                "expires_at": f"gte.{utcnow().isoformat()}",
-                "order": "created_at.desc",
-                "limit": "1",
+        invite = self._find_one(
+            "pair_invites",
+            filters={
+                "invitee_email": normalized,
+                "accepted_by_profile_id": IsNull,
+                "expires_at": Gte(utcnow()),
             },
-            allow_404=True,
+            select="code,expires_at",
+            order="created_at.desc",
         )
         if not invite:
             raise HTTPException(status_code=404, detail="Bu e-posta için aktif davet bulunamadı.")
@@ -721,29 +782,21 @@ class SupabaseStore:
         # Pydantic schema 10-karakter alphanumeric upper kodu garantiliyor; defansif
         # olarak store seviyesinde de doğrula (S-001: text alanı eq.{} filtresine girer).
         safe_code = _safe_eq_value(code.upper())
-        invite = self._request(
-            "GET",
-            self._table_url("pair_invites"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={"select": "*", "code": f"eq.{safe_code}"},
-            allow_404=True,
-        )
+        invite = self._find_one("pair_invites", filters={"code": safe_code})
         # S-005: enumeration oracle korumasını garantilemek için "geçersiz kod"
         # ailesindeki tüm dallar (yok / süresi dolmuş / kullanılmış /
         # creator zaten couple'a sahip / D4 race kaybı) tek generic 400 mesajına
         # maskelenir. Saldırgan status code veya detay üzerinden kodun durumunu
         # ayırt edemez. Self-redeem ayrı kalır: saldırgan zaten kendi kodunu
         # bildiği için enumeration sızıntısı oluşmaz. InMemoryStore ile parite.
-        generic_invalid = HTTPException(
-            status_code=400, detail="Geçersiz veya süresi dolmuş davet kodu."
-        )
+        generic_invalid = HTTPException(status_code=400, detail="Geçersiz veya süresi dolmuş davet kodu.")
         if not invite:
             raise generic_invalid
         if invite["created_by_profile_id"] == user_id:
             raise HTTPException(status_code=400, detail="Kendi davetinizi kullanamazsınız.")
         if invite.get("accepted_by_profile_id"):
             raise generic_invalid
-        if datetime.fromisoformat(invite["expires_at"].replace("Z", "+00:00")) < utcnow():
+        if as_datetime(invite["expires_at"]) < utcnow():
             raise generic_invalid
         if self.get_active_couple_id(invite["created_by_profile_id"]):
             raise generic_invalid
@@ -751,17 +804,12 @@ class SupabaseStore:
         # D4: Conditional PATCH'i atomic lock olarak kullan. Filtre
         # accepted_by_profile_id=is.null; iki concurrent çağrıdan yalnızca biri
         # boş satır görür. Boş array dönerse race kaybedilmiş demektir.
-        claimed = self._request(
-            "PATCH",
-            self._table_url("pair_invites"),
-            headers=self._service_headers(prefer="return=representation"),
-            params={
-                "id": f"eq.{invite['id']}",
-                "accepted_by_profile_id": "is.null",
-            },
-            json={
+        claimed = self._update(
+            "pair_invites",
+            filters={"id": invite["id"], "accepted_by_profile_id": IsNull},
+            payload={
                 "accepted_by_profile_id": user_id,
-                "accepted_at": utcnow().isoformat(),
+                "accepted_at": utcnow(),
             },
         )
         if not claimed:
@@ -789,12 +837,10 @@ class SupabaseStore:
         return self.get_couple(user_id)
 
     def _attach_solo_memories_to_couple(self, owner_id: str, couple_id: str) -> None:
-        self._request(
-            "PATCH",
-            self._table_url("memories"),
-            headers=self._service_headers(),
-            params={"owner_profile_id": f"eq.{owner_id}", "couple_id": "is.null"},
-            json={"couple_id": couple_id, "updated_at": utcnow().isoformat()},
+        self._update(
+            "memories",
+            filters={"owner_profile_id": owner_id, "couple_id": IsNull},
+            payload={"couple_id": couple_id, "updated_at": utcnow()},
         )
 
     def update_couple(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -807,22 +853,17 @@ class SupabaseStore:
         # Whitelist + skip-None sweep: relationship_start_date nullable (explicit
         # null ile temizlenebilir); status için None = "değiştirme".
         _allowed_keys = {"relationship_start_date", "status"}
-        sanitized = {
-            k: v for k, v in payload.items()
-            if k in _allowed_keys and not (k == "status" and v is None)
-        }
+        sanitized = {k: v for k, v in payload.items() if k in _allowed_keys and not (k == "status" and v is None)}
         # D1: active→archived geçişinde couple_members.left_at'i set et;
         # aksi halde unique index (profile_id where left_at is null) yeni bir
         # eşleşmeyi engeller.
         becoming_archived = sanitized.get("status") == "archived"
-        updated = self._patch_one("couples", filters={"id": f"eq.{couple_id}"}, payload=sanitized)
+        updated = self._patch_one("couples", filters={"id": couple_id}, payload=sanitized)
         if becoming_archived:
-            self._request(
-                "PATCH",
-                self._table_url("couple_members"),
-                headers=self._service_headers(),
-                params={"couple_id": f"eq.{couple_id}", "left_at": "is.null"},
-                json={"left_at": utcnow().isoformat()},
+            self._update(
+                "couple_members",
+                filters={"couple_id": couple_id, "left_at": IsNull},
+                payload={"left_at": utcnow()},
             )
             # S-009 Faz 4: storage object rename → ex-partner'ın cached signed
             # URL'leri 5dk TTL beklemeden anında 404 verir. Best-effort: storage
@@ -848,23 +889,17 @@ class SupabaseStore:
         rows = self._get_many(
             "couple_members",
             filters={
-                "profile_id": f"eq.{user_id}",
-                "left_at": "not.is.null",
-                "order": "left_at.desc",
-                "limit": "1",
+                "profile_id": user_id,
+                "left_at": NotNull,
             },
+            order="left_at.desc",
+            limit=1,
             select="couple_id,left_at",
         )
         if not rows:
             return None
         couple_id = rows[0]["couple_id"]
-        couple = self._request(
-            "GET",
-            self._table_url("couples"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={"select": "*", "id": f"eq.{couple_id}"},
-            allow_404=True,
-        )
+        couple = self._find_one("couples", filters={"id": couple_id})
         if not couple or couple.get("status") != "archived":
             return None
         return couple
@@ -874,7 +909,7 @@ class SupabaseStore:
         # `PublicCoupleMember.joined_at` doldurmak için.
         return self._get_many(
             "couple_members",
-            filters={"couple_id": f"eq.{couple_id}"},
+            filters={"couple_id": couple_id},
             select="profile_id,left_at,joined_at",
         )
 
@@ -882,10 +917,10 @@ class SupabaseStore:
         rows = self._get_many(
             "couple_members",
             filters={
-                "profile_id": f"eq.{profile_id}",
-                "left_at": "is.null",
-                "limit": "1",
+                "profile_id": profile_id,
+                "left_at": IsNull,
             },
+            limit=1,
             select="couple_id",
         )
         return bool(rows)
@@ -908,9 +943,7 @@ class SupabaseStore:
             profiles = self._get_profiles_by_ids([partner_row["profile_id"]])
             # D-007: Ex-partner görünümü public projeksiyonla — email/notify_* sızmaz.
             partner_public = (
-                public_member_view(profiles[0], joined_at=partner_row.get("joined_at"))
-                if profiles
-                else None
+                public_member_view(profiles[0], joined_at=partner_row.get("joined_at")) if profiles else None
             )
         left_ats = [m.get("left_at") for m in members]
         archived_at = max((ts for ts in left_ats if ts), default=None)
@@ -962,12 +995,8 @@ class SupabaseStore:
         # partial unique index'i ihlal edilirse (eski partner aramız sırasında pair'a
         # girdiyse) PostgREST 409 döner; temiz mesaja çeviriyoruz.
         try:
-            self._request(
-                "PATCH",
-                self._table_url("couple_members"),
-                headers=self._service_headers(),
-                params={"couple_id": f"eq.{couple_id}", "left_at": "not.is.null"},
-                json={"left_at": None},
+            self._update(
+                "couple_members", filters={"couple_id": couple_id, "left_at": NotNull}, payload={"left_at": None}
             )
         except HTTPException as exc:
             if exc.status_code == 409:
@@ -1000,7 +1029,7 @@ class SupabaseStore:
 
         self._patch_one(
             "couples",
-            filters={"id": f"eq.{couple_id}"},
+            filters={"id": couple_id},
             payload={"status": "active"},
         )
         # S-009 Faz 4: archive sırasında `archived-{couple_id}` prefix'ine
@@ -1023,6 +1052,7 @@ class SupabaseStore:
         signed_urls: dict[str, str | None] | None = None,
     ) -> dict[str, Any]:
         memory_id = row["id"]
+
         # B-018: signed_urls önceden batch oluşturulduysa lookup yap; aksi halde
         # geriye dönük uyumluluk için per-item çağrı (tek anı sorgusunda etkisiz).
         def _url(path: str | None) -> str | None:
@@ -1072,7 +1102,7 @@ class SupabaseStore:
     def _memory_related(self, memory_ids: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         if not memory_ids:
             return [], []
-        in_filter = ",".join(memory_ids)
+        in_filter = list(memory_ids)
         # Deterministik medya sırası: `order` verilmezse PostgreSQL satırları
         # belirsiz sırada döndürür (okumalar arası değişebilir). Batch insert'te
         # created_at aynı olduğu için `id` tiebreaker eklenir: okumalar arası
@@ -1080,14 +1110,14 @@ class SupabaseStore:
         # (created_at statement bazlı aynı, id uuid) — yükleme sırası garanti edilmez.
         media = self._get_many(
             "memory_media",
-            filters={"memory_id": f"in.({in_filter})"},
+            filters={"memory_id": In(in_filter)},
             order="created_at.asc,id.asc",
         )
         # B-022: `order` artık `_get_many`'in ayrı parametresinde (filter dict'te
         # reserved keyword anti-pattern'i değil).
         comments = self._get_many(
             "memory_comments",
-            filters={"memory_id": f"in.({in_filter})"},
+            filters={"memory_id": In(in_filter)},
             order="created_at.asc",
         )
         return media, comments
@@ -1106,7 +1136,7 @@ class SupabaseStore:
                 "owner_profile_id": user_id,
                 "author_profile_id": user_id,
                 "body": payload.get("text"),
-                "happened_at": payload.get("happened_at") or utcnow().isoformat(),
+                "happened_at": payload.get("happened_at") or utcnow(),
                 "latitude": payload.get("latitude"),
                 "longitude": payload.get("longitude"),
             },
@@ -1147,13 +1177,15 @@ class SupabaseStore:
             rows.extend(
                 self._get_many(
                     "memories",
-                    filters={"couple_id": f"eq.{couple_id}", "order": "happened_at.desc"},
+                    filters={"couple_id": couple_id},
+                    order="happened_at.desc",
                 )
             )
         rows.extend(
             self._get_many(
                 "memories",
-                filters={"owner_profile_id": f"eq.{user_id}", "couple_id": "is.null", "order": "happened_at.desc"},
+                filters={"owner_profile_id": user_id, "couple_id": IsNull},
+                order="happened_at.desc",
             )
         )
         rows.sort(key=lambda item: item["happened_at"], reverse=True)
@@ -1171,9 +1203,7 @@ class SupabaseStore:
         signed_urls = self._create_signed_urls_batch(all_paths)
         return [self._normalize_memory(row, media, comments, signed_urls) for row in rows]
 
-    def export_memories(
-        self, user_id: str
-    ) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
+    def export_memories(self, user_id: str) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
         memories = self.list_memories(user_id, limit=100_000, offset=0)
         media_bytes: dict[str, bytes] = {}
         for memory in memories:
@@ -1187,64 +1217,18 @@ class SupabaseStore:
         return memories, media_bytes
 
     def _download_storage_object(self, storage_path: str) -> bytes | None:
-        bucket, _, object_path = storage_path.partition("/")
-        if not bucket or not object_path:
-            return None
-        try:
-            response = self.client.get(
-                f"{self.storage_url}/object/{bucket}/{object_path}",
-                headers=self._service_headers(),
-            )
-        except httpx.HTTPError:
-            return None
-        if not response.is_success:
-            return None
-        return response.content
+        return self.storage.read(storage_path)
 
     def _move_storage_object(self, bucket: str, from_path: str, to_path: str) -> bool:
-        """S-009 Faz 4 — Supabase Storage `POST /storage/v1/object/move`.
+        """Nesneyi bucket içinde taşı; `from_path`/`to_path` bucket'a görecelidir.
 
-        Body sözleşmesi: `{bucketId, sourceKey, destinationKey}`. `sourceKey` ve
-        `destinationKey` bucket'a göredir (bucket prefix'i içermez).
-        Best-effort: hata durumunda False döner; çağıran tarafta loglanır.
-        Archive akışı kritik değil çünkü _create_signed_url zaten 5dk TTL ile
-        defansif katman sağlıyor; rename "anında invalidate" optimizasyonudur.
+        S-009 Faz 4: couple arşivlendiğinde dosyalar `archived-` önekli klasöre
+        taşınır, böylece eski partnerin elindeki imzalı bağlantılar TTL'i
+        beklemeden 404 verir. Best-effort: hata durumunda False döner ve loglanır.
         """
-        try:
-            response = self.client.post(
-                f"{self.storage_url}/object/move",
-                headers=self._service_headers(),
-                json={
-                    "bucketId": bucket,
-                    "sourceKey": from_path,
-                    "destinationKey": to_path,
-                },
-            )
-        except httpx.HTTPError as exc:
-            logger.warning(
-                "storage_move_failed bucket=%s from=%s to=%s error=%s",
-                bucket,
-                from_path,
-                to_path,
-                exc,
-            )
-            return False
-        if not response.is_success:
-            logger.warning(
-                "storage_move_failed bucket=%s from=%s to=%s status=%s body=%s",
-                bucket,
-                from_path,
-                to_path,
-                response.status_code,
-                response.text[:200],
-            )
-            return False
-        return True
+        return self.storage.move(bucket, from_path, to_path)
 
-    @staticmethod
-    def _swap_couple_scope_in_path(
-        storage_path: str, *, couple_id: str, archive: bool
-    ) -> str | None:
+    def _swap_couple_scope_in_path(storage_path: str, *, couple_id: str, archive: bool) -> str | None:
         """`{bucket}/{couple_id}/...` ↔ `{bucket}/{ARCHIVED_PREFIX}{couple_id}/...`.
 
         `archive=True`: aktif → arşiv prefix. `archive=False`: arşiv → aktif.
@@ -1290,22 +1274,22 @@ class SupabaseStore:
         # Bu couple'a ait tüm memory_media path'leri.
         memories = self._get_many(
             "memories",
-            filters={"couple_id": f"eq.{couple_id}"},
+            filters={"couple_id": couple_id},
             select="id",
         )
         memory_ids = [row["id"] for row in memories]
         media_rows: list[dict[str, Any]] = []
         if memory_ids:
-            in_filter = ",".join(memory_ids)
+            in_filter = list(memory_ids)
             media_rows = self._get_many(
                 "memory_media",
-                filters={"memory_id": f"in.({in_filter})"},
+                filters={"memory_id": In(in_filter)},
                 select="id,storage_path,thumbnail_path",
             )
         # Capsule media path'leri.
         capsule_rows = self._get_many(
             "future_capsules",
-            filters={"couple_id": f"eq.{couple_id}"},
+            filters={"couple_id": couple_id},
             select="id,media_path",
         )
 
@@ -1314,9 +1298,7 @@ class SupabaseStore:
             update_payload: dict[str, Any] = {}
             for column in ("storage_path", "thumbnail_path"):
                 old_path = row.get(column)
-                new_path = self._swap_couple_scope_in_path(
-                    old_path, couple_id=couple_id, archive=archive
-                )
+                new_path = self._swap_couple_scope_in_path(old_path, couple_id=couple_id, archive=archive)
                 if not new_path or new_path == old_path:
                     continue
                 # Storage-first: move başarısız → bu kolonu atla, DB güncellenmez.
@@ -1338,7 +1320,7 @@ class SupabaseStore:
             try:
                 self._patch_one(
                     "memory_media",
-                    filters={"id": f"eq.{row['id']}"},
+                    filters={"id": row["id"]},
                     payload=update_payload,
                 )
             except HTTPException as exc:
@@ -1354,9 +1336,7 @@ class SupabaseStore:
             old_path = row.get("media_path")
             if not old_path:
                 continue
-            new_path = self._swap_couple_scope_in_path(
-                old_path, couple_id=couple_id, archive=archive
-            )
+            new_path = self._swap_couple_scope_in_path(old_path, couple_id=couple_id, archive=archive)
             if not new_path or new_path == old_path:
                 continue
             # Storage-first: move başarısız → satırı atla, DB güncellenmez.
@@ -1374,7 +1354,7 @@ class SupabaseStore:
             try:
                 self._patch_one(
                     "future_capsules",
-                    filters={"id": f"eq.{row['id']}"},
+                    filters={"id": row["id"]},
                     payload={"media_path": new_path},
                 )
             except HTTPException as exc:
@@ -1387,7 +1367,7 @@ class SupabaseStore:
                 )
 
     def get_memory(self, user_id: str, memory_id: str) -> dict[str, Any]:
-        row = self._get_one("memories", filters={"id": f"eq.{memory_id}"})
+        row = self._get_one("memories", filters={"id": memory_id})
         active_couple_id = self.get_active_couple_id(user_id)
         is_couple_memory = row.get("couple_id") and row["couple_id"] == active_couple_id
         is_solo_owner_memory = row.get("couple_id") is None and row.get("owner_profile_id") == user_id
@@ -1428,48 +1408,17 @@ class SupabaseStore:
                 path = item.get(column)
                 if path:
                     storage_paths.append(path)
-        deleted = self._request(
-            "DELETE",
-            self._table_url("memories"),
-            headers=self._service_headers(prefer="return=representation"),
-            params={"id": f"eq.{memory_id}"},
-        )
+        deleted = self._delete("memories", filters={"id": memory_id}, select="*")
         if deleted:
             for storage_path in storage_paths:
                 self._delete_storage_object(storage_path)
         return bool(deleted)
 
     def _delete_storage_object(self, storage_path: str) -> bool:
-        """B-019 — best-effort storage object delete. Failure'da False döner ve loglanır."""
-        bucket, _, object_path = storage_path.partition("/")
-        if not bucket or not object_path:
-            return False
-        try:
-            response = self.client.delete(
-                f"{self.storage_url}/object/{bucket}/{object_path}",
-                headers=self._service_headers(),
-            )
-        except httpx.HTTPError as exc:
-            logger.warning(
-                "storage_delete_failed bucket=%s path=%s error=%s",
-                bucket,
-                object_path,
-                exc,
-            )
-            return False
-        if not response.is_success and response.status_code != 404:
-            logger.warning(
-                "storage_delete_failed bucket=%s path=%s status=%s",
-                bucket,
-                object_path,
-                response.status_code,
-            )
-            return False
-        return True
+        """B-019 — best-effort nesne silme. Hata durumunda False döner ve loglanır."""
+        return self.storage.delete(storage_path)
 
-    def update_memory(
-        self, user_id: str, memory_id: str, payload: dict[str, Any]
-    ) -> dict[str, Any]:
+    def update_memory(self, user_id: str, memory_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # J1: boş PATCH no-op.
         if not payload:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
@@ -1487,8 +1436,7 @@ class SupabaseStore:
                 detail="Bu anıyı sadece oluşturan kişi düzenleyebilir.",
             )
         # Whitelist + explicit-null pass-through: text/latitude/longitude
-        # nullable; happened_at PostgREST string bekler (json_ready zaten
-        # isoformat() yapar ama explicit dönüşüm de güvenlik kemeri).
+        # nullable; happened_at datetime olarak geçer.
         column_map = {
             "text": "body",
             "happened_at": "happened_at",
@@ -1499,14 +1447,12 @@ class SupabaseStore:
         for key in column_map:
             if key in payload:
                 value = payload[key]
-                if key == "happened_at" and isinstance(value, datetime):
-                    value = value.isoformat()
                 update_payload[column_map[key]] = value
         if update_payload:
-            update_payload["updated_at"] = utcnow().isoformat()
+            update_payload["updated_at"] = utcnow()
             self._patch_one(
                 "memories",
-                filters={"id": f"eq.{memory_id}"},
+                filters={"id": memory_id},
                 payload=update_payload,
             )
         return self.get_memory(user_id, memory_id)
@@ -1514,14 +1460,14 @@ class SupabaseStore:
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]:
         self.get_memory(user_id, memory_id)
         # B-012: per-memory hourly comment cap (InMemoryStore parite).
-        threshold_iso = (utcnow() - timedelta(hours=1)).isoformat()
+        threshold = utcnow() - timedelta(hours=1)
         recent = self._get_many(
             "memory_comments",
             filters={
-                "memory_id": f"eq.{memory_id}",
-                "created_at": f"gte.{threshold_iso}",
-                "limit": str(MEMORY_COMMENT_HOURLY_CAP),
+                "memory_id": memory_id,
+                "created_at": Gte(threshold),
             },
+            limit=MEMORY_COMMENT_HOURLY_CAP,
             select="id",
         )
         if len(recent) >= MEMORY_COMMENT_HOURLY_CAP:
@@ -1545,9 +1491,7 @@ class SupabaseStore:
             "created_at": comment["created_at"],
         }
 
-    def delete_memory_comment(
-        self, user_id: str, memory_id: str, comment_id: str
-    ) -> None:
+    def delete_memory_comment(self, user_id: str, memory_id: str, comment_id: str) -> None:
         """A9 — Yorum silme. Couple üyeliği erişim için gerek, ama yazar dışında
         kimse silemez. RLS şu an memory_comments için DELETE policy'si tanımlı
         değil (mig 13 missing_delete_rls); service role bypass eder. Bu yüzden
@@ -1555,16 +1499,10 @@ class SupabaseStore:
         """
         # Erişim kontrolü (404 cross-couple, 403 solo memory).
         self.get_memory(user_id, memory_id)
-        comment = self._request(
-            "GET",
-            self._table_url("memory_comments"),
-            headers=self._service_headers(extra={"Accept": "application/vnd.pgrst.object+json"}),
-            params={
-                "select": "id,memory_id,author_profile_id",
-                "id": f"eq.{comment_id}",
-                "memory_id": f"eq.{memory_id}",
-            },
-            allow_404=True,
+        comment = self._find_one(
+            "memory_comments",
+            filters={"id": comment_id, "memory_id": memory_id},
+            select="id,memory_id,author_profile_id",
         )
         if not comment:
             raise HTTPException(status_code=404, detail="Yorum bulunamadı.")
@@ -1573,19 +1511,9 @@ class SupabaseStore:
                 status_code=403,
                 detail="Bu yorumu sadece yazan kişi silebilir.",
             )
-        self._request(
-            "DELETE",
-            self._table_url("memory_comments"),
-            headers=self._service_headers(),
-            params={
-                "id": f"eq.{comment_id}",
-                "memory_id": f"eq.{memory_id}",
-            },
-        )
+        self._delete("memory_comments", filters={"id": comment_id, "memory_id": memory_id})
 
-    def add_memory_media(
-        self, user_id: str, memory_id: str, media: list[dict[str, Any]]
-    ) -> dict[str, Any]:
+    def add_memory_media(self, user_id: str, memory_id: str, media: list[dict[str, Any]]) -> dict[str, Any]:
         memory = self.get_memory(user_id, memory_id)  # access check + 403/404
         # B-011: per-memory toplam media count limiti (InMemoryStore parite).
         if len(memory.get("media", [])) + len(media) > MEMORY_MEDIA_MAX_TOTAL:
@@ -1614,25 +1542,17 @@ class SupabaseStore:
         # Eğer öyleyse ve silinmek istenen photo bu memory'nin son photo'su ise → 409.
         completions = self._get_many(
             "bucket_list_completions",
-            filters={"proof_memory_id": f"eq.{memory_id}"},
+            filters={"proof_memory_id": memory_id},
         )
         if completions:
-            target = self._request(
-                "GET",
-                self._table_url("memory_media"),
-                headers=self._service_headers(
-                    extra={"Accept": "application/vnd.pgrst.object+json"}
-                ),
-                params={"select": "*", "id": f"eq.{media_id}"},
-                allow_404=True,
-            )
+            target = self._find_one("memory_media", filters={"id": media_id})
             if target and target.get("media_type") == "photo":
                 remaining = self._get_many(
                     "memory_media",
                     filters={
-                        "memory_id": f"eq.{memory_id}",
-                        "media_type": "eq.photo",
-                        "id": f"neq.{media_id}",
+                        "memory_id": memory_id,
+                        "media_type": "photo",
+                        "id": NotEq(media_id),
                     },
                 )
                 if not remaining:
@@ -1641,37 +1561,27 @@ class SupabaseStore:
                         detail="Bu fotoğraf bir hedefin kanıtı. Önce hedefi geri al ya da başka bir kanıt seç.",
                     )
 
-        self._request(
-            "DELETE",
-            self._table_url("memory_media"),
-            headers=self._service_headers(),
-            params={"id": f"eq.{media_id}", "memory_id": f"eq.{memory_id}"},
-        )
+        self._delete("memory_media", filters={"id": media_id, "memory_id": memory_id})
         return {"message": "Media deleted."}
 
     def memories_map(self, user_id: str) -> list[dict[str, Any]]:
-        # Single round-trip across couple + solo branches via PostgREST `or` filter.
-        # - Couple branch: couple_id = active couple
-        # - Solo branch: owner = user AND couple_id is null
-        # latitude/longitude not-null and ordering apply to the union.
+        # Couple ve solo anılar tek sorguda birleşir:
+        #   - couple dalı: couple_id = aktif couple
+        #   - solo dalı:   owner = kullanıcı ve couple_id null
+        # Konumu olmayan anılar elenir; sıralama birleşimin tamamına uygulanır.
         couple_id = self.get_active_couple_id(user_id)
+        scope = sql.SQL("(owner_profile_id = %s and couple_id is null)")
+        params: list[Any] = [user_id]
         if couple_id:
-            or_filter = (
-                f"(couple_id.eq.{couple_id},"
-                f"and(owner_profile_id.eq.{user_id},couple_id.is.null))"
-            )
-        else:
-            or_filter = f"(and(owner_profile_id.eq.{user_id},couple_id.is.null))"
-        rows = self._get_many(
-            "memories",
-            filters={
-                "or": or_filter,
-                "latitude": "not.is.null",
-                "longitude": "not.is.null",
-                "order": "happened_at.desc",
-                "limit": "500",
-            },
-            select="id,body,happened_at,latitude,longitude",
+            scope = sql.SQL("(couple_id = %s or (owner_profile_id = %s and couple_id is null))")
+            params = [couple_id, user_id]
+        rows = self.db.fetch_all(
+            sql.SQL(
+                "select id, body, happened_at, latitude, longitude from memories "
+                "where {scope} and latitude is not null and longitude is not null "
+                "order by happened_at desc limit 500"
+            ).format(scope=scope),
+            params,
         )
         return [
             {
@@ -1693,122 +1603,34 @@ class SupabaseStore:
         }
         return mapping[folder]
 
-    def _create_signed_urls_batch(
-        self, storage_paths: list[str], expires_in: int = 300
-    ) -> dict[str, str | None]:
-        """B-018 — Supabase `POST /object/sign/{bucket}` batch endpoint kullanır.
+    def _create_signed_urls_batch(self, storage_paths: list[str], expires_in: int = 300) -> dict[str, str | None]:
+        """Birden çok nesne için imzalı indirme bağlantısı üret.
 
-        Bucket bazında grupla, her bucket için tek istek; N media için ≤ M bucket
-        çağrısı (genelde 1-2). Hata durumlarında tekil path'ler için None bırakılır.
+        İmzalama yerel bir HMAC hesabıdır; ağ çağrısı yoktur. Bu yüzden
+        Supabase dönemindeki bucket bazlı gruplama ihtiyacı kalktı.
         """
-        result: dict[str, str | None] = {}
-        if not storage_paths:
-            return result
-        # Bucket bazında grupla.
-        by_bucket: dict[str, list[str]] = {}
-        for path in storage_paths:
-            if not path:
-                continue
-            bucket, _, object_path = path.partition("/")
-            if not bucket or not object_path:
-                result[path] = None
-                continue
-            by_bucket.setdefault(bucket, []).append(object_path)
-        for bucket, object_paths in by_bucket.items():
-            try:
-                resp = self._request(
-                    "POST",
-                    f"{self.storage_url}/object/sign/{bucket}",
-                    headers=self._service_headers(),
-                    json={"expiresIn": expires_in, "paths": object_paths},
-                )
-            except HTTPException:
-                for object_path in object_paths:
-                    result[f"{bucket}/{object_path}"] = None
-                continue
-            if not isinstance(resp, list):
-                for object_path in object_paths:
-                    result[f"{bucket}/{object_path}"] = None
-                continue
-            # Response item: {"signedURL": "...", "path": "object_path", "error": null}
-            for entry in resp:
-                obj_path = entry.get("path") or ""
-                signed_path = (
-                    entry.get("signedURL")
-                    or entry.get("signedUrl")
-                    or entry.get("signed_url")
-                )
-                key = f"{bucket}/{obj_path}"
-                if not signed_path or entry.get("error"):
-                    result[key] = None
-                    continue
-                if signed_path.startswith("http"):
-                    result[key] = signed_path
-                else:
-                    relative = signed_path.lstrip("/")
-                    result[key] = urljoin(f"{self.storage_url}/", relative)
-        return result
+        return self.storage.download_urls(storage_paths, expires_in)
 
     def _create_signed_url(self, storage_path: str | None, expires_in: int = 300) -> str | None:
-        # S-009: Default TTL 3600s → 300s (5 dakika). Couple archive ("Bağlantıyı
-        # Kes") sonrası ex-partner'ın cached signed URL'leri 1 saat yerine 5
-        # dakika içinde doğal olarak expire eder. Render sırasında image cache
-        # arka planda; 5 dk pratikte yeterli, performans/güvenlik trade-off.
-        # Faz 4: storage object rename (`{couple_id}/...` → `archived-{couple_id}/...`)
-        # `update_couple` archive akışında uygulanır → cached URL'ler 5dk TTL
-        # beklemeden anında 404 verir. Rename failures best-effort loglanır,
-        # TTL düşürmesi defansif ikinci katman olarak korunur.
-        if not storage_path:
-            return None
-        bucket, _, object_path = storage_path.partition("/")
-        if not bucket or not object_path:
-            return None
-        try:
-            resp = self._request(
-                "POST",
-                f"{self.storage_url}/object/sign/{bucket}/{object_path}",
-                headers=self._service_headers(),
-                json={"expiresIn": expires_in},
-            )
-        except HTTPException:
-            return None
-        if not resp:
-            return None
-        signed_path = resp.get("signedURL") or resp.get("signedUrl") or resp.get("signed_url")
-        if not signed_path:
-            return None
-        if signed_path.startswith("http"):
-            return signed_path
-        relative = signed_path.lstrip("/")
-        return urljoin(f"{self.storage_url}/", relative)
+        # S-009: TTL 5 dakika. Couple arşivlendiğinde ("Bağlantıyı Kes") eski
+        # partnerin elindeki bağlantılar en geç bu süre içinde ölür; ayrıca
+        # `update_couple` dosyaları `archived-` önekine taşıyarak anında
+        # geçersizleştirir. İki katman birlikte çalışır.
+        return self.storage.download_url(storage_path, expires_in)
 
     def create_upload_presign(self, user_id: str, file_name: str, folder: str) -> dict[str, Any]:
         # S-007: file_name storage path'inde kullanılır; whitelist regex'e uy.
         safe_name = _safe_file_name(file_name)
         bucket = self._bucket_for_folder(folder)
         couple_id = self.get_active_couple_id(user_id) or user_id
-        object_path = f"{couple_id}/{uuid4()}-{safe_name}"
-        response = self._request(
-            "POST",
-            f"{self.storage_url}/object/upload/sign/{bucket}/{object_path}",
-            headers=self._service_headers(),
-            json={},
-        )
-        signed_url = response.get("signedURL") or response.get("signedUrl") or response.get("url") or ""
-        token = response.get("token")
-        if signed_url.startswith("http"):
-            upload_url = signed_url
-        else:
-            relative = signed_url.lstrip("/")
-            upload_url = urljoin(f"{self.storage_url}/", relative)
-        if not token and "token=" in upload_url:
-            token = upload_url.split("token=", 1)[1].split("&", 1)[0]
+        storage_path = f"{bucket}/{couple_id}/{uuid4()}-{safe_name}"
+        ticket = self.storage.upload_ticket(storage_path)
         return {
-            "upload_url": upload_url,
-            "storage_path": f"{bucket}/{object_path}",
+            "upload_url": ticket["upload_url"],
+            "storage_path": storage_path,
             "bucket": bucket,
-            "token": token,
-            "expires_in_seconds": 900,
+            "token": ticket["token"],
+            "expires_in_seconds": ticket["expires_in_seconds"],
         }
 
     def _normalize_bucket_item(self, item: dict[str, Any], completion: dict[str, Any] | None) -> dict[str, Any]:
@@ -1836,17 +1658,17 @@ class SupabaseStore:
         items = self._get_many(
             "bucket_list_items",
             filters={
-                "couple_id": f"eq.{couple_id}",
-                "order": "created_at.desc",
-                "limit": str(limit),
-                "offset": str(offset),
+                "couple_id": couple_id,
             },
+            order="created_at.desc",
+            limit=limit,
+            offset=offset,
         )
         if not items:
             return []
         completions = self._get_many(
             "bucket_list_completions",
-            filters={"bucket_item_id": f"in.({','.join(item['id'] for item in items)})"},
+            filters={"bucket_item_id": In([item["id"] for item in items])},
         )
         by_item = {completion["bucket_item_id"]: completion for completion in completions}
         return [self._normalize_bucket_item(item, by_item.get(item["id"])) for item in items]
@@ -1892,7 +1714,7 @@ class SupabaseStore:
         allowed_from: set[str],
         conflict_messages: dict[str, str],
     ) -> dict[str, Any]:
-        item = self._get_one("bucket_list_items", filters={"id": f"eq.{item_id}"})
+        item = self._get_one("bucket_list_items", filters={"id": item_id})
         if item["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu hedefi düzenleyemezsin.")
         if item["status"] not in allowed_from:
@@ -1904,7 +1726,7 @@ class SupabaseStore:
         # J1: boş PATCH no-op.
         if not payload:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
-        item = self._get_one("bucket_list_items", filters={"id": f"eq.{item_id}"})
+        item = self._get_one("bucket_list_items", filters={"id": item_id})
         if item["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu hedefi düzenleyemezsin.")
         # B-014: merkezi whitelist (`_ALLOWED_BUCKET_UPDATE_FIELDS`) + required-key
@@ -1912,16 +1734,14 @@ class SupabaseStore:
         # type/title None ise "değiştirme". status alanı (state-machine) PATCH
         # yüzeyinden hariç.
         sanitized = {
-            k: v for k, v in payload.items()
-            if k in _ALLOWED_BUCKET_UPDATE_FIELDS
-            and not (k in _BUCKET_UPDATE_REQUIRED_FIELDS and v is None)
+            k: v
+            for k, v in payload.items()
+            if k in _ALLOWED_BUCKET_UPDATE_FIELDS and not (k in _BUCKET_UPDATE_REQUIRED_FIELDS and v is None)
         }
         if not sanitized:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
-        updated = self._patch_one(
-            "bucket_list_items", filters={"id": f"eq.{item_id}"}, payload=sanitized
-        )
-        completions = self._get_many("bucket_list_completions", filters={"bucket_item_id": f"eq.{item_id}"})
+        updated = self._patch_one("bucket_list_items", filters={"id": item_id}, payload=sanitized)
+        completions = self._get_many("bucket_list_completions", filters={"bucket_item_id": item_id})
         return self._normalize_bucket_item(updated, completions[0] if completions else None)
 
     def complete_bucket_item(self, user_id: str, item_id: str, proof_memory_id: str) -> dict[str, Any]:
@@ -1952,7 +1772,7 @@ class SupabaseStore:
                 "proof_memory_id": proof_memory_id,
             },
         )
-        updated = self._get_one("bucket_list_items", filters={"id": f"eq.{item_id}"})
+        updated = self._get_one("bucket_list_items", filters={"id": item_id})
         return self._normalize_bucket_item(updated, completion)
 
     def uncomplete_bucket_item(self, user_id: str, item_id: str) -> dict[str, Any]:
@@ -1969,15 +1789,10 @@ class SupabaseStore:
         # sıfırlayacak. Defansif olarak app-layer'dan da status='planned' set
         # ediyoruz — trigger henüz deploy edilmemişse senkron kalmamızı sağlar
         # (idempotent: trigger varsa zaten 'planned' olur).
-        self._request(
-            "DELETE",
-            self._table_url("bucket_list_completions"),
-            headers=self._service_headers(),
-            params={"bucket_item_id": f"eq.{item_id}"},
-        )
+        self._delete("bucket_list_completions", filters={"bucket_item_id": item_id})
         updated = self._patch_one(
             "bucket_list_items",
-            filters={"id": f"eq.{item_id}"},
+            filters={"id": item_id},
             payload={"status": "planned"},
         )
         return self._normalize_bucket_item(updated, None)
@@ -1994,12 +1809,10 @@ class SupabaseStore:
         )
         updated = self._patch_one(
             "bucket_list_items",
-            filters={"id": f"eq.{item_id}"},
+            filters={"id": item_id},
             payload={"status": "archived"},
         )
-        completions = self._get_many(
-            "bucket_list_completions", filters={"bucket_item_id": f"eq.{item_id}"}
-        )
+        completions = self._get_many("bucket_list_completions", filters={"bucket_item_id": item_id})
         return self._normalize_bucket_item(updated, completions[0] if completions else None)
 
     def unarchive_bucket_item(self, user_id: str, item_id: str) -> dict[str, Any]:
@@ -2014,21 +1827,16 @@ class SupabaseStore:
         )
         updated = self._patch_one(
             "bucket_list_items",
-            filters={"id": f"eq.{item_id}"},
+            filters={"id": item_id},
             payload={"status": "planned"},
         )
         return self._normalize_bucket_item(updated, None)
 
     def delete_bucket_item(self, user_id: str, item_id: str) -> None:
-        item = self._get_one("bucket_list_items", filters={"id": f"eq.{item_id}"})
+        item = self._get_one("bucket_list_items", filters={"id": item_id})
         if item["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu hedefi silemezsin.")
-        self._request(
-            "DELETE",
-            self._table_url("bucket_list_items"),
-            headers=self._service_headers(),
-            params={"id": f"eq.{item_id}"},
-        )
+        self._delete("bucket_list_items", filters={"id": item_id})
 
     def list_special_dates(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
@@ -2037,11 +1845,11 @@ class SupabaseStore:
         return self._get_many(
             "special_dates",
             filters={
-                "couple_id": f"eq.{couple_id}",
-                "order": "event_date.asc",
-                "limit": str(limit),
-                "offset": str(offset),
+                "couple_id": couple_id,
             },
+            order="event_date.asc",
+            limit=limit,
+            offset=offset,
         )
 
     def create_special_date(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2055,7 +1863,7 @@ class SupabaseStore:
         if not payload:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
         couple_id = self.get_active_couple_id(user_id)
-        sd = self._get_one("special_dates", filters={"id": f"eq.{date_id}"})
+        sd = self._get_one("special_dates", filters={"id": date_id})
         if sd["couple_id"] != couple_id:
             raise HTTPException(status_code=404, detail="Özel gün bulunamadı.")
         # B2 store-level cross-field validation: sadece event_date değişiyorsa
@@ -2064,16 +1872,13 @@ class SupabaseStore:
         raw_event_date = payload.get("event_date")
         if raw_event_date is None:
             effective_event_date = (
-                date.fromisoformat(sd["event_date"]) if isinstance(sd["event_date"], str) else sd["event_date"]
+                as_date(sd["event_date"])
             )
         else:
             effective_event_date = (
-                raw_event_date if isinstance(raw_event_date, date) else date.fromisoformat(raw_event_date)
+                as_date(raw_event_date)
             )
-        if (
-            effective_category in ("anniversary", "birthday")
-            and effective_event_date > date.today()
-        ):
+        if effective_category in ("anniversary", "birthday") and effective_event_date > date.today():
             raise HTTPException(
                 status_code=400,
                 detail="Yıl dönümü ve doğum günü tarihi gelecekte olamaz.",
@@ -2083,25 +1888,18 @@ class SupabaseStore:
         sanitized = {k: v for k, v in payload.items() if k in _allowed_keys and v is not None}
         if not sanitized:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
-        return self._patch_one("special_dates", filters={"id": f"eq.{date_id}"}, payload=sanitized)
+        return self._patch_one("special_dates", filters={"id": date_id}, payload=sanitized)
 
     def delete_special_date(self, user_id: str, date_id: str) -> None:
         couple_id = self.get_active_couple_id(user_id)
-        sd = self._get_one("special_dates", filters={"id": f"eq.{date_id}"})
+        sd = self._get_one("special_dates", filters={"id": date_id})
         if sd["couple_id"] != couple_id:
             raise HTTPException(status_code=404, detail="Özel gün bulunamadı.")
-        self._request(
-            "DELETE",
-            self._table_url("special_dates"),
-            headers=self._service_headers(),
-            params={"id": f"eq.{date_id}"},
-        )
+        self._delete("special_dates", filters={"id": date_id})
 
-    def _normalize_capsule(
-        self, capsule: dict[str, Any], *, viewer_id: str, include_payload: bool
-    ) -> dict[str, Any]:
+    def _normalize_capsule(self, capsule: dict[str, Any], *, viewer_id: str, include_payload: bool) -> dict[str, Any]:
         status = capsule["status"]
-        if status == "locked" and datetime.fromisoformat(capsule["open_at"].replace("Z", "+00:00")) <= utcnow():
+        if status == "locked" and as_datetime(capsule["open_at"]) <= utcnow():
             status = "available"
         # Kontrat karar 1: kapsül kilitliyken oluşturan dışındaki üyeye `title`
         # ağ seviyesinde de None döner. InMemoryStore._capsule_view paritesi.
@@ -2130,12 +1928,11 @@ class SupabaseStore:
         body = payload["payload"]
         # Kontrat karar 2-3: gelen `open_at` (gün) oluşturanın tz'sinde 00:00 alınıp
         # UTC'ye çevrilir; min-date kontrolü (en erken yarın) burada uygulanır.
-        # SupabaseStore `open_at`'i ISO string olarak saklar (timestamptz kolonu).
         creator = self.get_profile(user_id)
         open_at = normalize_capsule_open_at(payload["open_at"], creator.get("timezone"))
         db_row = {k: v for k, v in payload.items() if k != "payload"}
         db_row["encrypted_payload"] = body
-        db_row["open_at"] = open_at.isoformat()
+        db_row["open_at"] = open_at
         capsule = self._insert_one(
             "future_capsules",
             {
@@ -2166,40 +1963,35 @@ class SupabaseStore:
         capsules = self._get_many(
             "future_capsules",
             filters={
-                "couple_id": f"eq.{couple_id}",
-                "order": "open_at.asc",
-                "limit": str(limit),
-                "offset": str(offset),
+                "couple_id": couple_id,
             },
+            order="open_at.asc",
+            limit=limit,
+            offset=offset,
         )
-        return [
-            self._normalize_capsule(capsule, viewer_id=user_id, include_payload=False)
-            for capsule in capsules
-        ]
+        return [self._normalize_capsule(capsule, viewer_id=user_id, include_payload=False) for capsule in capsules]
 
     def unlock_future_capsule(self, user_id: str, capsule_id: str) -> dict[str, Any]:
-        capsule = self._get_one("future_capsules", filters={"id": f"eq.{capsule_id}"})
+        capsule = self._get_one("future_capsules", filters={"id": capsule_id})
         if capsule["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu kapsülü açamazsın.")
-        if datetime.fromisoformat(capsule["open_at"].replace("Z", "+00:00")) > utcnow():
+        if as_datetime(capsule["open_at"]) > utcnow():
             raise HTTPException(status_code=400, detail="Kapsül henüz açılmaya hazır değil.")
         # İdempotent: zaten açılmışsa mevcut satırı dön (opened_at korunur).
         if capsule.get("status") == "opened":
             return self._normalize_capsule(capsule, viewer_id=user_id, include_payload=True)
         updated = self._patch_one(
             "future_capsules",
-            filters={"id": f"eq.{capsule_id}"},
-            payload={"status": "opened", "opened_at": utcnow().isoformat()},
+            filters={"id": capsule_id},
+            payload={"status": "opened", "opened_at": utcnow()},
         )
         return self._normalize_capsule(updated, viewer_id=user_id, include_payload=True)
 
-    def _assert_capsule_locked_for_mutation(
-        self, capsule: dict[str, Any], *, viewer_id: str, action: str
-    ) -> None:
+    def _assert_capsule_locked_for_mutation(self, capsule: dict[str, Any], *, viewer_id: str, action: str) -> None:
         """Kontrat karar 5 — InMemoryStore parite. open_at <= now() ise locked
         status DB'de kalsa bile "available" sayılır (normalize akışıyla uyumlu).
         Kontrat sırası: önce durum (açılmış/hazır → 409), sonra oluşturan (403)."""
-        open_at = datetime.fromisoformat(capsule["open_at"].replace("Z", "+00:00"))
+        open_at = as_datetime(capsule["open_at"])
         effective_locked = capsule.get("status") == "locked" and open_at > utcnow()
         if not effective_locked:
             if action == "update":
@@ -2214,22 +2006,18 @@ class SupabaseStore:
                 detail = "Bu kapsülü yalnızca oluşturan silebilir."
             raise HTTPException(status_code=403, detail=detail)
 
-    def update_future_capsule(
-        self, user_id: str, capsule_id: str, payload: dict[str, Any]
-    ) -> dict[str, Any]:
+    def update_future_capsule(self, user_id: str, capsule_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Kontrat karar 5 — Locked kapsülün title / open_at / media_path düzenlemesi
         (yalnızca oluşturan)."""
         if not payload:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
-        capsule = self._get_one("future_capsules", filters={"id": f"eq.{capsule_id}"})
+        capsule = self._get_one("future_capsules", filters={"id": capsule_id})
         if capsule["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu kapsülü düzenleyemezsin.")
         self._assert_capsule_locked_for_mutation(capsule, viewer_id=user_id, action="update")
 
         if "media_path" in payload:
-            ensure_couple_storage_path(
-                payload["media_path"], bucket="capsules", couple_id=capsule["couple_id"]
-            )
+            ensure_couple_storage_path(payload["media_path"], bucket="capsules", couple_id=capsule["couple_id"])
         _allowed_keys = {"title", "open_at", "media_path"}
         creator = self.get_profile(user_id)
         sanitized: dict[str, Any] = {}
@@ -2241,31 +2029,24 @@ class SupabaseStore:
             if key == "open_at":
                 # Kontrat karar 2-3: yeni gün de oluşturanın tz'sinde 00:00 → UTC,
                 # "en erken yarın" min-date kontrolüne tabi. ISO string saklanır.
-                sanitized[key] = normalize_capsule_open_at(value, creator.get("timezone")).isoformat()
+                sanitized[key] = normalize_capsule_open_at(value, creator.get("timezone"))
                 continue
             sanitized[key] = value
         if not sanitized:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
-        updated = self._patch_one(
-            "future_capsules", filters={"id": f"eq.{capsule_id}"}, payload=sanitized
-        )
+        updated = self._patch_one("future_capsules", filters={"id": capsule_id}, payload=sanitized)
         return self._normalize_capsule(updated, viewer_id=user_id, include_payload=False)
 
     def delete_future_capsule(self, user_id: str, capsule_id: str) -> None:
         """Kontrat karar 5 — Locked kapsülü yalnızca oluşturan siler. Storage
         media_path varsa best-effort cleanup; storage hatası DB silmeyi
         engellemez (DB-first tutarlılık)."""
-        capsule = self._get_one("future_capsules", filters={"id": f"eq.{capsule_id}"})
+        capsule = self._get_one("future_capsules", filters={"id": capsule_id})
         if capsule["couple_id"] != self.get_active_couple_id(user_id):
             raise HTTPException(status_code=403, detail="Bu kapsülü silemezsin.")
         self._assert_capsule_locked_for_mutation(capsule, viewer_id=user_id, action="delete")
         media_path = capsule.get("media_path")
-        self._request(
-            "DELETE",
-            self._table_url("future_capsules"),
-            headers=self._service_headers(),
-            params={"id": f"eq.{capsule_id}"},
-        )
+        self._delete("future_capsules", filters={"id": capsule_id})
         if media_path:
             self._delete_storage_object(media_path)
 
@@ -2274,28 +2055,28 @@ class SupabaseStore:
         partner_ids = [member["id"] for member in couple["members"] if member["id"] != user_id]
         if not partner_ids:
             raise HTTPException(status_code=400, detail="Dürtmek için partnerin gerekli.")
-        minute_threshold_iso = (utcnow() - timedelta(minutes=1)).isoformat()
+        minute_threshold = utcnow() - timedelta(minutes=1)
         sender_recent = self._get_many(
             "notifications_log",
             filters={
-                "couple_id": f"eq.{couple['id']}",
-                "recipient_profile_id": f"eq.{partner_ids[0]}",
-                "type": "eq.think_of_you",
-                "created_at": f"gte.{minute_threshold_iso}",
-                "order": "created_at.desc",
-                "limit": str(NUDGE_PER_SENDER_PER_MINUTE_CAP),
+                "couple_id": couple["id"],
+                "recipient_profile_id": partner_ids[0],
+                "type": "think_of_you",
+                "created_at": Gte(minute_threshold),
             },
+            order="created_at.desc",
+            limit=NUDGE_PER_SENDER_PER_MINUTE_CAP,
             select="id",
         )
         couple_recent = self._get_many(
             "notifications_log",
             filters={
-                "couple_id": f"eq.{couple['id']}",
-                "type": "eq.think_of_you",
-                "created_at": f"gte.{minute_threshold_iso}",
-                "order": "created_at.desc",
-                "limit": str(NUDGE_PER_COUPLE_PER_MINUTE_CAP),
+                "couple_id": couple["id"],
+                "type": "think_of_you",
+                "created_at": Gte(minute_threshold),
             },
+            order="created_at.desc",
+            limit=NUDGE_PER_COUPLE_PER_MINUTE_CAP,
             select="id",
         )
         if (
@@ -2306,15 +2087,15 @@ class SupabaseStore:
         # B-026: 24 saatlik couple başına dürtme tavanı. count exact endpoint
         # yerine PostgREST Range header'ı kullanılır; düşük trafikte tek round-trip
         # idiomatic kalıyor.
-        daily_threshold_iso = (utcnow() - timedelta(hours=24)).isoformat()
+        daily_threshold = utcnow() - timedelta(hours=24)
         daily = self._get_many(
             "notifications_log",
             filters={
-                "couple_id": f"eq.{couple['id']}",
-                "type": "eq.think_of_you",
-                "created_at": f"gte.{daily_threshold_iso}",
-                "limit": str(NUDGE_DAILY_CAP_PER_COUPLE),
+                "couple_id": couple["id"],
+                "type": "think_of_you",
+                "created_at": Gte(daily_threshold),
             },
+            limit=NUDGE_DAILY_CAP_PER_COUPLE,
             select="id",
         )
         if len(daily) >= NUDGE_DAILY_CAP_PER_COUPLE:
@@ -2345,7 +2126,7 @@ class SupabaseStore:
     def get_user_push_tokens(self, user_id: str) -> list[str]:
         devices = self._get_many(
             "device_tokens",
-            filters={"profile_id": f"eq.{user_id}"},
+            filters={"profile_id": user_id},
             select="token",
         )
         return [device["token"] for device in devices]
@@ -2354,22 +2135,16 @@ class SupabaseStore:
         # Expo DeviceNotRegistered vb. kalıcı hata dönen token'ı sil. token text
         # alanı eq.{} filtresine girer; S-001 defansif kaçışla güvenli kıl.
         safe_token = _safe_eq_value(token)
-        self._request(
-            "DELETE",
-            self._table_url("device_tokens"),
-            headers=self._service_headers(),
-            params={"token": f"eq.{safe_token}"},
-            allow_404=True,
-        )
+        self._delete("device_tokens", filters={"token": safe_token})
 
     def list_pending_notifications(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._get_many(
             "notifications_log",
             filters={
-                "delivered_at": "is.null",
-                "order": "created_at.asc",
-                "limit": str(limit),
+                "delivered_at": IsNull,
             },
+            order="created_at.asc",
+            limit=limit,
         )
 
     def claim_notification(self, notification_id: str) -> bool:
@@ -2380,17 +2155,11 @@ class SupabaseStore:
         göndermesini engeller (çift push koruması).
         """
         safe_id = _safe_eq_value(notification_id)
-        rows = self._request(
-            "PATCH",
-            self._table_url("notifications_log"),
-            headers=self._service_headers(prefer="return=representation"),
-            params={
-                "select": "id",
-                "id": f"eq.{safe_id}",
-                "delivered_at": "is.null",
-            },
-            json={"delivered_at": utcnow().isoformat()},
-            allow_404=True,
+        rows = self._update(
+            "notifications_log",
+            filters={"id": safe_id, "delivered_at": IsNull},
+            payload={"delivered_at": utcnow()},
+            select="id",
         )
         if not rows:
             return False
@@ -2402,27 +2171,13 @@ class SupabaseStore:
         # Best-effort: bildirim cascade ile silinmiş olabilir (örn. ilişkili
         # memory/couple). allow_404 ile dispatch patlamasın.
         safe_id = _safe_eq_value(notification_id)
-        self._request(
-            "PATCH",
-            self._table_url("notifications_log"),
-            headers=self._service_headers(prefer="return=minimal"),
-            params={"id": f"eq.{safe_id}"},
-            json={"delivered_at": utcnow().isoformat()},
-            allow_404=True,
-        )
+        self._update("notifications_log", filters={"id": safe_id}, payload={"delivered_at": utcnow()})
 
     def unmark_notification_delivered(self, notification_id: str) -> None:
         # Claim geri alma: geçici push hatasında bildirim yeniden pending'e döner.
         # Best-effort — kayıt silinmişse sessizce geç.
         safe_id = _safe_eq_value(notification_id)
-        self._request(
-            "PATCH",
-            self._table_url("notifications_log"),
-            headers=self._service_headers(prefer="return=minimal"),
-            params={"id": f"eq.{safe_id}"},
-            json={"delivered_at": None},
-            allow_404=True,
-        )
+        self._update("notifications_log", filters={"id": safe_id}, payload={"delivered_at": None})
 
     def build_dashboard(self, user_id: str) -> dict[str, Any]:
         try:
@@ -2433,12 +2188,12 @@ class SupabaseStore:
             rows = self._get_many(
                 "memories",
                 filters={
-                    "owner_profile_id": f"eq.{user_id}",
-                    "couple_id": "is.null",
-                    "order": "happened_at.desc",
-                    "limit": "1",
-                    "offset": "0",
+                    "owner_profile_id": user_id,
+                    "couple_id": IsNull,
                 },
+                order="happened_at.desc",
+                limit=1,
+                offset=0,
             )
             return {
                 "couple_id": None,
@@ -2450,13 +2205,14 @@ class SupabaseStore:
         couple_id = couple["id"]
         relationship_counter = None
         if couple.get("relationship_start_date"):
-            start_date = date.fromisoformat(couple["relationship_start_date"])
+            start_date = as_date(couple["relationship_start_date"])
             # B-033 + yıl/ay/gün ayrıştırması: ortak helper, InMemoryStore ile aynı.
             relationship_counter = build_relationship_counter(start_date, utcnow())
 
         special_dates = self._get_many(
             "special_dates",
-            filters={"couple_id": f"eq.{couple_id}", "order": "event_date.asc"},
+            filters={"couple_id": couple_id},
+            order="event_date.asc",
         )
         today = date.today()
         next_countdowns: list[CountdownCard] = []
@@ -2464,7 +2220,7 @@ class SupabaseStore:
             normalized = {
                 "title": item["title"],
                 "category": item["category"],
-                "event_date": date.fromisoformat(item["event_date"]),
+                "event_date": as_date(item["event_date"]),
             }
             payload = compute_countdown(normalized, today)
             if payload is None:
@@ -2474,15 +2230,17 @@ class SupabaseStore:
         rows = self._get_many(
             "memories",
             filters={
-                "couple_id": f"eq.{couple_id}",
-                "order": "happened_at.desc",
-                "limit": "1",
-                "offset": "0",
+                "couple_id": couple_id,
             },
+            order="happened_at.desc",
+            limit=1,
+            offset=0,
         )
         notifications = self._get_many(
             "notifications_log",
-            filters={"recipient_profile_id": f"eq.{user_id}", "order": "created_at.desc", "limit": "5"},
+            filters={"recipient_profile_id": user_id},
+            order="created_at.desc",
+            limit=5,
         )
         return {
             "couple_id": couple_id,
