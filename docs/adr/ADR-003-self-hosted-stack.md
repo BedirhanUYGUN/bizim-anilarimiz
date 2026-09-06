@@ -70,8 +70,8 @@ Supabase Auth yerine kendi akışımız: kayıt, giriş, token yenileme, çıkı
 şifre sıfırlama, e-posta doğrulama, şifre değiştirme.
 
 - Parolalar **bcrypt** ile özetlenir. Supabase Auth da bcrypt kullanıyordu;
-  bu sayede veri göçünde mevcut özetler taşınabilir ve kullanıcılar aynı
-  şifreyle girer.
+  yani özetler taşınabilir olsaydı kullanıcılar aynı şifreyle girerdi. Pratikte
+  özetlere erişilemedi (aşağıdaki sahiplenme bölümü).
 - **Access token**: kısa ömürlü HS256 JWT, sunucuda durum tutmaz.
 - **Refresh token**: uzun ömürlü rastgele dize, veritabanında yalnızca SHA-256
   özeti saklanır, her kullanımda döndürülür (rotation).
@@ -157,9 +157,12 @@ birbirinin reposunu bilmek zorunda kalmıyor.
 ## Doğrulama
 
 - Baseline şema ↔ türetilen şema: 251 nesnede fark yok.
-- 434 backend testi geçiyor; 31'i gerçek PostgreSQL'e karşı koşuyor ve
+- 449 backend testi geçiyor; 38'i gerçek PostgreSQL'e karşı koşuyor ve
   bunlardan biri `InMemoryStore` ile `DatabaseStore`un aynı senaryoda aynı
   gözlemlenebilir sonucu ürettiğini doğruluyor.
+- Göç betiği gerçek Supabase verisiyle yerel bir veritabanına koşuldu:
+  13 tabloda satır sayıları eşit, 5 medya dosyasının SHA-256'sı birebir aynı,
+  taşınan çift ve anıları uygulamada doğru açıldı.
 - Mobil: lint, tsc, 18 test, expo-doctor 18/18, Android + iOS bundle export.
 - Üretim yığını sunucuda ayağa kaldırıldı; kayıt → oturum → imzalı yükleme →
   anı → imzalı indirme → hesap silme zinciri uçtan uca çalıştı, biletsiz
