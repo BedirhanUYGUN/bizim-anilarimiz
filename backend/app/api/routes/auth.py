@@ -22,6 +22,9 @@ from app.api.rate_limit import limiter
 from app.core.config import get_settings
 from app.schemas.profile import (
     ChangePasswordRequest,
+    ClaimByDeviceRequest,
+    ClaimChallengeResponse,
+    ClaimCompleteRequest,
     ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
@@ -50,6 +53,10 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 _VERIFY_EMAIL = "verify_email"
 _PASSWORD_RESET = "password_reset"
+_ACCOUNT_CLAIM = "account_claim"
+
+#: Sahiplenme jetonu kisa omurludur: kullanici zaten ekranin karsisinda.
+_CLAIM_TTL_MINUTES = 15
 
 #: Kayıtlı olmayan e-posta için de aynı yanıt döner; istemci ayrım yapamaz.
 _GENERIC_RESET_MESSAGE = (
@@ -379,5 +386,103 @@ async def current_session(
         if not settings.auth_dev_fallback_enabled:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Oturum geçersiz.")
         user = {"id": user_id, "email": None, "email_verified_at": None}
+    session, _ = _issue_session(store, user, user_agent=user_agent)
+    return session
+
+
+# ---------------------------------------------------------------------------
+# Tasinan hesaplarin tek seferlik sahiplenilmesi
+#
+# Supabase'den tasinan hesaplarin parola ozetleri getirilemedi. Bu iki uc,
+# kullanicinin zaten oturum acmis oldugu cihazi tanir ve ona bir kez yeni
+# parola belirletir. Uc, yalnizca `password_set_at is null` olan hesaplar icin
+# calisir; herkes parolasini belirledikten sonra dogal olarak kapanir.
+# ---------------------------------------------------------------------------
+
+
+def _mask_email(email: str | None) -> str:
+    if not email or "@" not in email:
+        return "(e-posta yok)"
+    local, _, domain = email.partition("@")
+    head = local[:2] if len(local) > 2 else local[:1]
+    return f"{head}{'*' * max(len(local) - len(head), 1)}@{domain}"
+
+
+@router.post("/claim/device", response_model=ClaimChallengeResponse)
+@limiter.limit("10/hour")
+async def claim_by_device(
+    request: Request,
+    payload: ClaimByDeviceRequest,
+    store: StoreProtocol = Depends(get_data_store),
+) -> ClaimChallengeResponse:
+    """Cihazı tanı ve sahiplenme jetonu ver.
+
+    Cihazın bildirim jetonunun bu hesaba kayıtlı olması, kullanıcının o cihazda
+    oturum açmış olduğunun kanıtıdır. Jeton yüksek entropili ve cihaza özeldir.
+    """
+    user = store.get_user_by_device_token(payload.device_token)
+    # Tanınmayan cihaz ile parolası zaten belirlenmiş hesap aynı yanıtı alır:
+    # bu uç, "bu cihaz hangi hesaba ait" sorusunun cevabını sızdırmamalı.
+    if user is None or user.get("password_set_at") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Bu cihazda taşınmayı bekleyen bir hesap bulunamadı.",
+        )
+    if user.get("disabled_at") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Bu hesap devre dışı bırakılmış."
+        )
+
+    raw_token = generate_opaque_token()
+    store.create_email_token(
+        str(user["id"]),
+        _ACCOUNT_CLAIM,
+        hash_opaque_token(raw_token),
+        utcnow() + timedelta(minutes=_CLAIM_TTL_MINUTES),
+    )
+    profile = store.get_profile(str(user["id"]))
+    return ClaimChallengeResponse(
+        claim_token=raw_token,
+        masked_email=_mask_email(user.get("email")),
+        full_name=profile.get("full_name"),
+        expires_in=_CLAIM_TTL_MINUTES * 60,
+    )
+
+
+@router.post("/claim/complete", response_model=SessionResponse)
+@limiter.limit("10/hour")
+async def claim_complete(
+    request: Request,
+    payload: ClaimCompleteRequest,
+    user_agent: str | None = Header(default=None),
+    store: StoreProtocol = Depends(get_data_store),
+) -> SessionResponse:
+    """Yeni parolayı kaydet ve kullanıcıyı doğrudan içeri al."""
+    record = store.consume_email_token(hash_opaque_token(payload.claim_token), _ACCOUNT_CLAIM)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bu ekranın süresi doldu. Uygulamayı kapatıp yeniden dene.",
+        )
+    user = store.get_user_by_id(str(record["user_id"]))
+    if user is None or user.get("password_set_at") is not None:
+        # Araya başka bir sahiplenme girmişse ikincisi kabul edilmez.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu hesabın şifresi zaten belirlenmiş. Giriş ekranından devam et.",
+        )
+
+    password_hash = await run_in_threadpool(hash_password, payload.password)
+    now = utcnow()
+    user = store.update_user(
+        str(user["id"]),
+        {
+            "password_hash": password_hash,
+            "password_set_at": now,
+            # Hesap zaten Supabase'de doğrulanmıştı ve cihaz sahipliği kanıtlandı.
+            "email_verified_at": user.get("email_verified_at") or now,
+            "last_login_at": now,
+        },
+    )
     session, _ = _issue_session(store, user, user_agent=user_agent)
     return session

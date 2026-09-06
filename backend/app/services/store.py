@@ -310,6 +310,15 @@ class StoreProtocol(Protocol):
 
     def update_user(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
+    def get_user_by_device_token(self, device_token: str) -> dict[str, Any] | None:
+        """Cihazın kayıtlı bildirim jetonundan hesabı bul.
+
+        Yalnızca hesap sahiplenme akışında kullanılır: cihazın bu hesaba daha
+        önce kaydedilmiş olması, kullanıcının o cihazda oturum açmış olduğunun
+        kanıtıdır.
+        """
+        ...
+
     def create_refresh_token(
         self,
         user_id: str,
@@ -499,6 +508,7 @@ class InMemoryStore:
             "email_verified_at": None,
             "disabled_at": None,
             "last_login_at": None,
+            "password_set_at": now,
             "created_at": now,
             "updated_at": now,
         }
@@ -515,6 +525,12 @@ class InMemoryStore:
     def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
         user = self.users.get(user_id)
         return dict(user) if user else None
+
+    def get_user_by_device_token(self, device_token: str) -> dict[str, Any] | None:
+        for owner_id, devices in self.devices.items():
+            if any(entry["token"] == device_token for entry in devices):
+                return self.get_user_by_id(owner_id)
+        return None
 
     def update_user(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         user = self.users.get(user_id)

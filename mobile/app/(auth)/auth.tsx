@@ -187,15 +187,29 @@ export default function AuthScreen() {
           />
 
           {mode === "signIn" ? (
-            <Pressable
-              onPress={() => router.push("/(auth)/forgot-password")}
-              style={styles.forgotLink}
-              accessibilityRole="link"
-              accessibilityLabel="Şifremi unuttum"
-              accessibilityHint="Şifre sıfırlama ekranına gider"
-            >
-              <Text style={styles.forgotLabel}>Şifremi unuttum</Text>
-            </Pressable>
+            <>
+              <Pressable
+                onPress={() => router.push("/(auth)/forgot-password")}
+                style={styles.forgotLink}
+                accessibilityRole="link"
+                accessibilityLabel="Şifremi unuttum"
+                accessibilityHint="Şifre sıfırlama ekranına gider"
+              >
+                <Text style={styles.forgotLabel}>Şifremi unuttum</Text>
+              </Pressable>
+              {/* Sunucu değişikliği sonrası taşınan hesaplar için tek seferlik
+                  yol. Cihaz tanınmazsa ekran kullanıcıyı e-posta akışına
+                  yönlendirir, bu yüzden herkese görünmesi sakıncalı değil. */}
+              <Pressable
+                onPress={() => router.push("/(auth)/claim-account")}
+                style={styles.forgotLink}
+                accessibilityRole="link"
+                accessibilityLabel="Daha önce hesabım vardı, giremiyorum"
+                accessibilityHint="Taşınan hesabı bu cihazdan geri getirme ekranına gider"
+              >
+                <Text style={styles.forgotLabel}>Daha önce hesabım vardı, giremiyorum</Text>
+              </Pressable>
+            </>
           ) : null}
 
           {isBooting || submitting ? <SkeletonLoader variant="text" /> : null}

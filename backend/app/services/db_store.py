@@ -302,6 +302,20 @@ class DatabaseStore:
     def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
         return self._find_one("users", filters={"id": user_id})
 
+    def get_user_by_device_token(self, device_token: str) -> dict[str, Any] | None:
+        """Cihazın kayıtlı bildirim jetonundan hesabı bul.
+
+        Cihazın bu hesaba daha önce kaydedilmiş olması, kullanıcının o cihazda
+        oturum açmış olduğunun kanıtıdır; hesap sahiplenme akışı buna dayanır.
+        """
+        return self.db.fetch_one(
+            sql.SQL(
+                "select u.* from device_tokens d join users u on u.id = d.profile_id "
+                "where d.token = %s limit 1"
+            ),
+            [device_token],
+        )
+
     def update_user(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # updated_at trigger tarafından yazılır.
         return self._patch_one("users", filters={"id": user_id}, payload=payload)

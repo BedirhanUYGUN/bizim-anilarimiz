@@ -609,6 +609,46 @@ def test_account_deletion_removes_everything(store) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Taşınan hesapların sahiplenilmesi
+# ---------------------------------------------------------------------------
+
+
+def test_new_accounts_count_as_password_set(store) -> None:
+    """Normal kayıtta `password_set_at` doldurulur — sahiplenme yolu kapalıdır."""
+    user_id = _make_user(store, "yeni")
+    assert store.get_user_by_id(user_id)["password_set_at"] is not None
+
+
+def test_migrated_account_is_found_by_device_token(store) -> None:
+    user_id = _make_user(store, "tasinan")
+    # Göç betiğinin ürettiği duruma getir.
+    store.update_user(user_id, {"password_set_at": None})
+    token = "ExponentPushToken[abcdefghijklmnopqrst]"
+    store.register_device(user_id, {"token": token, "platform": "android"})
+
+    found = store.get_user_by_device_token(token)
+    assert found is not None
+    assert str(found["id"]) == user_id
+    assert found["password_set_at"] is None
+
+    assert store.get_user_by_device_token("ExponentPushToken[zzzzzzzzzzzzzzzzzzzz]") is None
+
+
+def test_claim_token_purpose_is_supported_by_the_schema(store) -> None:
+    """`account_claim` enum değeri migration 0002 ile geldi; gerçekten yazılabilmeli."""
+    user_id = _make_user(store, "sahiplenme")
+    store.create_email_token(
+        user_id, "account_claim", hash_opaque_token("sahiplen"), utcnow() + timedelta(minutes=15)
+    )
+    assert store.consume_email_token(hash_opaque_token("sahiplen"), "account_claim") is not None
+    # Amaç ayrımı veritabanı seviyesinde de korunur.
+    store.create_email_token(
+        user_id, "password_reset", hash_opaque_token("sifirla"), utcnow() + timedelta(minutes=15)
+    )
+    assert store.consume_email_token(hash_opaque_token("sifirla"), "account_claim") is None
+
+
+# ---------------------------------------------------------------------------
 # Bakım işleri
 # ---------------------------------------------------------------------------
 

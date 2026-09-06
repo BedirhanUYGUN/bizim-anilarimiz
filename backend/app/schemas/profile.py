@@ -53,6 +53,30 @@ class ChangePasswordRequest(APIModel):
     new_password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=72)
 
 
+class ClaimByDeviceRequest(APIModel):
+    """Cihazın kayıtlı bildirim jetonuyla hesap sahiplenme talebi."""
+
+    device_token: str = Field(min_length=10, max_length=500)
+
+
+class ClaimChallengeResponse(APIModel):
+    """Sahiplenme ekranının gösterdiği bilgi.
+
+    E-posta maskelenir: cihaz kaydı kullanıcının kim olduğunu kanıtlar ama
+    yanıt yine de tam adresi ekrana basmaz.
+    """
+
+    claim_token: str
+    masked_email: str
+    full_name: str | None = None
+    expires_in: int
+
+
+class ClaimCompleteRequest(APIModel):
+    claim_token: str = Field(min_length=1, max_length=512)
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=72)
+
+
 class SessionResponse(APIModel):
     """Giriş / kayıt / yenileme yanıtı.
 

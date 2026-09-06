@@ -83,6 +83,34 @@ Supabase Auth yerine kendi akışımız: kayıt, giriş, token yenileme, çıkı
   e-posta için aynı yanıtı verir; kullanıcı yoksa bile parola doğrulaması
   çalıştırılır (yanıt süresi bilgi sızdırmasın).
 
+### Taşınan hesapların sahiplenilmesi
+
+Parola özetleri Supabase'den getirilemedi: `auth.users` PostgREST'e açık değil
+ve Management API token'ı geçersiz. Taşınan hesaplar bu yüzden
+`password_set_at = NULL` ile gelir — "parola kullanıcı tarafından hiç
+belirlenmedi" demektir.
+
+Kullanıcı, uygulamayı zaten kurduğu cihazda tanınır: cihazın bildirim jetonu
+`device_tokens` tablosunda o hesaba kayıtlıdır ve bu, kullanıcının o cihazda
+oturum açmış olduğunun kanıtıdır. `/auth/claim/device` bu jetonu tanıyıp kısa
+ömürlü bir sahiplenme jetonu verir, `/auth/claim/complete` yeni parolayı
+kaydedip **doğrudan oturum açar** — kullanıcı ayrıca giriş yapmaz.
+
+Yol bilinçli olarak dar tutuldu:
+
+- Yalnızca `password_set_at is null` olan hesaplar için açılır. Sıradan bir
+  hesap, cihazı tanınsa bile sahiplenilemez; aksi halde bu uç, kayıtlı cihazı
+  olan herkes için parola sıfırlama yolu olurdu.
+- Sahiplenme jetonu 15 dakika yaşar ve tek kullanımlıktır.
+- Kullanıcı parolasını belirledikten sonra yol o hesap için kendiliğinden
+  kapanır; herkes taşındığında uç pratikte ölür.
+- Cihaz tanınmazsa (uygulama yeniden kurulmuş, bildirim izni kapalı) ekran
+  kullanıcıyı e-posta ile şifre sıfırlamaya yönlendirir.
+
+Değerlendirilip **reddedilen** seçenek: yalnızca e-posta adresini yazmanın
+yeterli olması. Kullanıcı deneyimi en kısası olurdu ama adresi bilen herkesin
+hesabı ele geçirmesi anlamına gelirdi.
+
 ### Dosya deposu
 
 `{STORAGE_ROOT}/{bucket}/{couple_id}/{uuid}-dosya.ext` düzeninde disk.
@@ -120,8 +148,9 @@ birbirinin reposunu bilmek zorunda kalmıyor.
 **Kabul edilen bedel**
 - Yedekleme, güncelleme ve izleme artık bizim işimiz. Deploy betiği her
   yayından önce veritabanı yedeği alıyor ve başarısızlıkta geri dönüyor.
-- Mevcut mobil kurulumların oturumu bir kez geçersiz kalır: kimlik sağlayıcısı
-  değişti. Parola özetleri taşındığı için kullanıcı aynı şifreyle girer.
+- Mevcut mobil kurulumların oturumu bir kez geçersiz kalır ve kullanıcılar bir
+  kez yeni parola belirler (yukarıdaki sahiplenme akışı). Kimlik sağlayıcısı
+  değiştiği için bu kaçınılmazdı.
 - Medya için VPS diski (şu an 25 GB boş). Depolama katmanı dar bir arayüzün
   arkasında; S3 uyumlu bir arka uca geçiş tek implementasyon değişikliği.
 

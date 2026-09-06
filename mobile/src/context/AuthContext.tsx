@@ -3,6 +3,7 @@ import * as Linking from "expo-linking";
 
 import { api, apiAuth, ApiError } from "../api/client";
 import { getExpoPushToken } from "../lib/notifications";
+import type { ClaimChallenge } from "../types/api";
 import {
   clearSession,
   isExpiringSoon,
@@ -43,6 +44,13 @@ export type AuthContextValue = {
   changePassword(currentPassword: string, newPassword: string): Promise<void>;
   /** Sıfırlama bağlantısındaki token ile yeni şifre belirler. */
   completePasswordReset(token: string, newPassword: string): Promise<void>;
+  /**
+   * Taşınan bir hesap bu cihazda tanınıyor mu? Tanınıyorsa sahiplenme ekranının
+   * ihtiyaç duyduğu bilgiyi döndürür, tanınmıyorsa null.
+   */
+  findClaimableAccount(): Promise<ClaimChallenge | null>;
+  /** Sahiplenmeyi tamamla: yeni şifreyi kaydet ve doğrudan oturum aç. */
+  completeAccountClaim(claimToken: string, password: string): Promise<void>;
   signOut(): Promise<void>;
 };
 
@@ -297,6 +305,37 @@ export function AuthProvider({ children }: PropsWithChildren) {
     apiAuth.markReady();
   }
 
+  async function findClaimableAccount(): Promise<ClaimChallenge | null> {
+    setError(null);
+    const pushToken = await getExpoPushToken();
+    if (!pushToken) {
+      // Bildirim izni yok ya da cihaz jeton üretemiyor: bu yol kapalı,
+      // kullanıcı şifre sıfırlama ile devam eder.
+      return null;
+    }
+    try {
+      return await api.claimByDevice(pushToken);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return null;
+      }
+      const friendly = friendlyError(err);
+      setError(friendly);
+      throw new Error(friendly);
+    }
+  }
+
+  async function completeAccountClaim(claimToken: string, password: string) {
+    setError(null);
+    try {
+      await adoptSession(await api.claimComplete(claimToken, password));
+    } catch (err) {
+      const friendly = friendlyError(err);
+      setError(friendly);
+      throw new Error(friendly);
+    }
+  }
+
   async function signOut() {
     setError(null);
     const refreshToken = sessionRef.current?.refresh_token ?? null;
@@ -357,6 +396,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
     requestPasswordReset,
     changePassword,
     completePasswordReset,
+    findClaimableAccount,
+    completeAccountClaim,
     signOut,
   };
 

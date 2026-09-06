@@ -20,6 +20,7 @@ import type {
   Profile,
   ProfileUpdate,
   RestorableCouple,
+  ClaimChallenge,
   MessageResponse,
   SessionResponse,
   SpecialDate,
@@ -415,6 +416,20 @@ export const api = {
   },
   getSession() {
     return request<SessionResponse>("/auth/session");
+  },
+  claimByDevice(deviceToken: string) {
+    return request<ClaimChallenge>(
+      "/auth/claim/device",
+      { method: "POST", body: JSON.stringify({ device_token: deviceToken }) },
+      { skipAuth: true, silentStatuses: [404] },
+    );
+  },
+  claimComplete(claimToken: string, password: string) {
+    return request<SessionResponse>(
+      "/auth/claim/complete",
+      { method: "POST", body: JSON.stringify({ claim_token: claimToken, password }) },
+      { skipAuth: true },
+    );
   },
   getMe() {
     return request<Profile>("/me");

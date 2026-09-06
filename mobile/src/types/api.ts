@@ -287,6 +287,19 @@ export type SessionResponse = {
   verification_required: boolean;
 };
 
+/**
+ * Taşınan bir hesabın sahiplenme ekranına gösterilecek bilgi.
+ *
+ * Supabase'den taşınan hesapların parolaları getirilemedi; kullanıcı bir kez
+ * yeni parola belirler. Cihazın bu hesaba kayıtlı olması kimlik kanıtıdır.
+ */
+export type ClaimChallenge = {
+  claim_token: string;
+  masked_email: string;
+  full_name: string | null;
+  expires_in: number;
+};
+
 /** Şifre sıfırlama, e-posta doğrulama ve çıkış uçlarının yanıtı. */
 export type MessageResponse = {
   message: string;
