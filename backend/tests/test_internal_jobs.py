@@ -182,12 +182,24 @@ def test_purge_auth_tokens_removes_only_expired(client: TestClient, store: InMem
 # ---------------------------------------------------------------------------
 
 
+def _registered_paths(app) -> set[str]:
+    """Uygulamanın yayınladığı tüm yolları döndür.
+
+    `app.routes` FastAPI sürümüne göre şekil değiştiriyor (dahil edilen
+    router'lar sarmalanabiliyor); OpenAPI şeması ise kararlı ve önekleri
+    çözülmüş halde veriyor.
+    """
+    return set(app.openapi().get("paths", {}))
+
+
 def test_every_job_has_a_route() -> None:
     """Scheduler'ın çağırdığı her yol gerçekten var olmalı."""
-    app = create_app()
-    routes = {route.path for route in app.routes}
+    paths = _registered_paths(create_app())
+    # Yardımcının gerçekten yol bulduğundan emin ol; boş küme testi sessizce
+    # anlamsız hale getirirdi.
+    assert "/health" in paths
     for job in JOBS:
-        assert job.path in routes, f"{job.name} icin route yok: {job.path}"
+        assert job.path in paths, f"{job.name} icin route yok: {job.path}"
 
 
 def test_interval_job_next_run() -> None:
