@@ -4,7 +4,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: geolocation=(), microphone=(), camera=()
   Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://esm.sh; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src https://fonts.gstatic.com; connect-src https://*.supabase.co; img-src 'self' data:; base-uri 'self'; form-action 'self'; frame-ancestors 'none';
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src https://fonts.gstatic.com; connect-src https://api.bizimanilarimiz.example.com; img-src 'self' data:; base-uri 'self'; form-action 'self'; frame-ancestors 'none';
 
 /reset-password
   X-Robots-Tag: noindex, nofollow
@@ -14,10 +14,10 @@
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store
 
-/auth-confirm
+/verify-email
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store
 
-/auth-confirm.html
+/verify-email.html
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store

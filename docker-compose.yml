@@ -1,0 +1,116 @@
+# Gelistirme yigini: veritabani + API + scheduler.
+#
+# Kullanim:
+#   cp .env.example .env   (degerleri doldur)
+#   docker compose up --build
+#
+# Uretim icin deploy/vps/docker-compose.prod.yml overlay'i ile birlikte kosulur.
+
+x-api-build: &api-build
+  context: ./backend
+  dockerfile: Dockerfile
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-darling}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD zorunlu. .env.example dosyasini .env olarak kopyalayip doldurun.}
+      POSTGRES_DB: ${POSTGRES_DB:-darling}
+      TZ: UTC
+    ports:
+      - "${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: 1g
+    shm_size: 256m
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-darling} -d $${POSTGRES_DB:-darling}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Sema migrationlari. API ancak bu is basariyla bitince baslar.
+  migrate:
+    build: *api-build
+    image: darling-api:local
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-darling}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD zorunlu}@db:5432/${POSTGRES_DB:-darling}
+    command: ["python", "scripts/migrate.py"]
+
+  api:
+    build: *api-build
+    image: darling-api:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_NAME: ${APP_NAME:-Bizim Anilarimiz API}
+      AUTH_DEV_FALLBACK_ENABLED: ${AUTH_DEV_FALLBACK_ENABLED:-true}
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-darling}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD zorunlu}@db:5432/${POSTGRES_DB:-darling}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-30}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-60}
+      REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-false}
+      STORAGE_ROOT: /data/storage
+      STORAGE_SIGNING_SECRET: ${STORAGE_SIGNING_SECRET:-}
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-http://127.0.0.1:8000}
+      PUBLIC_WEB_BASE_URL: ${PUBLIC_WEB_BASE_URL:-http://127.0.0.1:8000}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      INTERNAL_JOB_TOKEN: ${INTERNAL_JOB_TOKEN:-}
+      MEMORY_FEED_PAGE_SIZE: ${MEMORY_FEED_PAGE_SIZE:-20}
+      INVITE_TTL_HOURS: ${INVITE_TTL_HOURS:-24}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8000}:8000"
+    volumes:
+      - storage:/data/storage
+    mem_limit: 768m
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # pg_cron'un yerini alan zamanlayici. API ile ayni imaj, farkli komut.
+  scheduler:
+    build: *api-build
+    image: darling-api:local
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      INTERNAL_API_BASE_URL: http://api:8000
+      INTERNAL_JOB_TOKEN: ${INTERNAL_JOB_TOKEN:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    command: ["python", "scripts/scheduler.py"]
+    mem_limit: 256m
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  pgdata:
+  storage:

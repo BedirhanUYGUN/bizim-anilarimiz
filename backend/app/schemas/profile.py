@@ -4,29 +4,104 @@ import re
 import zoneinfo
 from datetime import datetime
 
-from pydantic import UUID4, Field, field_validator
+from pydantic import UUID4, EmailStr, Field, field_validator
 
 from app.schemas.common import APIModel, AuthMode
+from app.services.auth import PASSWORD_MIN_LENGTH
 
-# B-031: avatar_url Supabase CDN veya https schema'sı bekler. HttpUrl yerine
+# B-031: avatar_url imzalı depolama bağlantısı veya https adresi olabilir. HttpUrl yerine
 # desen kullanıyoruz çünkü tarihsel olarak relative (proxy) URL'leri kabul ettik;
 # defansif minimum: scheme + host benzeri yapı zorunlu.
 _AVATAR_URL_REGEX = re.compile(r"^https?://[^\s<>\"]+$")
 
 
-class SupabaseSessionRequest(APIModel):
-    access_token: str | None = None
-    user_id: UUID4 | None = None
-    email: str | None = None
+class RegisterRequest(APIModel):
+    email: EmailStr
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=72)
+    full_name: str | None = Field(default=None, max_length=120)
+
+
+class LoginRequest(APIModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=72)
+
+
+class RefreshRequest(APIModel):
+    refresh_token: str = Field(min_length=1, max_length=512)
+
+
+class LogoutRequest(APIModel):
+    refresh_token: str | None = Field(default=None, max_length=512)
+    all_sessions: bool = False
+
+
+class ForgotPasswordRequest(APIModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(APIModel):
+    token: str = Field(min_length=1, max_length=512)
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=72)
+
+
+class VerifyEmailRequest(APIModel):
+    token: str = Field(min_length=1, max_length=512)
+
+
+class ChangePasswordRequest(APIModel):
+    current_password: str = Field(min_length=1, max_length=72)
+    new_password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=72)
+
+
+class ClaimByDeviceRequest(APIModel):
+    """Cihazın kayıtlı bildirim jetonuyla hesap sahiplenme talebi."""
+
+    device_token: str = Field(min_length=10, max_length=500)
+
+
+class ClaimChallengeResponse(APIModel):
+    """Sahiplenme ekranının gösterdiği bilgi.
+
+    E-posta maskelenir: cihaz kaydı kullanıcının kim olduğunu kanıtlar ama
+    yanıt yine de tam adresi ekrana basmaz.
+    """
+
+    claim_token: str
+    masked_email: str
     full_name: str | None = None
+    expires_in: int
+
+
+class ClaimCompleteRequest(APIModel):
+    claim_token: str = Field(min_length=1, max_length=512)
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=72)
 
 
 class SessionResponse(APIModel):
+    """Giriş / kayıt / yenileme yanıtı.
+
+    `access_token` her istekte `Authorization: Bearer` ile gönderilir;
+    `refresh_token` yalnızca `/auth/refresh` çağrısında kullanılır ve her
+    kullanımda yenisiyle değiştirilir.
+    """
+
     user_id: UUID4
     email: str | None = None
     profile_completed: bool
     created_at: datetime
-    auth_mode: AuthMode = "development-fallback"
+    auth_mode: AuthMode = "password"
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    email_verified: bool = False
+    #: Sunucu e-posta doğrulaması zorunlu tutuyor mu? İstemci, kayıt sonrası
+    #: "posta kutunu kontrol et" mesajını buna bakarak gösterir.
+    verification_required: bool = False
+
+
+class MessageResponse(APIModel):
+    message: str
 
 
 class ProfileResponse(APIModel):

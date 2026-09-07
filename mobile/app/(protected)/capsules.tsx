@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
+import DateTimePicker from "@react-native-community/datetimepicker";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Animated, { FadeInDown } from "react-native-reanimated";
@@ -14,11 +15,11 @@ import { ErrorBanner } from "../../src/components/ErrorBanner";
 import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
+import { useAuth } from "../../src/context/AuthContext";
 import { useConfetti } from "../../src/hooks/useConfetti";
 import { useDialog } from "../../src/components/ui/dialog/DialogProvider";
 import { useToast } from "../../src/components/ui/toast/useToast";
 import { extractDetail } from "../../src/utils/extractDetail";
-import { isAtLeastOneHourFromNow, isValidDateString } from "../../src/utils/validation";
 import type { FutureCapsule } from "../../src/types/api";
 import {
   useCapsulesQuery,
@@ -29,53 +30,117 @@ import {
 } from "../../src/hooks/useCapsules";
 import { useCoupleGate } from "../../src/hooks/useCoupleGate";
 
-function daysUntilOpen(openAt: string): number {
-  const now = new Date();
-  const target = new Date(openAt);
-  return Math.max(0, Math.ceil((target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
+// ─── Tarih yardımcıları ───────────────────────────────────────────────────────
+
+/** YYYY-MM-DD gün string'i döndürür. */
+function toDateString(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
+
+/** Bugün + 1 gün (saat 00:00 yerel). minimumDate için. */
+function getTomorrow(): Date {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+/**
+ * Kapsülün oluşturanının timezone'unda gün gösterimi.
+ * `open_at` UTC ISO datetime; `timezone` IANA string (ör. "Europe/Istanbul").
+ */
+function formatOpenAt(openAt: string, timezone: string): string {
+  return new Date(openAt).toLocaleDateString("tr-TR", {
+    timeZone: timezone,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+}
+
+/** Kapsülün açılmasına kaç gün kaldığını timezone'a göre hesaplar. */
+function daysUntilOpen(openAt: string, timezone: string): number {
+  const nowStr = new Date().toLocaleDateString("tr-TR", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  // dd.mm.yyyy → Date nesnesine çevir
+  const [day, month, year] = nowStr.split(".");
+  const todayLocal = new Date(`${year}-${month}-${day}T00:00:00`);
+
+  const targetStr = new Date(openAt).toLocaleDateString("tr-TR", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const [tDay, tMonth, tYear] = targetStr.split(".");
+  const targetLocal = new Date(`${tYear}-${tMonth}-${tDay}T00:00:00`);
+
+  return Math.max(0, Math.ceil((targetLocal.getTime() - todayLocal.getTime()) / (1000 * 60 * 60 * 24)));
+}
+
+// ─── Ekran ────────────────────────────────────────────────────────────────────
 
 export default function CapsulesScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const dialog = useDialog();
   const toast = useToast();
+  const { session } = useAuth();
+  const myId = session?.user.id;
 
-  // ─── UI state only ──────────────────────────────────────────────────────────
+  // ─── UI state ─────────────────────────────────────────────────────────────
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const { showConfetti, triggerConfetti, dismissConfetti } = useConfetti();
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
-  const [openAt, setOpenAt] = useState("");
+  // Date picker state — başlangıç değeri yarın
+  const [openAtDate, setOpenAtDate] = useState<Date>(getTomorrow);
+  const [showDatePicker, setShowDatePicker] = useState(false);
   const [formError, setFormError] = useState("");
-  // M-033: unlockMutation.variables tek-istek varsayımı yapar; eşzamanlı
-  // tetikleme veya hızlı yeniden tıklama edge case'inde undefined olabilir.
-  // Yerel state ile aktif unlock id'yi izleyerek spinner'in doğru karta
-  // çizilmesini garanti et.
+
+  // M-033: yerel state ile aktif unlock id takibi
   const [unlockingId, setUnlockingId] = useState<string | null>(null);
 
-  // Edit state for the inline edit form
+  // Düzenleme state
   const [editingCapsule, setEditingCapsule] = useState<FutureCapsule | null>(null);
   const [editTitle, setEditTitle] = useState("");
-  const [editOpenAt, setEditOpenAt] = useState("");
+  const [editOpenAtDate, setEditOpenAtDate] = useState<Date>(getTomorrow);
+  const [showEditDatePicker, setShowEditDatePicker] = useState(false);
   const [editFormError, setEditFormError] = useState("");
 
-  // ─── Queries ────────────────────────────────────────────────────────────────
+  // ─── Queries ──────────────────────────────────────────────────────────────
 
-  const { gate, isLoading: coupleLoading, refetch: refetchCouple } = useCoupleGate();
+  const { gate, couple, isLoading: coupleLoading, refetch: refetchCouple } = useCoupleGate();
   const capsulesQuery = useCapsulesQuery();
-
   const capsules = capsulesQuery.data ?? [];
 
-  // ─── Mutations ──────────────────────────────────────────────────────────────
+  // ─── Mutations ────────────────────────────────────────────────────────────
 
   const createMutation = useCreateCapsule();
   const updateMutation = useUpdateCapsule();
   const deleteMutation = useDeleteCapsule();
   const unlockMutation = useUnlockCapsule();
 
-  // ─── Handlers ───────────────────────────────────────────────────────────────
+  // ─── Timezone yardımcısı ──────────────────────────────────────────────────
+
+  /**
+   * Kapsülün oluşturanının timezone'unu couple members listesinden bulur.
+   * Bulunamazsa "Europe/Istanbul" fallback.
+   */
+  function creatorTimezone(capsule: FutureCapsule): string {
+    const member = couple?.members.find((m) => m.id === capsule.created_by_profile_id);
+    return member?.timezone ?? "Europe/Istanbul";
+  }
+
+  // ─── Handlers ─────────────────────────────────────────────────────────────
 
   function handleCreate() {
     setFormError("");
@@ -85,22 +150,19 @@ export default function CapsulesScreen() {
     }
     if (!title.trim()) { setFormError("Başlık gerekli."); return; }
     if (message.length < 8) { setFormError("Mesaj en az 8 karakter olmalı."); return; }
-    if (!openAt.trim()) { setFormError("Açılış tarihi gerekli."); return; }
-    if (!isValidDateString(openAt.trim())) { setFormError("Geçersiz tarih formatı. YYYY-MM-DD kullanın."); return; }
-    const openAtDate = new Date(openAt.trim() + "T00:00:00Z");
-    if (!isAtLeastOneHourFromNow(openAtDate)) { setFormError("Kapsül açılış tarihi en az 1 saat ileride olmalı."); return; }
 
+    // Backend "en erken yarın" kuralını uygular; burada sadece gün gönderiyoruz.
     createMutation.mutate(
       {
         title: title.trim(),
         payload: message,
-        open_at: openAtDate.toISOString(),
+        open_at: toDateString(openAtDate),
       },
       {
         onSuccess: () => {
           setTitle("");
           setMessage("");
-          setOpenAt("");
+          setOpenAtDate(getTomorrow());
           setShowCreateForm(false);
           setFormError("");
         },
@@ -115,7 +177,6 @@ export default function CapsulesScreen() {
     unlockMutation.mutate(id, {
       onSuccess: () => triggerConfetti(),
       onError: (err) => {
-        // Error surfaced through unlockMutation.isError below
         void err;
       },
       onSettled: () => {
@@ -131,9 +192,9 @@ export default function CapsulesScreen() {
 
   function handleOpenEdit(capsule: FutureCapsule) {
     setEditingCapsule(capsule);
-    setEditTitle(capsule.title);
-    // show date portion only
-    setEditOpenAt(capsule.open_at.slice(0, 10));
+    setEditTitle(capsule.title ?? "");
+    // open_at UTC ISO → yerel Date nesnesine çevir (picker için)
+    setEditOpenAtDate(new Date(capsule.open_at));
     setEditFormError("");
   }
 
@@ -146,17 +207,9 @@ export default function CapsulesScreen() {
     if (!editingCapsule) return;
     setEditFormError("");
     if (!editTitle.trim()) { setEditFormError("Başlık gerekli."); return; }
-    if (!editOpenAt.trim() || !isValidDateString(editOpenAt.trim())) {
-      setEditFormError("Geçersiz tarih formatı. YYYY-MM-DD kullanın.");
-      return;
-    }
-    const openAtDate = new Date(editOpenAt.trim() + "T00:00:00Z");
-    if (!isAtLeastOneHourFromNow(openAtDate)) {
-      setEditFormError("Kapsül açılış tarihi en az 1 saat ileride olmalı.");
-      return;
-    }
+
     updateMutation.mutate(
-      { id: editingCapsule.id, patch: { title: editTitle.trim(), open_at: openAtDate.toISOString() } },
+      { id: editingCapsule.id, patch: { title: editTitle.trim(), open_at: toDateString(editOpenAtDate) } },
       {
         onSuccess: () => {
           setEditingCapsule(null);
@@ -189,7 +242,7 @@ export default function CapsulesScreen() {
     });
   }
 
-  // ─── Loading state ──────────────────────────────────────────────────────────
+  // ─── Loading state ────────────────────────────────────────────────────────
 
   if (capsulesQuery.isLoading || coupleLoading) {
     return (
@@ -248,146 +301,166 @@ export default function CapsulesScreen() {
             onAction={() => setShowCreateForm(true)}
           />
         ) : (
-          capsules.map((c, index) => (
-            <Animated.View
-              key={c.id}
-              entering={FadeInDown.delay(Math.min(index * 80, 480)).springify().damping(14)}
-            >
-              {editingCapsule?.id === c.id ? (
-                <View style={styles.formCard}>
-                  <Text style={styles.formTitle}>Kapsülü Düzenle</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Başlık *"
-                    placeholderTextColor={colors.muted}
-                    value={editTitle}
-                    onChangeText={setEditTitle}
-                    maxLength={160}
-                    accessibilityLabel="Kapsül başlığı"
-                  />
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Açılış tarihi (YYYY-MM-DD) *"
-                    placeholderTextColor={colors.muted}
-                    value={editOpenAt}
-                    onChangeText={setEditOpenAt}
-                    maxLength={10}
-                    accessibilityLabel="Açılış tarihi"
-                    accessibilityHint="YYYY-MM-DD formatında giriniz"
-                  />
-                  {editFormError ? <Text style={styles.errorText}>{editFormError}</Text> : null}
-                  <View style={styles.actionRow}>
-                    <AnimatedPressable
-                      style={styles.cancelButton}
-                      onPress={handleCancelEdit}
-                      disabled={updateMutation.isPending}
-                      accessibilityRole="button"
-                      accessibilityLabel="İptal"
-                    >
-                      <Text style={styles.cancelLabel}>İptal</Text>
-                    </AnimatedPressable>
-                    <AnimatedPressable
-                      style={[styles.submitButton, updateMutation.isPending && styles.disabled]}
-                      onPress={handleSaveEdit}
-                      disabled={updateMutation.isPending}
-                      accessibilityRole="button"
-                      accessibilityLabel="Kaydet"
-                      accessibilityState={{ disabled: updateMutation.isPending, busy: updateMutation.isPending }}
-                    >
-                      <Text style={styles.submitLabel}>
-                        {updateMutation.isPending ? "Kaydediliyor..." : "Kaydet"}
-                      </Text>
-                    </AnimatedPressable>
-                  </View>
-                </View>
-              ) : (
-                <View
-                  style={[
-                    styles.capsuleCard,
-                    c.status === "locked" && styles.capsuleLocked,
-                    c.status === "available" && styles.capsuleAvailable,
-                  ]}
-                >
-                  <View style={styles.capsuleHeader}>
-                    <Ionicons
-                      name={c.status === "opened" ? "lock-open" : c.status === "available" ? "gift" : "lock-closed"}
-                      size={18}
-                      color={c.status === "available" ? colors.accent : colors.muted}
+          capsules.map((c, index) => {
+            const isCreator = c.created_by_profile_id === myId;
+            const isLocked = c.status === "locked";
+            // Karar 1: kilitli + oluşturan değilse başlık null gelir
+            const displayTitle = c.title ?? (isLocked && !isCreator ? "🔒 Kilitli kapsül" : "Kapsül");
+            const tz = creatorTimezone(c);
+
+            return (
+              <Animated.View
+                key={c.id}
+                entering={FadeInDown.delay(Math.min(index * 80, 480)).springify().damping(14)}
+              >
+                {editingCapsule?.id === c.id ? (
+                  <View style={styles.formCard}>
+                    <Text style={styles.formTitle}>Kapsülü Düzenle</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Başlık *"
+                      placeholderTextColor={colors.muted}
+                      value={editTitle}
+                      onChangeText={setEditTitle}
+                      maxLength={160}
+                      accessibilityLabel="Kapsül başlığı"
                     />
-                    <Text style={styles.capsuleTitle}>{c.title}</Text>
-                    {c.status === "locked" ? (
-                      <Text style={styles.lockedBadge}>Kilitli</Text>
-                    ) : null}
-                    {c.status === "available" ? (
-                      <Text style={styles.availableBadge}>Açılmaya hazır!</Text>
-                    ) : null}
-                  </View>
-
-                  {c.status === "locked" ? (
-                    <Text style={styles.mutedText}>
-                      {daysUntilOpen(c.open_at)} gün kaldı —{" "}
-                      {new Date(c.open_at).toLocaleDateString("tr-TR", {
-                        day: "2-digit",
-                        month: "2-digit",
-                        year: "numeric",
-                      })}
-                    </Text>
-                  ) : null}
-
-                  {c.status === "available" ? (
+                    {/* Native date picker — düzenleme */}
                     <AnimatedPressable
-                      style={[
-                        styles.unlockButton,
-                        unlockingId === c.id && styles.disabled,
-                      ]}
-                      onPress={() => handleUnlock(c.id)}
-                      disabled={unlockMutation.isPending}
+                      style={styles.datePickerButton}
+                      onPress={() => setShowEditDatePicker(true)}
                       accessibilityRole="button"
-                      accessibilityLabel={`${c.title} kapsülünü aç`}
-                      accessibilityState={{
-                        disabled: unlockMutation.isPending,
-                        busy: unlockingId === c.id,
-                      }}
+                      accessibilityLabel="Açılış tarihi seç"
                     >
-                      <Ionicons name="lock-open" size={18} color="#fff" />
-                      <Text style={styles.unlockLabel}>
-                        {unlockingId === c.id ? "Açılıyor..." : "Kapsülü Aç"}
+                      <Ionicons name="calendar-outline" size={18} color={colors.muted} />
+                      <Text style={styles.datePickerText}>
+                        {toDateString(editOpenAtDate)}
                       </Text>
                     </AnimatedPressable>
-                  ) : null}
-
-                  {c.status === "opened" && c.payload ? (
-                    <View style={styles.payloadBox}>
-                      <Text style={styles.payloadText}>{c.payload}</Text>
-                    </View>
-                  ) : null}
-
-                  {c.status === "locked" ? (
-                    <View style={styles.capsuleActions}>
+                    {showEditDatePicker ? (
+                      <DateTimePicker
+                        value={editOpenAtDate}
+                        mode="date"
+                        display={Platform.OS === "ios" ? "spinner" : "default"}
+                        minimumDate={getTomorrow()}
+                        onChange={(_event, date) => {
+                          setShowEditDatePicker(Platform.OS === "ios");
+                          if (date) setEditOpenAtDate(date);
+                        }}
+                      />
+                    ) : null}
+                    {editFormError ? <Text style={styles.errorText}>{editFormError}</Text> : null}
+                    <View style={styles.actionRow}>
                       <AnimatedPressable
-                        style={styles.capsuleActionBtn}
-                        onPress={() => handleOpenEdit(c)}
+                        style={styles.cancelButton}
+                        onPress={handleCancelEdit}
+                        disabled={updateMutation.isPending}
                         accessibilityRole="button"
-                        accessibilityLabel={`${c.title} kapsülünü düzenle`}
+                        accessibilityLabel="İptal"
                       >
-                        <Ionicons name="create-outline" size={16} color={colors.secondary} />
-                        <Text style={styles.capsuleActionLabel}>Düzenle</Text>
+                        <Text style={styles.cancelLabel}>İptal</Text>
                       </AnimatedPressable>
                       <AnimatedPressable
-                        style={[styles.capsuleActionBtn, styles.capsuleActionDanger]}
-                        onPress={() => handleDeleteCapsule(c)}
+                        style={[styles.submitButton, updateMutation.isPending && styles.disabled]}
+                        onPress={handleSaveEdit}
+                        disabled={updateMutation.isPending}
                         accessibilityRole="button"
-                        accessibilityLabel={`${c.title} kapsülünü sil`}
+                        accessibilityLabel="Kaydet"
+                        accessibilityState={{ disabled: updateMutation.isPending, busy: updateMutation.isPending }}
                       >
-                        <Ionicons name="trash-outline" size={16} color={colors.primary} />
-                        <Text style={[styles.capsuleActionLabel, styles.capsuleActionDangerLabel]}>Sil</Text>
+                        <Text style={styles.submitLabel}>
+                          {updateMutation.isPending ? "Kaydediliyor..." : "Kaydet"}
+                        </Text>
                       </AnimatedPressable>
                     </View>
-                  ) : null}
-                </View>
-              )}
-            </Animated.View>
-          ))
+                  </View>
+                ) : (
+                  <View
+                    style={[
+                      styles.capsuleCard,
+                      isLocked && styles.capsuleLocked,
+                      c.status === "available" && styles.capsuleAvailable,
+                    ]}
+                  >
+                    <View style={styles.capsuleHeader}>
+                      <Ionicons
+                        name={c.status === "opened" ? "lock-open" : c.status === "available" ? "gift" : "lock-closed"}
+                        size={18}
+                        color={c.status === "available" ? colors.accent : colors.muted}
+                      />
+                      <Text style={styles.capsuleTitle}>{displayTitle}</Text>
+                      {isLocked ? (
+                        <Text style={styles.lockedBadge}>Kilitli</Text>
+                      ) : null}
+                      {c.status === "available" ? (
+                        <Text style={styles.availableBadge}>Açılmaya hazır!</Text>
+                      ) : null}
+                    </View>
+
+                    {isLocked ? (
+                      <Text style={styles.mutedText}>
+                        {daysUntilOpen(c.open_at, tz)} gün kaldı —{" "}
+                        {formatOpenAt(c.open_at, tz)}
+                      </Text>
+                    ) : null}
+
+                    {/* "Kapsülü Aç" her iki üyede görünür (Karar 5) */}
+                    {c.status === "available" ? (
+                      <AnimatedPressable
+                        style={[
+                          styles.unlockButton,
+                          unlockingId === c.id && styles.disabled,
+                        ]}
+                        onPress={() => handleUnlock(c.id)}
+                        disabled={unlockMutation.isPending}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${displayTitle} kapsülünü aç`}
+                        accessibilityState={{
+                          disabled: unlockMutation.isPending,
+                          busy: unlockingId === c.id,
+                        }}
+                      >
+                        <Ionicons name="lock-open" size={18} color="#fff" />
+                        <Text style={styles.unlockLabel}>
+                          {unlockingId === c.id ? "Açılıyor..." : "Kapsülü Aç"}
+                        </Text>
+                      </AnimatedPressable>
+                    ) : null}
+
+                    {c.status === "opened" && c.payload ? (
+                      <View style={styles.payloadBox}>
+                        <Text style={styles.payloadText}>{c.payload}</Text>
+                      </View>
+                    ) : null}
+
+                    {/* Düzenle/Sil yalnızca kilitli ve oluşturan (Karar 5) */}
+                    {isLocked && isCreator ? (
+                      <View style={styles.capsuleActions}>
+                        <AnimatedPressable
+                          style={styles.capsuleActionBtn}
+                          onPress={() => handleOpenEdit(c)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${displayTitle} kapsülünü düzenle`}
+                        >
+                          <Ionicons name="create-outline" size={16} color={colors.secondary} />
+                          <Text style={styles.capsuleActionLabel}>Düzenle</Text>
+                        </AnimatedPressable>
+                        <AnimatedPressable
+                          style={[styles.capsuleActionBtn, styles.capsuleActionDanger]}
+                          onPress={() => handleDeleteCapsule(c)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${displayTitle} kapsülünü sil`}
+                        >
+                          <Ionicons name="trash-outline" size={16} color={colors.primary} />
+                          <Text style={[styles.capsuleActionLabel, styles.capsuleActionDangerLabel]}>Sil</Text>
+                        </AnimatedPressable>
+                      </View>
+                    ) : null}
+                  </View>
+                )}
+              </Animated.View>
+            );
+          })
         )}
 
         {showCreateForm ? (
@@ -414,16 +487,30 @@ export default function CapsulesScreen() {
               accessibilityLabel="Kapsül mesajı"
               accessibilityHint="En az 8, en fazla 5000 karakter"
             />
-            <TextInput
-              style={styles.input}
-              placeholder="Açılış tarihi (YYYY-MM-DD) *"
-              placeholderTextColor={colors.muted}
-              value={openAt}
-              onChangeText={setOpenAt}
-              maxLength={10}
-              accessibilityLabel="Açılış tarihi"
-              accessibilityHint="YYYY-MM-DD formatında giriniz"
-            />
+            {/* Native date picker — oluşturma */}
+            <AnimatedPressable
+              style={styles.datePickerButton}
+              onPress={() => setShowDatePicker(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Açılış tarihi seç"
+            >
+              <Ionicons name="calendar-outline" size={18} color={colors.muted} />
+              <Text style={styles.datePickerText}>
+                {toDateString(openAtDate)}
+              </Text>
+            </AnimatedPressable>
+            {showDatePicker ? (
+              <DateTimePicker
+                value={openAtDate}
+                mode="date"
+                display={Platform.OS === "ios" ? "spinner" : "default"}
+                minimumDate={getTomorrow()}
+                onChange={(_event, date) => {
+                  setShowDatePicker(Platform.OS === "ios");
+                  if (date) setOpenAtDate(date);
+                }}
+              />
+            ) : null}
 
             {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
 
@@ -537,6 +624,18 @@ const makeStyles = (t: Palette) => {
     fontSize: 15,
   },
   textarea: { minHeight: 100, textAlignVertical: "top" },
+  datePickerButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  datePickerText: { color: colors.text, fontSize: 15 },
   actionRow: { flexDirection: "row", gap: 10, marginTop: 4 },
   cancelButton: {
     flex: 1,

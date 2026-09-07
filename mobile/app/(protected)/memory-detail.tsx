@@ -35,7 +35,7 @@ import { spacing } from "../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
 import { compressImage } from "../../src/utils/imageCompression";
 import { retryWithBackoff } from "../../src/utils/retry";
-import { UploadError, uploadFile, verifyUpload } from "../../src/utils/upload";
+import { UploadError, uploadFile } from "../../src/utils/upload";
 import { extractDetail } from "../../src/utils/extractDetail";
 import { safeBack } from "../../src/utils/safeBack";
 import { useAuth } from "../../src/context/AuthContext";
@@ -424,8 +424,6 @@ export default function MemoryDetailScreen() {
           );
 
           setMediaProgress(`${position}/${total} doğrulanıyor...`);
-          const bucket = presign.bucket ?? "memories";
-          await verifyUpload(bucket, presign.storage_path);
 
           successes.push({
             storage_path: presign.storage_path,

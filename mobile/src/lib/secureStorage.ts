@@ -8,15 +8,15 @@ import { captureException } from "./observability";
 const SECURE_STORAGE_AREA = "secureStorage";
 
 /**
- * Secure storage adapter for Supabase Auth — hibrit şifreleme mimarisi.
+ * Şifreli yerel depolama — hibrit şifreleme mimarisi.
  *
  * ### Mimari (native — iOS / Android)
  *
- * Supabase oturum JSON'u artık doğrudan SecureStore'a yazılmıyor.
+ * Oturum JSON'u doğrudan SecureStore'a yazılmıyor.
  * Android'in 2 KB SecureStore limiti aşılıyor çünkü oturum JSON'u
  * (access_token + refresh_token + metadata) bu sınırın üzerinde.
  *
- * Bunun yerine Supabase'in resmi "LargeSecureStore" tarifi uygulanır:
+ * Bunun yerine "LargeSecureStore" deseni uygulanır:
  *   - Her setItem için rastgele 256-bit (32 byte) AES anahtarı üretilir.
  *   - Değer AES-CTR ile şifrelenir; şifreli metin AsyncStorage'a yazılır.
  *   - Yalnızca AES anahtarı (hex, ~64 karakter) SecureStore'a kaydedilir.
@@ -62,7 +62,7 @@ function encKey(key: string): string {
  * Math.random tabanlı değil — global.crypto.getRandomValues kullanılır.
  *
  * NOT: global.crypto.getRandomValues native Hermes'te yerleşik DEĞİLDİR.
- * supabase.ts'in en üstündeki `import "react-native-get-random-values"` satırı
+ * session.ts'in en üstündeki `import "react-native-get-random-values"` satırı
  * bu API'yi enjekte eder; sıralaması değiştirilmemelidir.
  */
 function generateAesKey(): Uint8Array {
@@ -123,7 +123,7 @@ export const secureStorage = {
         // Sınıflandırma: tam olarak 64 hex karakter → hibrit formatta yazılmış AES anahtarı
         // (yetim kalmış, .enc kısmı kaybolmuş). Aksi hâlde → v1 düz metin (oturum JSON'u).
         //
-        // Artık belirsizlik notu: tam 64 hex karakter olan bir Supabase oturum değeri teorik
+        // Artık belirsizlik notu: tam 64 hex karakter olan bir oturum değeri teorik
         // olarak yanlış sınıflandırılabilir — pratikte imkânsızdır (oturum JSON'u çok daha uzun).
         const isOrphanedAesKey = /^[0-9a-f]{64}$/i.test(aesKeyHex);
         if (isOrphanedAesKey) {
@@ -143,7 +143,7 @@ export const secureStorage = {
             // setItem, SecureStore[key]'i AES anahtarıyla üzerine yazar; eski düz metin gider
           } catch (migrateErr) {
             // Persist başarısız — bu oturum için düz metni döndür, sonraki token yenileme
-            // sırasında supabase auth-js setItem'ı yeniden çağırır (self-healing).
+            // sırasında oturum katmanı setItem'ı yeniden çağırır (kendi kendini onarır).
             captureException(migrateErr, { area: SECURE_STORAGE_AREA, op: "getItem:migrate-persist", key });
           }
           return plainValue;
@@ -169,7 +169,7 @@ export const secureStorage = {
           await AsyncStorage.removeItem(key);
         } catch (migrateErr) {
           // Persist başarısız — bu oturum için düz metni döndür; eski kopya diskte korunur,
-          // sonraki token yenileme sırasında supabase auth-js setItem'ı yeniden dener.
+          // sonraki token yenileme sırasında oturum katmanı setItem'ı yeniden dener.
           captureException(migrateErr, { area: SECURE_STORAGE_AREA, op: "getItem:migrate-persist", key });
         }
         return legacyAsync;
@@ -178,7 +178,7 @@ export const secureStorage = {
       return null;
     } catch (err) {
       captureException(err, { area: SECURE_STORAGE_AREA, op: "getItem", key });
-      // KRİTİK: AsyncStorage'a fallback YOK — null döndür, Supabase yeniden login akışına düşsün
+      // KRİTİK: AsyncStorage'a fallback YOK — null döndür, uygulama yeniden giriş akışına düşsün
       return null;
     }
   },

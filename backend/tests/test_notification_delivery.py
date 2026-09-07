@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, timedelta
 
 from fastapi.testclient import TestClient
 
@@ -148,7 +148,8 @@ def test_create_future_capsule_sends_push_notification(monkeypatch) -> None:
     fake_push = FakePushService()
     monkeypatch.setattr(notifications_module, "get_push_service", lambda: fake_push)
     client = make_client(store)
-    open_at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    # Kontrat karar 2-3: kullanıcı yalnızca açılış GÜNÜNÜ seçer (date string).
+    open_at = (date.today() + timedelta(days=2)).isoformat()
 
     response = client.post(
         "/future-capsules",

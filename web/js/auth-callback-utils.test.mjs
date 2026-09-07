@@ -1,22 +1,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { getAuthLandingRedirect } from "./auth-callback-utils.mjs";
+import { hasAuthCallback, parseAuthCallback } from "./auth-callback-utils.mjs";
 
-test("routes password recovery callbacks to reset-password", () => {
-  assert.equal(
-    getAuthLandingRedirect("", "#access_token=abc&refresh_token=def&type=recovery"),
-    "/reset-password#access_token=abc&refresh_token=def&type=recovery",
-  );
+test("sorgu dizesindeki token okunur", () => {
+  assert.deepEqual(parseAuthCallback("?token=abc123", ""), { token: "abc123", error: null });
 });
 
-test("routes signup confirmation callbacks to auth-confirm", () => {
-  assert.equal(
-    getAuthLandingRedirect("?code=abc&type=signup", ""),
-    "/auth-confirm?code=abc&type=signup",
-  );
+test("fragment'taki token da okunur", () => {
+  // Bazi e-posta istemcileri sorgu dizesini fragment'a tasiyor.
+  assert.deepEqual(parseAuthCallback("", "#token=abc123"), { token: "abc123", error: null });
 });
 
-test("does not route ordinary landing page visits", () => {
-  assert.equal(getAuthLandingRedirect("", ""), null);
+test("sorgu dizesi fragment'a gore oncelikli", () => {
+  assert.equal(parseAuthCallback("?token=sorgu", "#token=fragment").token, "sorgu");
+});
+
+test("hata parametresi tasinir", () => {
+  assert.equal(parseAuthCallback("?error=expired", "").error, "expired");
+});
+
+test("sade ziyaret callback sayilmaz", () => {
+  assert.equal(hasAuthCallback("", ""), false);
+  assert.equal(hasAuthCallback("?utm_source=mail", ""), false);
+});
+
+test("token varsa callback sayilir", () => {
+  assert.equal(hasAuthCallback("?token=abc", ""), true);
+  assert.equal(hasAuthCallback("", "#token=abc"), true);
+});
+
+test("bos girdi cokmez", () => {
+  assert.deepEqual(parseAuthCallback(), { token: null, error: null });
 });

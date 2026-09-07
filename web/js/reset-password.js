@@ -1,13 +1,13 @@
 /**
  * reset-password.js
- * Handles Supabase password reset flow for the web auth callback page.
- * Loaded as an ES module — requires a browser with ESM + fetch support.
+ *
+ * E-postadaki sifirlama baglantisiyla gelen kullanicinin yeni sifresini alir
+ * ve API'ye gonderir. Sayfa disaridan hicbir kutuphane yuklemez.
  */
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { SUPABASE_URL, SUPABASE_ANON_KEY, APP_DEEP_LINK } from "./supabase-config.js";
+import { API_BASE_URL, APP_DEEP_LINK } from "./api-config.js";
+import { parseAuthCallback } from "./auth-callback-utils.mjs";
 
-// ── DOM refs ────────────────────────────────────────────────────────────────
 const form = document.getElementById("reset-form");
 const newPasswordInput = document.getElementById("new-password");
 const confirmPasswordInput = document.getElementById("confirm-password");
@@ -15,10 +15,8 @@ const submitBtn = document.getElementById("submit-btn");
 const statusEl = document.getElementById("status");
 const openAppLink = document.getElementById("open-app");
 
-// ── Supabase client ──────────────────────────────────────────────────────────
-const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const MIN_PASSWORD_LENGTH = 8;
 
-// ── Status helpers ───────────────────────────────────────────────────────────
 function showStatus(message, kind = "info") {
   statusEl.textContent = message;
   statusEl.setAttribute("data-kind", kind);
@@ -38,119 +36,70 @@ function setLoading(isLoading) {
 }
 
 function disableForm() {
-  // Used when the page cannot proceed (invalid/expired token, no session).
-  // Distinct from setLoading() so we don't lie to screen readers (aria-busy)
-  // or show a misleading "Güncelleniyor…" label while nothing is happening.
+  // Sayfa devam edemiyorsa (token yok / süresi dolmuş) kullanılır. setLoading'den
+  // ayrı: ekran okuyucuya "yükleniyor" demeyelim, hiçbir şey olmuyor.
   submitBtn.disabled = true;
   submitBtn.removeAttribute("aria-busy");
   newPasswordInput.disabled = true;
   confirmPasswordInput.disabled = true;
 }
 
-// ── Parse fragment tokens ───────────────────────────────────────────────────
-function parseTokensFromURL() {
-  // Supabase sends tokens in the URL fragment: #access_token=...&refresh_token=...&type=recovery
-  const fragment = window.location.hash.slice(1); // remove leading '#'
-  const params = new URLSearchParams(fragment);
+const { token } = parseAuthCallback(window.location.search, window.location.hash);
 
-  return {
-    accessToken: params.get("access_token"),
-    refreshToken: params.get("refresh_token"),
-    type: params.get("type"),
-  };
+if (!token) {
+  disableForm();
+  showStatus(
+    "Bu sayfaya e-postandaki şifre sıfırlama bağlantısıyla gelmen gerekiyor. " +
+      "Bağlantı eksik ya da bozuk görünüyor.",
+    "error",
+  );
 }
 
-// ── Init: establish session from URL tokens ──────────────────────────────────
-async function init() {
-  const { accessToken, refreshToken, type } = parseTokensFromURL();
-
-  if (!accessToken || !refreshToken) {
-    showStatus(
-      "Geçersiz veya süresi dolmuş şifre sıfırlama bağlantısı. Lütfen yeni bir şifre sıfırlama isteği gönderin.",
-      "error"
-    );
-    disableForm();
-    return;
-  }
-
-  if (type !== "recovery") {
-    showStatus(
-      "Bu sayfa yalnızca şifre sıfırlama bağlantıları için geçerlidir.",
-      "error"
-    );
-    disableForm();
-    return;
-  }
-
-  // Establish the session so updateUser() works
-  const { error: sessionError } = await supabase.auth.setSession({
-    access_token: accessToken,
-    refresh_token: refreshToken,
-  });
-
-  if (sessionError) {
-    showStatus(
-      "Oturum başlatılamadı: " + sessionError.message + ". Lütfen yeni bir şifre sıfırlama isteği gönderin.",
-      "error"
-    );
-    disableForm();
-    return;
-  }
-
-  // Session is valid — clear hash to avoid token leaks in browser history
-  if (window.history && window.history.replaceState) {
-    window.history.replaceState(null, "", window.location.pathname);
-  }
-}
-
-// ── Form submit ──────────────────────────────────────────────────────────────
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   clearStatus();
 
-  const newPassword = newPasswordInput.value;
+  if (!token) return;
+
+  const password = newPasswordInput.value;
   const confirmPassword = confirmPasswordInput.value;
 
-  // Client-side validation
-  if (newPassword.length < 6) {
-    showStatus("Şifre en az 6 karakter olmalıdır.", "error");
-    newPasswordInput.focus();
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    showStatus(`Şifre en az ${MIN_PASSWORD_LENGTH} karakter olmalı.`, "error");
     return;
   }
-
-  if (newPassword !== confirmPassword) {
-    showStatus("Şifreler eşleşmiyor. Lütfen her iki alanı da kontrol edin.", "error");
-    confirmPasswordInput.focus();
+  if (password !== confirmPassword) {
+    showStatus("Şifreler eşleşmiyor.", "error");
     return;
   }
 
   setLoading(true);
+  try {
+    const response = await fetch(`${API_BASE_URL}/auth/reset-password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, password }),
+    });
 
-  // Update password via Supabase Auth
-  const { error: updateError } = await supabase.auth.updateUser({
-    password: newPassword,
-  });
+    if (!response.ok) {
+      let detail = "Şifre güncellenemedi. Bağlantı geçersiz ya da süresi dolmuş olabilir.";
+      try {
+        const body = await response.json();
+        if (typeof body?.detail === "string") detail = body.detail;
+      } catch {
+        // Yanıt JSON değilse varsayılan mesaj kalır.
+      }
+      showStatus(detail, "error");
+      setLoading(false);
+      return;
+    }
 
-  if (updateError) {
-    showStatus("Şifre güncellenemedi: " + updateError.message, "error");
+    disableForm();
+    showStatus("Şifren güncellendi. Yeni şifrenle giriş yapabilirsin.", "success");
+    openAppLink.href = APP_DEEP_LINK;
+    openAppLink.style.display = "";
+  } catch {
+    showStatus("Sunucuya ulaşılamadı. İnternet bağlantını kontrol edip tekrar dene.", "error");
     setLoading(false);
-    return;
   }
-
-  // Sign out after password update so a fresh login is required in the app
-  await supabase.auth.signOut();
-
-  // Success state
-  setLoading(true); // keep button disabled after success
-  form.style.display = "none";
-  showStatus(
-    "Şifreniz başarıyla güncellendi! Artık yeni şifrenizle uygulamaya giriş yapabilirsiniz.",
-    "success"
-  );
-
-  // Show deep link to open the app
-  openAppLink.style.display = "";
 });
-
-// ── Bootstrap ───────────────────────────────────────────────────────────────
-init();

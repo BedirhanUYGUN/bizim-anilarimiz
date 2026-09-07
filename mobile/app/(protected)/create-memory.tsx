@@ -32,7 +32,7 @@ import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
 import { useConfetti } from "../../src/hooks/useConfetti";
 import { compressImage } from "../../src/utils/imageCompression";
 import { retryWithBackoff } from "../../src/utils/retry";
-import { UploadError, uploadFile, verifyUpload } from "../../src/utils/upload";
+import { UploadError, uploadFile } from "../../src/utils/upload";
 import { parseCoordinatePair } from "../../src/utils/validation";
 import { useCreateMemory } from "../../src/hooks/useMemories";
 
@@ -241,8 +241,6 @@ export default function CreateMemoryScreen() {
           );
 
           setUploadProgress(`${position}/${total} doğrulanıyor...`);
-          const bucket = presign.bucket ?? "memories";
-          await verifyUpload(bucket, presign.storage_path);
 
           successes.push({
             storage_path: presign.storage_path,

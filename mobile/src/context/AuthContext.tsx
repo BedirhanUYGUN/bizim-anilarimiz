@@ -1,439 +1,387 @@
 import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from "react";
-import type { Session } from "@supabase/supabase-js";
 import * as Linking from "expo-linking";
 
-import { api, apiAuth } from "../api/client";
-import { supabase, supabaseEnabled } from "../lib/supabase";
+import { api, apiAuth, ApiError } from "../api/client";
 import { getExpoPushToken } from "../lib/notifications";
-
-const AUTH_WEB_BASE_URL = (
-  process.env.EXPO_PUBLIC_AUTH_WEB_BASE_URL ?? "https://bizimanilarimiz.example.com"
-).replace(/\/$/, "");
-
-function buildPasswordResetRedirect(): string {
-  return `${AUTH_WEB_BASE_URL}/reset-password`;
-}
-
-function buildEmailConfirmationRedirect(): string {
-  return `${AUTH_WEB_BASE_URL}/auth-confirm`;
-}
+import type { ClaimChallenge } from "../types/api";
+import {
+  clearSession,
+  isExpiringSoon,
+  loadSession,
+  saveSession,
+  sessionFromResponse,
+  type AppSession,
+} from "../lib/session";
 
 export type SignUpResult =
   | { status: "signed_in" }
   | { status: "confirm_email" };
 
-// Auth state machine status values.
-// "recovering" replaces the former passwordRecoveryMode boolean; route guards
-// treat it as "do not enter (protected)/(tabs); force reset-password".
+// Oturum durum makinesi.
+// "recovering": şifre sıfırlama bağlantısıyla girildi; route guard'lar bu
+// durumda korumalı ekranlara girişi engeller ve reset-password'e yönlendirir.
 export type AuthStatus =
-  | "idle"            // before hydration starts
-  | "hydrating"       // supabase.auth.getSession() in flight
-  | "authenticated"   // session present + token applied to api client
-  | "unauthenticated" // no session
-  | "refreshing"      // a 401-triggered refresh is in flight (transient)
-  | "recovering"      // PASSWORD_RECOVERY event active
-  | "error";          // env missing or unrecoverable auth error
+  | "idle"            // hidrasyon başlamadan önce
+  | "hydrating"       // cihazdaki oturum okunuyor
+  | "authenticated"   // oturum var ve token api client'a verildi
+  | "unauthenticated" // oturum yok
+  | "refreshing"      // 401 sonrası token yenileme sürüyor (geçici)
+  | "recovering"      // şifre sıfırlama bağlantısı açık
+  | "error";          // kurtarılamaz oturum hatası
 
 export type AuthContextValue = {
   status: AuthStatus;
-  session: Session | null;
+  session: AppSession | null;
   error: string | null;
   isAuthenticated: boolean;
   isBooting: boolean;
+  /** Şifre sıfırlama bağlantısından gelen tek kullanımlık token. */
+  recoveryToken: string | null;
   signIn(email: string, password: string): Promise<void>;
-  signUp(email: string, password: string): Promise<SignUpResult>;
+  signUp(email: string, password: string, fullName?: string): Promise<SignUpResult>;
   requestPasswordReset(email: string): Promise<void>;
-  updatePassword(newPassword: string): Promise<void>;
+  /** Giriş yapmış kullanıcının şifresini değiştirir; mevcut şifre zorunludur. */
+  changePassword(currentPassword: string, newPassword: string): Promise<void>;
+  /** Sıfırlama bağlantısındaki token ile yeni şifre belirler. */
+  completePasswordReset(token: string, newPassword: string): Promise<void>;
+  /**
+   * Taşınan bir hesap bu cihazda tanınıyor mu? Tanınıyorsa sahiplenme ekranının
+   * ihtiyaç duyduğu bilgiyi döndürür, tanınmıyorsa null.
+   */
+  findClaimableAccount(): Promise<ClaimChallenge | null>;
+  /** Sahiplenmeyi tamamla: yeni şifreyi kaydet ve doğrudan oturum aç. */
+  completeAccountClaim(claimToken: string, password: string): Promise<void>;
   signOut(): Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+/** Sunucu mesajlarını kullanıcıya gösterilecek Türkçe metne çevir. */
+function friendlyError(err: unknown): string {
+  if (err instanceof ApiError) {
+    // Backend mesajları zaten Türkçe ve kullanıcıya yönelik; ağ katmanı
+    // hataları için kendi metnimizi veriyoruz.
+    if (err.status === 0) {
+      return err.detail;
+    }
+    if (err.status === 429) {
+      return "Çok sık deneme yaptın. Lütfen biraz sonra tekrar dene.";
+    }
+    if (err.status >= 500) {
+      return "Sunucuya ulaşılamadı. Lütfen biraz sonra tekrar dene.";
+    }
+    return err.detail;
+  }
+  if (__DEV__) {
+    console.warn("[auth] beklenmeyen hata:", err);
+  }
+  return "Bir hata oluştu. Lütfen tekrar dene.";
+}
+
 export function AuthProvider({ children }: PropsWithChildren) {
   const [status, setStatus] = useState<AuthStatus>("hydrating");
-  const [session, setSession] = useState<Session | null>(null);
+  const [session, setSession] = useState<AppSession | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const bootstrappedUserIdRef = useRef<string | null>(null);
-  const bootstrapInFlightRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
-  // Ref kept in sync with status state so timeout callbacks can read the
-  // current value without capturing a stale closure.
+  const [recoveryToken, setRecoveryToken] = useState<string | null>(null);
+
+  // Timeout callback'leri güncel durumu okuyabilsin diye state ile eşlenen ref.
   const statusRef = useRef<AuthStatus>("hydrating");
   useEffect(() => {
     statusRef.current = status;
   }, [status]);
 
-  function ensureBootstrap(nextSession: Session): Promise<void> {
-    const userId = nextSession.user.id;
-    if (bootstrappedUserIdRef.current === userId) {
-      return Promise.resolve();
-    }
-    const inFlight = bootstrapInFlightRef.current;
-    if (inFlight && inFlight.userId === userId) {
-      return inFlight.promise;
-    }
-    const promise = (async () => {
-      try {
-        await syncBackendSession(nextSession);
-        bootstrappedUserIdRef.current = userId;
-      } finally {
-        if (bootstrapInFlightRef.current?.userId === userId) {
-          bootstrapInFlightRef.current = null;
-        }
-      }
-    })();
-    bootstrapInFlightRef.current = { userId, promise };
-    return promise;
+  // Yenileme akışı, React state'inin gecikmesine bağlı kalmasın diye
+  // refresh token ayrıca ref'te tutulur.
+  const sessionRef = useRef<AppSession | null>(null);
+
+  function applySession(next: AppSession | null) {
+    sessionRef.current = next;
+    setSession(next);
+    apiAuth.setAccessToken(next?.access_token ?? null);
+  }
+
+  async function adoptSession(response: Parameters<typeof sessionFromResponse>[0]) {
+    const next = sessionFromResponse(response);
+    applySession(next);
+    await saveSession(next);
+    setStatus("authenticated");
+    apiAuth.markReady();
+    return next;
+  }
+
+  async function dropSession() {
+    applySession(null);
+    await clearSession();
+    setRecoveryToken(null);
   }
 
   useEffect(() => {
     let mounted = true;
 
-    // Wire the 401 refresh handler: AuthContext owns session refresh;
-    // the client calls this when it receives a 401.
+    // 401 aldığında client bunu çağırır. Tek uçuş (single-flight) mantığı
+    // client tarafında; burada yalnızca yenileme işini yapıyoruz.
     apiAuth.setRefreshHandler(async () => {
+      const current = sessionRef.current;
+      if (!current?.refresh_token) return null;
       setStatus("refreshing");
-      const { data, error: refreshError } = await supabase.auth.refreshSession();
-      if (refreshError || !data.session) {
-        return null; // ensureRefresh returns null → onSessionLost fires
+      try {
+        const response = await api.refreshSession(current.refresh_token);
+        const next = await adoptSession(response);
+        return next.access_token;
+      } catch {
+        // Yenileme başarısız: client onSessionLost'u tetikler.
+        return null;
       }
-      setSession(data.session);
-      apiAuth.setAccessToken(data.session.access_token);
-      setStatus("authenticated");
-      return data.session.access_token;
     });
 
     apiAuth.setOnSessionLost(() => {
       void signOut();
     });
 
-    if (!supabaseEnabled) {
-      setError("EXPO_PUBLIC_SUPABASE_URL ve EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY gerekli.");
-      setStatus("error");
-      // Resolve the barrier so dev fallback (X-User-Id) requests are not blocked.
-      apiAuth.markReady();
-      return () => {
-        mounted = false;
-        apiAuth.setRefreshHandler(null);
-        apiAuth.setOnSessionLost(null);
-      };
-    }
-
-    // Hydration timeout safeguard — scoped to the initial boot phase.
-    // If the auth state machine hasn't left hydrating/idle after 8 seconds,
-    // force-unblock the barrier and surface an error so the app doesn't freeze.
-    // This timeout is cleared on unmount and when the status transitions naturally.
+    // Hidrasyon zaman aşımı güvenliği: 8 saniyede oturum durumu yerleşmezse
+    // barrier'ı aç ve hatayı göster; uygulama açılışta donmasın.
     const hydrationTimeout = setTimeout(() => {
-      if (
-        mounted &&
-        (statusRef.current === "idle" || statusRef.current === "hydrating")
-      ) {
+      if (mounted && (statusRef.current === "idle" || statusRef.current === "hydrating")) {
         setStatus("error");
         setError("Oturum durumu zaman aşımına uğradı.");
         apiAuth.markReady();
       }
     }, 8_000);
 
-    supabase.auth.getSession().then(async ({ data, error: sessionError }) => {
-      if (!mounted) return;
-      if (sessionError) {
-        setError(sessionError.message);
-        setStatus("error");
-        apiAuth.markReady();
-        return;
-      }
-      setSession(data.session);
-      if (data.session) {
-        apiAuth.setAccessToken(data.session.access_token);
-        setStatus("authenticated");
-        apiAuth.markReady();
-        ensureBootstrap(data.session).catch((err) => {
-          console.warn("initial bootstrap failed:", err);
-        });
-      } else {
-        setStatus("unauthenticated");
-        apiAuth.markReady();
-      }
-    }).catch((err) => {
-      if (!mounted) return;
-      console.warn("getSession failed:", err);
-      setStatus("error");
-      apiAuth.markReady();
-    });
-
-    const { data: subscription } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      if (event === "PASSWORD_RECOVERY") {
-        setSession(nextSession);
-        if (nextSession) {
-          apiAuth.setAccessToken(nextSession.access_token);
-        }
-        setStatus("recovering");
-        return;
-      }
-      if (event === "SIGNED_OUT") {
-        setSession(null);
-        apiAuth.setAccessToken(null);
-        apiAuth.resetReady();
-        bootstrappedUserIdRef.current = null;
-        bootstrapInFlightRef.current = null;
-        setStatus("unauthenticated");
-        apiAuth.markReady();
-        return;
-      }
-      if (nextSession) {
-        setSession(nextSession);
-        apiAuth.setAccessToken(nextSession.access_token);
-        setStatus("authenticated");
-        apiAuth.markReady();
-        ensureBootstrap(nextSession).catch((err) => {
-          console.warn("bootstrap failed:", err);
-        });
-      }
-    });
-
-    async function handleAuthDeepLink(url: string | null) {
-      if (!url || !supabaseEnabled) return;
-
-      const fragment = url.split("#")[1];
-      const queryPart = url.split("?")[1]?.split("#")[0];
-      const params = new URLSearchParams(fragment ?? queryPart ?? "");
-
-      const accessToken = params.get("access_token");
-      const refreshToken = params.get("refresh_token");
-      const type = params.get("type");
-      const code = params.get("code");
-
+    (async () => {
       try {
-        if (accessToken && refreshToken) {
-          await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-          if (type === "recovery") {
-            setStatus("recovering");
-          }
-        } else if (code) {
-          await supabase.auth.exchangeCodeForSession(code);
-          if (type === "recovery" || url.includes("reset-password")) {
-            setStatus("recovering");
-          }
+        const stored = await loadSession();
+        if (!mounted) return;
+
+        if (!stored) {
+          applySession(null);
+          setStatus("unauthenticated");
+          apiAuth.markReady();
+          return;
         }
+
+        applySession(stored);
+
+        if (isExpiringSoon(stored)) {
+          // Access token bitmiş ya da bitmek üzere: açılışta bir kez yenile.
+          try {
+            await adoptSession(await api.refreshSession(stored.refresh_token));
+          } catch {
+            if (!mounted) return;
+            await dropSession();
+            setStatus("unauthenticated");
+            apiAuth.markReady();
+          }
+          return;
+        }
+
+        setStatus("authenticated");
+        apiAuth.markReady();
       } catch (err) {
-        console.warn("handleAuthDeepLink failed:", err);
+        if (!mounted) return;
+        console.warn("oturum hidrasyonu basarisiz:", err);
+        setStatus("error");
+        setError(friendlyError(err));
+        apiAuth.markReady();
+      }
+    })();
+
+    // Şifre sıfırlama derin bağlantısı: bizimanilarimiz://reset-password?token=...
+    function handleAuthDeepLink(url: string | null) {
+      if (!url) return;
+      const queryPart = url.split("?")[1]?.split("#")[0];
+      const fragment = url.split("#")[1];
+      const params = new URLSearchParams(queryPart ?? fragment ?? "");
+      const token = params.get("token");
+      if (!token) return;
+
+      if (url.includes("reset-password")) {
+        setRecoveryToken(token);
+        setStatus("recovering");
+        apiAuth.markReady();
+        return;
+      }
+      if (url.includes("verify-email")) {
+        void api.verifyEmail(token).catch((err) => {
+          console.warn("e-posta dogrulama basarisiz:", err);
+        });
       }
     }
 
     const linkingSub = Linking.addEventListener("url", (event) => {
       handleAuthDeepLink(event.url);
     });
-    Linking.getInitialURL().then((url) => handleAuthDeepLink(url));
+    void Linking.getInitialURL().then(handleAuthDeepLink);
 
     return () => {
       mounted = false;
       clearTimeout(hydrationTimeout);
       apiAuth.setRefreshHandler(null);
       apiAuth.setOnSessionLost(null);
-      subscription.subscription.unsubscribe();
       linkingSub.remove();
     };
-    // Auth subscriptions are intentionally installed once on mount.
+    // Auth abonelikleri bilinçli olarak yalnızca mount'ta kurulur.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function syncBackendSession(nextSession: Session): Promise<void> {
-    await api.bootstrapSession({
-      access_token: nextSession.access_token,
-      user_id: nextSession.user.id,
-      email: nextSession.user.email ?? undefined,
-      full_name:
-        (nextSession.user.user_metadata?.full_name as string | undefined) ??
-        (nextSession.user.user_metadata?.name as string | undefined),
-    });
-  }
-
-  function translateAuthError(message: string): string {
-    const lower = message.toLowerCase();
-    if (lower.includes("invalid login") || lower.includes("invalid credentials")) {
-      return "Email veya şifre hatalı.";
-    }
-    if (lower.includes("already registered") || lower.includes("user already")) {
-      return "Bu email zaten kayıtlı. Giriş yapmayı dene.";
-    }
-    if (lower.includes("email not confirmed")) {
-      return "Email onayı gerekiyor. Mail kutunu kontrol et.";
-    }
-    if (lower.includes("password")) {
-      return "Şifre geçersiz. En az 6 karakter olmalı.";
-    }
-    if (lower.includes("rate limit") || lower.includes("too many requests")) {
-      return "Çok sık deneme yaptın. Lütfen biraz sonra tekrar dene.";
-    }
-    if (lower.includes("network") || lower.includes("fetch")) {
-      return "Ağ hatası. Bağlantını kontrol et.";
-    }
-    // M-014: bilinmeyen ham backend mesajını kullanıcıya yansıtma; sadece
-    // dev modda console'a düş, prod'da generic Türkçe fallback göster.
-    if (__DEV__) {
-      console.warn("[auth] translateAuthError: tanınmayan mesaj ->", message);
-    }
-    return "Bir hata oluştu. Lütfen tekrar dene.";
-  }
-
   async function signIn(email: string, password: string) {
-    if (!supabaseEnabled) {
-      throw new Error("Supabase mobile env değerleri eksik.");
-    }
     setError(null);
-    const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
-    if (signInError) {
-      const friendly = translateAuthError(signInError.message);
+    try {
+      await adoptSession(await api.login({ email, password }));
+    } catch (err) {
+      const friendly = friendlyError(err);
       setError(friendly);
       throw new Error(friendly);
-    }
-    if (data.session) {
-      await ensureBootstrap(data.session);
     }
   }
 
-  async function signUp(email: string, password: string): Promise<SignUpResult> {
-    if (!supabaseEnabled) {
-      throw new Error("Supabase mobile env değerleri eksik.");
-    }
+  async function signUp(email: string, password: string, fullName?: string): Promise<SignUpResult> {
     setError(null);
-    const { data, error: signUpError } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        emailRedirectTo: buildEmailConfirmationRedirect(),
-      },
-    });
-    if (signUpError) {
-      const friendly = translateAuthError(signUpError.message);
+    try {
+      const response = await api.register({ email, password, full_name: fullName });
+      await adoptSession(response);
+      // Sunucu e-posta doğrulaması istiyorsa kullanıcıyı posta kutusuna yönlendir;
+      // doğrulanana kadar bir sonraki girişi kabul etmeyecek.
+      if (response.verification_required && !response.email_verified) {
+        return { status: "confirm_email" };
+      }
+      return { status: "signed_in" };
+    } catch (err) {
+      const friendly = friendlyError(err);
       setError(friendly);
       throw new Error(friendly);
     }
-    if (data.session) {
-      await ensureBootstrap(data.session);
-      return { status: "signed_in" };
-    }
-    return { status: "confirm_email" };
   }
 
   async function requestPasswordReset(email: string) {
-    if (!supabaseEnabled) {
-      throw new Error("Supabase mobile env değerleri eksik.");
-    }
     setError(null);
-    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: buildPasswordResetRedirect(),
-    });
-    if (resetError) {
-      const friendly = translateAuthError(resetError.message);
+    try {
+      await api.requestPasswordReset(email);
+    } catch (err) {
+      const friendly = friendlyError(err);
       setError(friendly);
       throw new Error(friendly);
     }
   }
 
-  async function updatePassword(newPassword: string) {
-    if (!supabaseEnabled) {
-      throw new Error("Supabase mobile env değerleri eksik.");
-    }
+  async function changePassword(currentPassword: string, newPassword: string) {
     setError(null);
-    const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
-    if (updateError) {
-      const friendly = translateAuthError(updateError.message);
+    try {
+      await api.changePassword(currentPassword, newPassword);
+    } catch (err) {
+      const friendly = friendlyError(err);
       setError(friendly);
       throw new Error(friendly);
     }
-    // After password update, fetch the current session and run ensureBootstrap
-    // so the backend /auth/session/supabase call is made before the first
-    // authenticated request (otherwise /me, /couple return 401/404).
-    const { data: sessionData } = await supabase.auth.getSession();
-    if (sessionData.session) {
+    // Sunucu şifre değişiminde tüm oturumları kapatır; elimizdeki refresh
+    // token da artık geçersiz. Yeni şifreyle sessizce yeni bir oturum al.
+    const email = sessionRef.current?.user.email;
+    if (email) {
       try {
-        await ensureBootstrap(sessionData.session);
-      } catch (bootstrapErr) {
-        // Backend session sync failed — keep status as recovering so user can retry.
-        setError("Oturum sunucuya kaydedilemedi. Lütfen tekrar deneyin.");
-        throw bootstrapErr;
+        await adoptSession(await api.login({ email, password: newPassword }));
+        return;
+      } catch {
+        // Otomatik yeniden giriş olmadıysa kullanıcı elle giriş yapar.
       }
-      setSession(sessionData.session);
-      apiAuth.setAccessToken(sessionData.session.access_token);
     }
-    // Password updated → transition back to authenticated.
-    setStatus("authenticated");
+    await dropSession();
+    setStatus("unauthenticated");
     apiAuth.markReady();
+  }
+
+  async function completePasswordReset(token: string, newPassword: string) {
+    setError(null);
+    try {
+      await api.resetPassword(token, newPassword);
+    } catch (err) {
+      const friendly = friendlyError(err);
+      setError(friendly);
+      throw new Error(friendly);
+    }
+    setRecoveryToken(null);
+    // Sıfırlama sonrası oturum açılmaz: kullanıcı yeni şifresiyle giriş yapar.
+    await dropSession();
+    setStatus("unauthenticated");
+    apiAuth.markReady();
+  }
+
+  async function findClaimableAccount(): Promise<ClaimChallenge | null> {
+    setError(null);
+    const pushToken = await getExpoPushToken();
+    if (!pushToken) {
+      // Bildirim izni yok ya da cihaz jeton üretemiyor: bu yol kapalı,
+      // kullanıcı şifre sıfırlama ile devam eder.
+      return null;
+    }
+    try {
+      return await api.claimByDevice(pushToken);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return null;
+      }
+      const friendly = friendlyError(err);
+      setError(friendly);
+      throw new Error(friendly);
+    }
+  }
+
+  async function completeAccountClaim(claimToken: string, password: string) {
+    setError(null);
+    try {
+      await adoptSession(await api.claimComplete(claimToken, password));
+    } catch (err) {
+      const friendly = friendlyError(err);
+      setError(friendly);
+      throw new Error(friendly);
+    }
   }
 
   async function signOut() {
     setError(null);
-    bootstrappedUserIdRef.current = null;
-    bootstrapInFlightRef.current = null;
+    const refreshToken = sessionRef.current?.refresh_token ?? null;
+
     apiAuth.setAccessToken(null);
     apiAuth.resetReady();
 
-    // M-004: Cache + in-flight query temizliği. signOut sırasında bekleyen
-    // query request'leri (özellikle 401 sonrası paralel olarak refresh
-    // başarısız döndüğünde sıra bekleyenler) iptal edilmeli; yoksa barrier
-    // kapalıyken `await authReady`'de sonsuza dek takılırlar. cancelQueries()
-    // ilgili AbortController.abort() çağrılarını tetikler.
-    // Mutations için RQ v5'te toplu cancel yok; clear() cache'i sıfırlar,
-    // tamamlanan mutation'lar yeniden sign-in olmadan kaybolur (acceptable).
+    // M-004: Cache + uçuştaki sorgu temizliği. signOut sırasında bekleyen
+    // istekler iptal edilmeli; yoksa barrier kapalıyken `await authReady`de
+    // sonsuza dek takılırlar.
     try {
       const { queryClient } = await import("../lib/queryClient");
       await queryClient.cancelQueries();
       queryClient.clear();
     } catch {
-      // queryClient not yet initialized — safe to ignore
+      // queryClient henüz kurulmadıysa sorun yok.
     }
 
-    // Do NOT call markReady() yet. Barrier kapalı kalır; auth state'i Supabase
-    // event ile yerleştiğinde veya aşağıdaki watchdog ile açılır.
-    if (supabaseEnabled) {
-      // F3: Unregister push token so server stops delivering notifications to a
-      // device no longer authenticated. Fire-and-forget: signOut must not block
-      // on a potentially slow/failing network request (15 s timeout risk).
-      void (async () => {
-        try {
-          const pushToken = await getExpoPushToken();
-          if (pushToken) {
-            await api.unregisterDevice(pushToken);
-          }
-        } catch {
-          // Silently skip — device might lack notification permission or be offline.
-        }
-      })();
-
-      // M-004: Watchdog — Supabase `onAuthStateChange("SIGNED_OUT")` event'i
-      // tetiklenmezse (örn. ağ kesintisi, supabase-js iç hata) barrier sonsuza
-      // kadar kapalı kalmasın. 3 saniye içinde event gelmezse manuel olarak
-      // unauthenticated state'e geçip barrier'ı aç. Event geç gelirse ikinci
-      // çağrı zararsız (markReady idempotent — promise zaten resolved).
-      const watchdog = setTimeout(() => {
-        if (statusRef.current !== "unauthenticated") {
-          setSession(null);
-          setStatus("unauthenticated");
-        }
-        apiAuth.markReady();
-      }, 3_000);
-
+    // F3: Cihaz artık yetkili değil; sunucu bu cihaza bildirim göndermesin.
+    // Ateşle-unut: signOut yavaş bir ağ isteğinde bloke olmamalı.
+    void (async () => {
       try {
-        await supabase.auth.signOut();
-        // onAuthStateChange("SIGNED_OUT") barrier'ı normalde burada açar.
-        // Watchdog yine de aktif — event gelmezse safety net olarak çalışır.
-      } catch (err) {
-        // Supabase signOut başarısız olsa bile lokal state'i temizle.
-        console.warn("supabase signOut failed:", err);
-        clearTimeout(watchdog);
-        setSession(null);
-        setStatus("unauthenticated");
-        apiAuth.markReady();
+        const pushToken = await getExpoPushToken();
+        if (pushToken) {
+          await api.unregisterDevice(pushToken);
+        }
+      } catch {
+        // Bildirim izni yok ya da çevrimdışı — sessizce geç.
       }
-    } else {
-      setSession(null);
-      setStatus("unauthenticated");
-      apiAuth.markReady(); // dev fallback: unblock so X-User-Id requests proceed
+    })();
+
+    // Sunucudaki refresh token'ı iptal et. Başarısız olsa bile yereli temizle:
+    // kullanıcı çıkış yapmış sayılır, token en geç süresi dolunca ölür.
+    if (refreshToken) {
+      try {
+        await api.logout(refreshToken);
+      } catch (err) {
+        if (__DEV__) {
+          console.warn("[auth] cikis sunucuya bildirilemedi:", err);
+        }
+      }
     }
 
+    await dropSession();
+    setStatus("unauthenticated");
+    apiAuth.markReady();
   }
 
   const value: AuthContextValue = {
@@ -442,10 +390,14 @@ export function AuthProvider({ children }: PropsWithChildren) {
     error,
     isAuthenticated: status === "authenticated",
     isBooting: status === "hydrating" || status === "idle",
+    recoveryToken,
     signIn,
     signUp,
     requestPasswordReset,
-    updatePassword,
+    changePassword,
+    completePasswordReset,
+    findClaimableAccount,
+    completeAccountClaim,
     signOut,
   };
 

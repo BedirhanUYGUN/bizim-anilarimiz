@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
@@ -150,7 +151,7 @@ def test_create_pair_invite_refreshes_expired_unaccepted_invite(store: InMemoryS
     """B-030 — Süresi dolmuş ama kabul edilmemiş davet varken create_pair_invite
     hata vermeden mevcut satırı tazeler: yeni kod, yeni geçerlilik, duplicate yok.
 
-    SupabaseStore tarafında migration 18'deki partial unique index süresi dolmuş
+    DatabaseStore tarafında migration 18'deki partial unique index süresi dolmuş
     kabul edilmemiş daveti reuse zorunlu kılar; InMemoryStore de aynı semantiğe
     hizalanır (yeni satır yerine satır yeniden kullanılır)."""
     bootstrap_profiles(store)
@@ -280,9 +281,9 @@ def test_supabase_swap_couple_scope_in_path_archive_and_restore() -> None:
     Archive yönü: `{bucket}/{couple_id}/...` → `{bucket}/archived-{couple_id}/...`
     Restore yönü: tam tersi. Beklenen formatta olmayan path → None (defansif).
     """
-    from app.services.supabase_store import SupabaseStore
+    from app.services.db_store import DatabaseStore
 
-    swap = SupabaseStore._swap_couple_scope_in_path
+    swap = DatabaseStore._swap_couple_scope_in_path
     couple_id = "11111111-1111-1111-1111-111111111111"
 
     # Archive yönü
@@ -1317,6 +1318,16 @@ def test_dashboard_feb_29_birthday_in_non_leap_year(store: InMemoryStore) -> Non
 # 11. Future Capsules
 # ---------------------------------------------------------------------------
 
+# Kontrat karar 2-3: kullanıcı yalnızca açılış GÜNÜNÜ seçer; "en erken yarın".
+def _capsule_future_date(days: int = 2) -> date:
+    return date.today() + timedelta(days=days)
+
+
+def _backdate_capsule(store: InMemoryStore, capsule_id: str, *, minutes: int = 1) -> None:
+    """Açılmaya hazır (available) durumu simülasyonu: stored open_at'i geçmişe çek."""
+    store.future_capsules[capsule_id]["open_at"] = utcnow() - timedelta(minutes=minutes)
+
+
 def test_future_capsule_unlocks_only_after_open_time(store: InMemoryStore) -> None:
     bootstrap_couple(store)
     capsule = store.create_future_capsule(
@@ -1324,7 +1335,7 @@ def test_future_capsule_unlocks_only_after_open_time(store: InMemoryStore) -> No
         {
             "title": "Open later",
             "payload": "cipher-text",
-            "open_at": datetime.now(timezone.utc) + timedelta(hours=1),
+            "open_at": _capsule_future_date(2),
             "media_path": None,
         },
     )
@@ -1340,13 +1351,14 @@ def test_future_capsule_unlocks_when_time_passed(store: InMemoryStore) -> None:
         {
             "title": "Open now",
             "payload": "secret-message",
-            "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "open_at": _capsule_future_date(2),
             "media_path": None,
         },
     )
+    _backdate_capsule(store, capsule["id"], minutes=60)
     unlocked = store.unlock_future_capsule("alice", capsule["id"])
     assert unlocked["payload"] == "secret-message"
-    # SupabaseStore paritesi: açılan kapsül "opened" döner ("available" değil).
+    # DatabaseStore paritesi: açılan kapsül "opened" döner ("available" değil).
     assert unlocked["status"] == "opened"
 
 
@@ -1355,15 +1367,16 @@ def test_future_capsule_list_shows_correct_status(store: InMemoryStore) -> None:
     store.create_future_capsule("alice", {
         "title": "Locked",
         "payload": "payload1",
-        "open_at": datetime.now(timezone.utc) + timedelta(days=30),
+        "open_at": _capsule_future_date(30),
         "media_path": None,
     })
-    store.create_future_capsule("alice", {
+    available = store.create_future_capsule("alice", {
         "title": "Available",
         "payload": "payload2",
-        "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+        "open_at": _capsule_future_date(2),
         "media_path": None,
     })
+    _backdate_capsule(store, available["id"], minutes=60)
 
     capsules = store.list_future_capsules("alice")
     assert len(capsules) == 2
@@ -1377,7 +1390,7 @@ def test_future_capsule_list_shows_correct_status(store: InMemoryStore) -> None:
 
 def test_future_capsule_opened_status_preserved_when_open_at_past(store: InMemoryStore) -> None:
     """B-031 — Saklı durumu "opened" olan ve open_at'i geçmişte kalan kapsül
-    "opened" döner ("available"'a düşmez). SupabaseStore._normalize_capsule
+    "opened" döner ("available"'a düşmez). DatabaseStore._normalize_capsule
     paritesi: yalnızca "locked" → "available" yükseltilir, "opened" korunur.
     Aksi halde açılmış kapsül dev'de tekrar açılabilir görünürdü."""
     bootstrap_couple(store)
@@ -1386,10 +1399,11 @@ def test_future_capsule_opened_status_preserved_when_open_at_past(store: InMemor
         {
             "title": "Opened capsule",
             "payload": "opened-stays-opened",
-            "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "open_at": _capsule_future_date(2),
             "media_path": None,
         },
     )
+    _backdate_capsule(store, capsule["id"], minutes=60)
     store.unlock_future_capsule("alice", capsule["id"])
     # Saklı durum gerçekten "opened" ve open_at geçmişte.
     assert store.future_capsules[capsule["id"]]["status"] == "opened"
@@ -1412,9 +1426,10 @@ def test_future_capsule_couple_isolation(store: InMemoryStore) -> None:
     capsule = store.create_future_capsule("alice", {
         "title": "Private",
         "payload": "secret",
-        "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+        "open_at": _capsule_future_date(2),
         "media_path": None,
     })
+    _backdate_capsule(store, capsule["id"], minutes=60)
 
     store.ensure_profile("charlie", "charlie@example.com", "Charlie")
     store.ensure_profile("diana", "diana@example.com", "Diana")
@@ -1433,7 +1448,7 @@ def test_future_capsule_rejects_media_path_outside_couple(store: InMemoryStore) 
         store.create_future_capsule("alice", {
             "title": "Bad media",
             "payload": "secret-message",
-            "open_at": datetime.now(timezone.utc) + timedelta(days=1),
+            "open_at": _capsule_future_date(1),
             "media_path": "capsules/other-couple/file.jpg",
         })
     assert exc_info.value.status_code == 400
@@ -1449,7 +1464,7 @@ def test_create_future_capsule_respects_partner_capsule_notification_preference(
         {
             "title": "Quiet capsule",
             "payload": "payload",
-            "open_at": datetime.now(timezone.utc) + timedelta(days=1),
+            "open_at": _capsule_future_date(1),
             "media_path": None,
         },
     )
@@ -1461,7 +1476,7 @@ def test_create_future_capsule_respects_partner_capsule_notification_preference(
         {
             "title": "Visible capsule",
             "payload": "payload",
-            "open_at": datetime.now(timezone.utc) + timedelta(days=1),
+            "open_at": _capsule_future_date(1),
             "media_path": None,
         },
     )
@@ -1474,10 +1489,11 @@ def test_create_future_capsule_respects_partner_capsule_notification_preference(
 
 
 # ---------------------------------------------------------------------------
-# 11.A Future Capsules — C1 schema validation (open_at must be future)
+# 11.A Future Capsules — kontrat karar 2-3: open_at artık GÜN (date), tz→UTC +
+#       "en erken yarın" min-date kuralı store katmanında uygulanır.
 # ---------------------------------------------------------------------------
 
-def _capsule_request_kwargs(open_at: datetime) -> dict:
+def _capsule_request_kwargs(open_at: date) -> dict:
     return {
         "title": "Test capsule",
         "payload": "secret-payload",
@@ -1486,35 +1502,61 @@ def _capsule_request_kwargs(open_at: datetime) -> dict:
     }
 
 
-_OPEN_AT_ERROR = "Kapsül açılış tarihi en az 1 saat ileride olmalı."
-
-
-def test_create_capsule_with_past_open_at_rejected() -> None:
-    past = datetime.now(timezone.utc) - timedelta(days=1)
-    with pytest.raises(ValidationError) as exc_info:
-        FutureCapsuleCreateRequest(**_capsule_request_kwargs(past))
-    assert _OPEN_AT_ERROR in str(exc_info.value)
-
-
-def test_create_capsule_with_immediate_open_at_rejected() -> None:
-    immediate = datetime.now(timezone.utc) + timedelta(seconds=30)
-    with pytest.raises(ValidationError) as exc_info:
-        FutureCapsuleCreateRequest(**_capsule_request_kwargs(immediate))
-    assert _OPEN_AT_ERROR in str(exc_info.value)
-
-
-def test_create_capsule_with_future_open_at_accepted() -> None:
-    future = datetime.now(timezone.utc) + timedelta(hours=2)
-    req = FutureCapsuleCreateRequest(**_capsule_request_kwargs(future))
-    assert req.open_at == future
+def test_create_capsule_schema_accepts_date() -> None:
+    """Kontrat: schema artık `date` kabul eder (datetime değil); min-date kuralı
+    schema'da DEĞİL store'da. Geçmiş gün bile schema seviyesinde geçerlidir."""
+    req = FutureCapsuleCreateRequest(**_capsule_request_kwargs(date.today() + timedelta(days=5)))
+    assert req.open_at == date.today() + timedelta(days=5)
     assert req.payload == "secret-payload"
+    assert isinstance(req.open_at, date)
 
 
-def test_create_capsule_clock_skew_tolerance() -> None:
-    # 1 saat tabanının hemen üstü: kabul edilmeli.
-    just_past_floor = datetime.now(timezone.utc) + timedelta(hours=1, minutes=2)
-    req = FutureCapsuleCreateRequest(**_capsule_request_kwargs(just_past_floor))
-    assert req.open_at == just_past_floor
+def test_create_capsule_store_rejects_today_open_at(store: InMemoryStore) -> None:
+    """Kontrat karar 3: bugün açılış reddedilir (en erken yarın)."""
+    bootstrap_couple(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_future_capsule(
+            "alice", _capsule_request_kwargs(date.today())
+        )
+    assert exc_info.value.status_code == 400
+
+
+def test_create_capsule_store_rejects_past_open_at(store: InMemoryStore) -> None:
+    """Kontrat karar 3: geçmiş gün de reddedilir."""
+    bootstrap_couple(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.create_future_capsule(
+            "alice", _capsule_request_kwargs(date.today() - timedelta(days=1))
+        )
+    assert exc_info.value.status_code == 400
+
+
+def test_create_capsule_store_accepts_tomorrow(store: InMemoryStore) -> None:
+    """Kontrat karar 3: yarın en erken kabul edilen gündür."""
+    bootstrap_couple(store)
+    capsule = store.create_future_capsule(
+        "alice", _capsule_request_kwargs(date.today() + timedelta(days=1))
+    )
+    assert capsule["status"] == "locked"
+
+
+def test_create_capsule_open_at_converted_to_creator_timezone_midnight(store: InMemoryStore) -> None:
+    """Kontrat karar 2: seçilen günün oluşturanın tz'sindeki 00:00'ı UTC'ye çevrilir.
+
+    Europe/Istanbul (UTC+3) için yerel 00:00 → bir önceki günün 21:00 UTC'sidir.
+    """
+    bootstrap_couple(store)
+    open_date = date.today() + timedelta(days=3)
+    capsule = store.create_future_capsule(
+        "alice", _capsule_request_kwargs(open_date)
+    )
+    expected = datetime.combine(
+        open_date, time(0, 0), tzinfo=ZoneInfo("Europe/Istanbul")
+    ).astimezone(timezone.utc)
+    assert capsule["open_at"] == expected
+    # +3 ofset → UTC günü bir önceki gün 21:00.
+    assert capsule["open_at"].hour == 21
+    assert capsule["open_at"].date() == open_date - timedelta(days=1)
 
 
 # ---------------------------------------------------------------------------
@@ -1528,14 +1570,15 @@ def test_unlock_capsule_already_opened_returns_existing_state(store: InMemorySto
         {
             "title": "Idempotent open",
             "payload": "once-opened-stays-opened",
-            "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "open_at": _capsule_future_date(2),
             "media_path": None,
         },
     )
+    _backdate_capsule(store, capsule["id"], minutes=60)
     first = store.unlock_future_capsule("alice", capsule["id"])
     first_opened_at = store.future_capsules[capsule["id"]].get("opened_at")
     assert first_opened_at is not None
-    # SupabaseStore paritesi: açılmış kapsül "opened" durumunu korur.
+    # DatabaseStore paritesi: açılmış kapsül "opened" durumunu korur.
     assert first["status"] == "opened"
     assert first["payload"] == "once-opened-stays-opened"
 
@@ -1551,7 +1594,7 @@ def test_unlock_capsule_already_opened_returns_existing_state(store: InMemorySto
 # ---------------------------------------------------------------------------
 
 def test_create_capsule_with_payload_field() -> None:
-    future = datetime.now(timezone.utc) + timedelta(hours=2)
+    future = date.today() + timedelta(days=2)
     req = FutureCapsuleCreateRequest(
         title="Rename check",
         payload="dürüst-isimli-payload",
@@ -1572,13 +1615,221 @@ def test_create_capsule_store_uses_payload_key(store: InMemoryStore) -> None:
         {
             "title": "Store key check",
             "payload": "store-payload",
-            "open_at": datetime.now(timezone.utc) + timedelta(days=1),
+            "open_at": _capsule_future_date(1),
             "media_path": None,
         },
     )
     raw = store.future_capsules[capsule["id"]]
     assert raw["payload"] == "store-payload"
     assert "encrypted_payload" not in raw
+
+
+# ---------------------------------------------------------------------------
+# 11.D Future Capsules — Kontrat karar 1: partner masking (kilitliyken oluşturan
+#      dışındaki üyeye title=None) + karar 5: creator-only mutation.
+# ---------------------------------------------------------------------------
+
+def _make_couple_capsule(store: InMemoryStore, *, days: int = 5) -> dict:
+    """alice oluşturur; bob partner. Locked durumda kalır."""
+    bootstrap_couple(store)
+    return store.create_future_capsule(
+        "alice",
+        {
+            "title": "Sürpriz başlık",
+            "payload": "gizli sürpriz mesajı",
+            "open_at": _capsule_future_date(days),
+            "media_path": None,
+        },
+    )
+
+
+def test_capsule_response_includes_created_by_profile_id(store: InMemoryStore) -> None:
+    """Kontrat: yanıt `created_by_profile_id` döner (mobil 'ben mi oluşturdum?')."""
+    capsule = _make_couple_capsule(store)
+    assert capsule["created_by_profile_id"] == "alice"
+
+
+def test_locked_capsule_title_masked_for_partner_in_list(store: InMemoryStore) -> None:
+    """Kontrat karar 1 — Kilitli kapsülde partner (oluşturan değil) title=None görür."""
+    _make_couple_capsule(store)
+    # Oluşturan alice: title görünür.
+    alice_view = store.list_future_capsules("alice")[0]
+    assert alice_view["title"] == "Sürpriz başlık"
+    assert alice_view["created_by_profile_id"] == "alice"
+    # Partner bob: title None (sürpriz sızmaz).
+    bob_view = store.list_future_capsules("bob")[0]
+    assert bob_view["title"] is None
+    assert bob_view["created_by_profile_id"] == "alice"
+    assert bob_view["status"] == "locked"
+
+
+def test_locked_capsule_title_visible_for_creator_after_available(store: InMemoryStore) -> None:
+    """Kontrat karar 1 — Kapsül 'available' olunca partner de title'ı görür."""
+    capsule = _make_couple_capsule(store)
+    _backdate_capsule(store, capsule["id"], minutes=60)
+    bob_view = store.list_future_capsules("bob")[0]
+    assert bob_view["status"] == "available"
+    assert bob_view["title"] == "Sürpriz başlık"
+
+
+def test_partner_unlock_reveals_title_and_payload(store: InMemoryStore) -> None:
+    """Kontrat karar 1 — Partner açabildiğinde (available) title + payload görür."""
+    capsule = _make_couple_capsule(store)
+    _backdate_capsule(store, capsule["id"], minutes=60)
+    unlocked = store.unlock_future_capsule("bob", capsule["id"])
+    assert unlocked["title"] == "Sürpriz başlık"
+    assert unlocked["payload"] == "gizli sürpriz mesajı"
+    assert unlocked["status"] == "opened"
+
+
+def test_locked_capsule_payload_masked_for_creator_in_list(store: InMemoryStore) -> None:
+    """Kontrat — payload kilitliyken oluşturana bile açığa çıkmaz (mevcut davranış korunur)."""
+    _make_couple_capsule(store)
+    alice_view = store.list_future_capsules("alice")[0]
+    assert alice_view["payload"] is None
+
+
+def test_partner_cannot_update_locked_capsule_403(store: InMemoryStore) -> None:
+    """Kontrat karar 5 — Kilitli kapsülü yalnızca oluşturan düzenler; partner → 403."""
+    capsule = _make_couple_capsule(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_future_capsule("bob", capsule["id"], {"title": "Partner değişikliği"})
+    assert exc_info.value.status_code == 403
+    assert "yalnızca oluşturan" in exc_info.value.detail
+
+
+def test_partner_cannot_delete_locked_capsule_403(store: InMemoryStore) -> None:
+    """Kontrat karar 5 — Kilitli kapsülü yalnızca oluşturan siler; partner → 403."""
+    capsule = _make_couple_capsule(store)
+    with pytest.raises(HTTPException) as exc_info:
+        store.delete_future_capsule("bob", capsule["id"])
+    assert exc_info.value.status_code == 403
+    assert "yalnızca oluşturan" in exc_info.value.detail
+    # Silinmemiş olmalı.
+    assert capsule["id"] in store.future_capsules
+
+
+def test_creator_can_update_and_delete_locked_capsule(store: InMemoryStore) -> None:
+    """Kontrat karar 5 — Oluşturan kilitli kapsülünü düzenleyip silebilir."""
+    capsule = _make_couple_capsule(store)
+    updated = store.update_future_capsule("alice", capsule["id"], {"title": "Yeni başlık"})
+    assert updated["title"] == "Yeni başlık"
+    store.delete_future_capsule("alice", capsule["id"])
+    assert capsule["id"] not in store.future_capsules
+
+
+def test_available_capsule_partner_mutation_409_before_403(store: InMemoryStore) -> None:
+    """Kontrat sırası — Açılmaya hazır kapsülde partner mutation 409 döner (403'ten önce);
+    durum kontrolü oluşturan kontrolünden önce gelir."""
+    capsule = _make_couple_capsule(store)
+    _backdate_capsule(store, capsule["id"], minutes=60)
+    with pytest.raises(HTTPException) as exc_info:
+        store.update_future_capsule("bob", capsule["id"], {"title": "geç"})
+    assert exc_info.value.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# 11.E Future Capsules — InMemoryStore ↔ DatabaseStore parite (_normalize_capsule
+#      masking + _assert_capsule_locked_for_mutation sırası, ağ olmadan).
+# ---------------------------------------------------------------------------
+
+def _db_store():
+    from app.core.config import Settings
+    from app.services.db_store import DatabaseStore
+
+    return DatabaseStore(Settings())
+
+
+def _supabase_capsule_row(*, status: str = "locked", open_at: datetime | None = None) -> dict:
+    """DatabaseStore satır şekli: open_at ISO string, encrypted_payload, created_by_profile_id."""
+    if open_at is None:
+        open_at = utcnow() + timedelta(days=5)
+    return {
+        "id": "cap-1",
+        "couple_id": "couple-1",
+        "created_by_profile_id": "alice",
+        "title": "Sürpriz başlık",
+        "encrypted_payload": "gizli sürpriz mesajı",
+        "open_at": open_at.isoformat(),
+        "media_path": None,
+        "status": status,
+        "created_at": utcnow().isoformat(),
+    }
+
+
+def test_supabase_normalize_capsule_masks_title_for_partner() -> None:
+    """Parite — DatabaseStore._normalize_capsule kilitli kapsülde partnere title=None
+    döner; created_by_profile_id ve InMemory ile aynı maskleme."""
+    sb = _db_store()
+    row = _supabase_capsule_row()
+    creator_view = sb._normalize_capsule(row, viewer_id="alice", include_payload=False)
+    partner_view = sb._normalize_capsule(row, viewer_id="bob", include_payload=False)
+    assert creator_view["title"] == "Sürpriz başlık"
+    assert creator_view["created_by_profile_id"] == "alice"
+    assert partner_view["title"] is None
+    assert partner_view["created_by_profile_id"] == "alice"
+    # payload kilitliyken her iki tarafta da None.
+    assert creator_view["payload"] is None
+    assert partner_view["payload"] is None
+
+
+def test_supabase_normalize_capsule_reveals_for_partner_when_available() -> None:
+    """Parite — available olunca DatabaseStore da partnere title gösterir."""
+    sb = _db_store()
+    row = _supabase_capsule_row(open_at=utcnow() - timedelta(minutes=1))
+    partner_view = sb._normalize_capsule(row, viewer_id="bob", include_payload=True)
+    assert partner_view["status"] == "available"
+    assert partner_view["title"] == "Sürpriz başlık"
+    assert partner_view["payload"] == "gizli sürpriz mesajı"
+
+
+def test_supabase_assert_mutation_409_before_403_parity() -> None:
+    """Parite — DatabaseStore._assert_capsule_locked_for_mutation: açılmaya hazır
+    kapsülde 409 (403'ten önce), kilitli ama partner ise 403."""
+    sb = _db_store()
+    available_row = _supabase_capsule_row(open_at=utcnow() - timedelta(minutes=1))
+    with pytest.raises(HTTPException) as exc_409:
+        sb._assert_capsule_locked_for_mutation(available_row, viewer_id="bob", action="update")
+    assert exc_409.value.status_code == 409
+
+    locked_row = _supabase_capsule_row()
+    with pytest.raises(HTTPException) as exc_403:
+        sb._assert_capsule_locked_for_mutation(locked_row, viewer_id="bob", action="update")
+    assert exc_403.value.status_code == 403
+    # Oluşturan için sorunsuz geçer.
+    sb._assert_capsule_locked_for_mutation(locked_row, viewer_id="alice", action="update")
+
+
+def test_inmemory_supabase_normalize_capsule_parity() -> None:
+    """Parite — aynı mantıksal kapsül için InMemory ve Supabase view'ları (open_at
+    formatı dışında) bit-bit aynı maskleme + alan setini döner."""
+    sb = _db_store()
+    store = InMemoryStore(
+        profiles={}, devices={}, invites={}, couples={}, memories={},
+        bucket_items={}, special_dates={}, future_capsules={}, notifications={},
+    )
+    open_at = utcnow() + timedelta(days=5)
+    in_memory_capsule = {
+        "id": "cap-1",
+        "couple_id": "couple-1",
+        "created_by": "alice",
+        "title": "Sürpriz başlık",
+        "payload": "gizli sürpriz mesajı",
+        "open_at": open_at,
+        "media_path": None,
+        "status": "locked",
+        "created_at": utcnow(),
+    }
+    sb_row = _supabase_capsule_row(open_at=open_at)
+
+    for viewer in ("alice", "bob"):
+        im_view = store._capsule_view(in_memory_capsule, viewer_id=viewer)
+        sb_view = sb._normalize_capsule(sb_row, viewer_id=viewer, include_payload=False)
+        assert im_view["title"] == sb_view["title"]
+        assert im_view["status"] == sb_view["status"]
+        assert im_view["created_by_profile_id"] == sb_view["created_by_profile_id"]
+        assert im_view["payload"] == sb_view["payload"]
+        assert set(im_view.keys()) == set(sb_view.keys())
 
 
 # ---------------------------------------------------------------------------
@@ -2370,37 +2621,43 @@ def test_bucket_update_rejects_past_target_date() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 23. Phase 2 validation — capsule open_at en az 1 saat ileride (B-007)
+# 23. Kontrat karar 2-3 — capsule open_at: tz→UTC dönüşüm + "en erken yarın"
+#     min-date (eski "en az 1 saat" schema kuralı kaldırıldı, store'a taşındı).
 # ---------------------------------------------------------------------------
 
-def test_capsule_rejects_open_at_in_past() -> None:
-    """B-007 — Geçmiş open_at reddedilir."""
-    with pytest.raises(ValidationError):
-        FutureCapsuleCreateRequest(
-            title="Geçmiş",
-            payload="abcdefgh",
-            open_at=datetime.now(timezone.utc) - timedelta(hours=1),
-        )
+def test_capsule_open_at_helper_converts_utc_offset_timezone() -> None:
+    """Kontrat karar 2: New York (UTC-4/-5) için yerel 00:00 → aynı günün
+    sabah UTC'sidir (pozitif ofset). tz sınırını helper seviyesinde doğrular."""
+    from app.services.store import capsule_open_at_utc
+
+    open_date = date(2026, 7, 1)
+    result = capsule_open_at_utc(open_date, "America/New_York")
+    expected = datetime.combine(
+        open_date, time(0, 0), tzinfo=ZoneInfo("America/New_York")
+    ).astimezone(timezone.utc)
+    assert result == expected
+    # New York yaz saati UTC-4 → 00:00 yerel = 04:00 UTC (aynı gün).
+    assert result.date() == open_date
+    assert result.hour == 4
 
 
-def test_capsule_rejects_open_at_less_than_one_hour_future() -> None:
-    """B-007 — 30dk sonrası reddedilir; en az 1 saat ileride olmalı."""
-    with pytest.raises(ValidationError):
-        FutureCapsuleCreateRequest(
-            title="Yakın",
-            payload="abcdefgh",
-            open_at=datetime.now(timezone.utc) + timedelta(minutes=30),
-        )
+def test_capsule_min_open_date_is_tomorrow_in_creator_timezone() -> None:
+    """Kontrat karar 3: min açılış günü oluşturanın tz'sinde yarın."""
+    from app.services.store import capsule_min_open_date
+
+    tz = "Europe/Istanbul"
+    expected = datetime.now(ZoneInfo(tz)).date() + timedelta(days=1)
+    assert capsule_min_open_date(tz) == expected
 
 
-def test_capsule_accepts_open_at_two_hours_future() -> None:
-    """B-007 — 2 saat sonrası kabul edilir."""
-    req = FutureCapsuleCreateRequest(
-        title="OK",
-        payload="abcdefgh",
-        open_at=datetime.now(timezone.utc) + timedelta(hours=2),
-    )
-    assert req.payload == "abcdefgh"
+def test_capsule_open_at_helper_falls_back_to_istanbul_for_invalid_tz() -> None:
+    """Kontrat: geçersiz/boş tz → Europe/Istanbul fallback."""
+    from app.services.store import capsule_open_at_utc
+
+    open_date = date(2026, 7, 1)
+    fallback = capsule_open_at_utc(open_date, "Not/AZone")
+    istanbul = capsule_open_at_utc(open_date, "Europe/Istanbul")
+    assert fallback == istanbul
 
 
 # ---------------------------------------------------------------------------
@@ -2560,10 +2817,11 @@ def test_capsule_response_uses_payload_not_unlocked_payload(store: InMemoryStore
         {
             "title": "Rename",
             "payload": "icerik",
-            "open_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "open_at": _capsule_future_date(2),
             "media_path": None,
         },
     )
+    _backdate_capsule(store, capsule["id"], minutes=60)
     # list'te kilitlenmiş ya da açılmamış payload None
     capsules = store.list_future_capsules("alice")
     target = next(c for c in capsules if c["id"] == capsule["id"])
@@ -2718,9 +2976,9 @@ def test_supabase_signed_url_default_ttl_is_300_seconds() -> None:
     Storage object rename Faz 4'e bırakıldığı için TTL düşürme tek koruma."""
     import inspect
 
-    from app.services.supabase_store import SupabaseStore
+    from app.services.db_store import DatabaseStore
 
-    sig = inspect.signature(SupabaseStore._create_signed_url)
+    sig = inspect.signature(DatabaseStore._create_signed_url)
     assert sig.parameters["expires_in"].default == 300
 
 
@@ -3134,15 +3392,17 @@ def test_delete_account_removes_devices_and_invites(store: InMemoryStore) -> Non
     assert invite["id"] not in store.invites
 
 
-# ---- C4: Capsule edit + delete ----------------------------------------------
+# ---- C4: Capsule edit + delete (kontrat karar 5 ile güncellendi) ------------
 
 
-def _future_open_at(hours: int = 2) -> datetime:
-    return datetime.now(timezone.utc) + timedelta(hours=hours)
+def _future_open_at(days: int = 2) -> date:
+    """Kontrat karar 2-3: open_at artık GÜN (date)."""
+    return date.today() + timedelta(days=days)
 
 
 def test_update_locked_capsule_succeeds(store: InMemoryStore) -> None:
-    """C4 — Locked kapsülün title/open_at güncellenebilir."""
+    """Kontrat karar 5 — Locked kapsülün title/open_at oluşturan tarafından
+    güncellenebilir. open_at tz→UTC dönüşümden geçer."""
     bootstrap_couple(store)
     capsule = store.create_future_capsule(
         "alice",
@@ -3153,20 +3413,23 @@ def test_update_locked_capsule_succeeds(store: InMemoryStore) -> None:
             "media_path": None,
         },
     )
-    new_open_at = _future_open_at(72)
+    new_open_date = _future_open_at(72)
     updated = store.update_future_capsule(
         "alice",
         capsule["id"],
-        {"title": "Yeni başlık", "open_at": new_open_at},
+        {"title": "Yeni başlık", "open_at": new_open_date},
     )
     assert updated["title"] == "Yeni başlık"
-    assert updated["open_at"] == new_open_at
+    expected = datetime.combine(
+        new_open_date, time(0, 0), tzinfo=ZoneInfo("Europe/Istanbul")
+    ).astimezone(timezone.utc)
+    assert updated["open_at"] == expected
     # status hâlâ locked (open_at ileride).
     assert updated["status"] == "locked"
 
 
 def test_update_available_capsule_409(store: InMemoryStore) -> None:
-    """C4 — open_at geçmişte (available durumu) → 409."""
+    """Kontrat karar 5 — open_at geçmişte (available durumu) → 409 (403'ten önce)."""
     bootstrap_couple(store)
     capsule = store.create_future_capsule(
         "alice",
@@ -3187,7 +3450,7 @@ def test_update_available_capsule_409(store: InMemoryStore) -> None:
 
 
 def test_update_opened_capsule_409(store: InMemoryStore) -> None:
-    """C4 — Kapsül açıldıktan sonra düzenlenemez."""
+    """Kontrat karar 5 — Kapsül açıldıktan sonra düzenlenemez."""
     bootstrap_couple(store)
     capsule = store.create_future_capsule(
         "alice",
@@ -3208,7 +3471,7 @@ def test_update_opened_capsule_409(store: InMemoryStore) -> None:
 
 
 def test_delete_locked_capsule_succeeds(store: InMemoryStore) -> None:
-    """C4 — Locked kapsül silinebilir."""
+    """Kontrat karar 5 — Locked kapsül oluşturan tarafından silinebilir."""
     bootstrap_couple(store)
     capsule = store.create_future_capsule(
         "alice",
@@ -3224,7 +3487,7 @@ def test_delete_locked_capsule_succeeds(store: InMemoryStore) -> None:
 
 
 def test_delete_opened_capsule_409(store: InMemoryStore) -> None:
-    """C4 — Açılmış kapsül silinemez."""
+    """Kontrat karar 5 — Açılmış kapsül silinemez."""
     bootstrap_couple(store)
     capsule = store.create_future_capsule(
         "alice",
@@ -3262,7 +3525,7 @@ def test_update_capsule_404_for_unknown(store: InMemoryStore) -> None:
 
 
 def test_update_capsule_cross_couple_403(store: InMemoryStore) -> None:
-    """C4 — Başka couple'ın kapsülünü düzenlenemez."""
+    """C4 — Başka couple'ın kapsülünü düzenlenemez (couple izolasyonu 403)."""
     bootstrap_couple(store)
     capsule = store.create_future_capsule(
         "alice",
@@ -3484,7 +3747,7 @@ def test_relationship_breakdown_walk_back_invariant() -> None:
 
 def test_memory_media_preserves_insertion_order(store: InMemoryStore) -> None:
     """InMemoryStore medyayı ekleniş sırasıyla döndürür (append-only liste).
-    SupabaseStore created_at+id tiebreaker ile okumalar arası deterministik/stabil
+    DatabaseStore created_at+id tiebreaker ile okumalar arası deterministik/stabil
     sıra garanti eder; ancak aynı batch'te eklenen medyalarda sıra tanımsızdır
     (created_at statement bazlı aynıdır, id uuid'dir) — yükleme sırası garanti edilmez."""
     bootstrap_couple(store)

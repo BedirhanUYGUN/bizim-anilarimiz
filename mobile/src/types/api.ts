@@ -38,6 +38,7 @@ export type NotificationType =
   | "think_of_you"
   | "capsule"
   | "capsule_available"
+  | "capsule_ready"
   | "memory_activity"
   | "bucket_activity";
 
@@ -155,24 +156,29 @@ export type SpecialDateUpdate = {
 // F4.1
 export type FutureCapsule = {
   id: string;
-  title: string;
-  open_at: string;
+  // Kilitli kapsülde oluşturan değilse null (backend maskeleme, Karar 1).
+  title: string | null;
+  open_at: string; // UTC ISO datetime (çıkışta); gün bazlı gösterim için tz dönüşümü gerekir
   status: "locked" | "available" | "opened";
   media_path: string | null;
   // Kapsül açıldıktan sonra dolu, kilitliyken null. Backend "payload" alanı.
   payload: string | null;
+  // Kimin oluşturduğu — creator-only aksiyon gating için (Karar 5).
+  created_by_profile_id: string;
   created_at: string;
 };
 
 export type CapsuleCreate = {
   title: string;
   payload: string;
+  // Gün string'i: "YYYY-MM-DD". Backend oluşturanın timezone'unda 00:00'e çevirir.
   open_at: string;
   media_path?: string | null;
 };
 
 export type FutureCapsuleUpdate = {
   title?: string;
+  // Gün string'i: "YYYY-MM-DD". Backend oluşturanın timezone'unda 00:00'e çevirir.
   open_at?: string;
   media_path?: string | null;
 };
@@ -264,13 +270,39 @@ export type PairInviteResponse = {
   created_at: string;
 };
 
-// D-006: Bootstrap session yanıtı. `POST /auth/session/supabase` çıktısı.
+// Kayıt / giriş / token yenileme yanıtı.
 export type SessionResponse = {
   user_id: string;
   email: string | null;
   profile_completed: boolean;
   created_at: string;
-  auth_mode: "supabase" | "development-fallback";
+  auth_mode: "password" | "development-fallback";
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  /** Access token'ın kaç saniye geçerli olduğu. */
+  expires_in: number;
+  email_verified: boolean;
+  /** Sunucu e-posta doğrulamasını zorunlu tutuyor mu? */
+  verification_required: boolean;
+};
+
+/**
+ * Taşınan bir hesabın sahiplenme ekranına gösterilecek bilgi.
+ *
+ * Supabase'den taşınan hesapların parolaları getirilemedi; kullanıcı bir kez
+ * yeni parola belirler. Cihazın bu hesaba kayıtlı olması kimlik kanıtıdır.
+ */
+export type ClaimChallenge = {
+  claim_token: string;
+  masked_email: string;
+  full_name: string | null;
+  expires_in: number;
+};
+
+/** Şifre sıfırlama, e-posta doğrulama ve çıkış uçlarının yanıtı. */
+export type MessageResponse = {
+  message: string;
 };
 
 export type PairInviteRecover = {

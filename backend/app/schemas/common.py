@@ -15,11 +15,12 @@ NotificationType = Literal[
     "think_of_you",
     "capsule",
     "capsule_available",
+    "capsule_ready",
     "memory_activity",
     "bucket_activity",
 ]
 SpecialDateCategory = Literal["anniversary", "birthday", "special"]
-AuthMode = Literal["supabase", "development-fallback"]
+AuthMode = Literal["password", "development-fallback"]
 
 
 class APIModel(BaseModel):

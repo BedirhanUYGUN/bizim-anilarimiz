@@ -1,12 +1,10 @@
-// S-019: Inline script CSP 'unsafe-inline' bagimliligini kaldirmak icin
-// dis kaynak olarak tasindi. Auth callback redirect (Supabase magic link
-// donus URL'i) icin tum sorgu + hash parametrelerini koruyarak yonlendirir.
-import { getAuthLandingRedirect } from "./auth-callback-utils.mjs";
+// S-019: Satir ici script yerine dis kaynak — CSP 'unsafe-inline' gerekmiyor.
+//
+// Ana sayfaya token'li bir baglantiyla gelinirse (bazi e-posta istemcileri
+// yonlendirmede yolu kaybediyor) kullanici sifre sifirlama sayfasina tasinir.
+import { hasAuthCallback } from "./auth-callback-utils.mjs";
 
-const redirectTo = getAuthLandingRedirect(
-  window.location.search,
-  window.location.hash,
-);
-if (redirectTo) {
-  window.location.replace(redirectTo);
+if (hasAuthCallback(window.location.search, window.location.hash)) {
+  const suffix = `${window.location.search || ""}${window.location.hash || ""}`;
+  window.location.replace(`/reset-password.html${suffix}`);
 }

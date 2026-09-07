@@ -10,11 +10,10 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { api, ApiError } from "../../src/api/client";
+import { API_URL, ApiError, api } from "../../src/api/client";
 import { useAuth } from "../../src/context/AuthContext";
 import { useTheme, type ThemeMode } from "../../src/context/ThemeContext";
 import { spacing } from "../../src/constants/theme";
-import { supabase } from "../../src/lib/supabase";
 import { qk } from "../../src/lib/queryKeys";
 import { AnimatedCounter } from "../../src/components/animated/AnimatedCounter";
 import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
@@ -27,7 +26,7 @@ import { useToast } from "../../src/components/ui/toast/useToast";
 import { compressImage } from "../../src/utils/imageCompression";
 import { extractDetail } from "../../src/utils/extractDetail";
 import { retryWithBackoff } from "../../src/utils/retry";
-import { UploadError, uploadFile, verifyUpload } from "../../src/utils/upload";
+import { UploadError, uploadFile } from "../../src/utils/upload";
 import { getRelationshipStartDateError } from "../../src/utils/validation";
 import { safeBack } from "../../src/utils/safeBack";
 import {
@@ -91,11 +90,12 @@ function categoryIcon(category: string): keyof typeof Ionicons.glyphMap {
 }
 
 function buildAvatarPublicUrl(storagePath: string): string {
+  // Avatarlar herkese acik bucket'ta durur; imzali bilet gerekmez, bu yuzden
+  // adres kalicidir ve istemci onbellegi calisir.
   const normalized = storagePath.startsWith(`${AVATAR_BUCKET}/`)
     ? storagePath.slice(AVATAR_BUCKET.length + 1)
     : storagePath;
-  const { data } = supabase.storage.from(AVATAR_BUCKET).getPublicUrl(normalized);
-  return data.publicUrl;
+  return `${API_URL}/storage/${AVATAR_BUCKET}/${normalized}`;
 }
 
 function deviceTimezone(): string | null {
@@ -126,7 +126,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 export default function ProfileScreen() {
   const toast = useToast();
   const dialog = useDialog();
-  const { signOut, updatePassword } = useAuth();
+  const { signOut, changePassword } = useAuth();
   const queryClient = useQueryClient();
   const themeCtx = useTheme();
   const { colors, mode, setMode } = themeCtx;
@@ -161,6 +161,7 @@ export default function ProfileScreen() {
 
   const [passwordSheetOpen, setPasswordSheetOpen] = useState(false);
   const [notificationSheetOpen, setNotificationSheetOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPasswordConfirm, setNewPasswordConfirm] = useState("");
   const [passwordSaving, setPasswordSaving] = useState(false);
@@ -330,8 +331,6 @@ export default function ProfileScreen() {
             err instanceof UploadError && (err.code === "network" || err.code === "timeout"),
         },
       );
-      const bucket = presign.bucket ?? AVATAR_BUCKET;
-      await verifyUpload(bucket, presign.storage_path);
       const publicUrl = buildAvatarPublicUrl(presign.storage_path);
       updateProfileMutation.mutate(
         { avatar_url: publicUrl },
@@ -413,6 +412,7 @@ export default function ProfileScreen() {
   }
 
   function openPasswordSheet() {
+    setCurrentPassword("");
     setNewPassword("");
     setNewPasswordConfirm("");
     setPasswordError("");
@@ -421,6 +421,10 @@ export default function ProfileScreen() {
 
   async function handleSavePassword() {
     setPasswordError("");
+    if (!currentPassword) {
+      setPasswordError("Mevcut şifreni gir.");
+      return;
+    }
     if (newPassword.length < 6) {
       setPasswordError("Şifre en az 6 karakter olmalı.");
       return;
@@ -431,7 +435,7 @@ export default function ProfileScreen() {
     }
     try {
       setPasswordSaving(true);
-      await updatePassword(newPassword);
+      await changePassword(currentPassword, newPassword);
       setPasswordSheetOpen(false);
       toast.show({ tone: "success", title: "Şifren güncellendi." });
     } catch (err) {
@@ -846,10 +850,20 @@ export default function ProfileScreen() {
       <Sheet
         isOpen={passwordSheetOpen}
         onClose={() => setPasswordSheetOpen(false)}
-        snapPoints={["55%"]}
+        snapPoints={["70%"]}
         title="Şifreyi Değiştir"
       >
         <Sheet.Body>
+          <Text style={styles.label}>Mevcut şifre</Text>
+          <TextInput
+            style={styles.input}
+            value={currentPassword}
+            onChangeText={setCurrentPassword}
+            placeholder="Şu anki şifren"
+            placeholderTextColor={colors.muted}
+            secureTextEntry
+            autoCapitalize="none"
+          />
           <Text style={styles.label}>Yeni şifre</Text>
           <TextInput
             style={styles.input}
