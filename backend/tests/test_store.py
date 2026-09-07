@@ -21,6 +21,7 @@ from app.schemas.profile import ProfileUpdateRequest
 from app.services.store import (
     InMemoryStore,
     build_relationship_counter,
+    capsule_min_open_date,
     generate_invite_code,
     relationship_breakdown,
     utcnow,
@@ -1319,8 +1320,21 @@ def test_dashboard_feb_29_birthday_in_non_leap_year(store: InMemoryStore) -> Non
 # ---------------------------------------------------------------------------
 
 # Kontrat karar 2-3: kullanıcı yalnızca açılış GÜNÜNÜ seçer; "en erken yarın".
+#
+# "Yarın" oluşturanın saat diliminde hesaplanır (profil varsayılanı
+# Europe/Istanbul, UTC+3). UTC'ye göre hesaplarsak testler günün belirli
+# saatlerinde kırılır: UTC 21:00'den sonra İstanbul'da gün çoktan dönmüştür ve
+# "UTC yarını" artık geçerli bir açılış günü değildir. Bu yüzden tarihler
+# uygulamanın kendi yardımcısından türetilir.
+CAPSULE_TIMEZONE = "Europe/Istanbul"
+
+
 def _capsule_future_date(days: int = 2) -> date:
-    return date.today() + timedelta(days=days)
+    """Kabul edilen en erken günden `days - 1` gün sonrası.
+
+    `_capsule_future_date(1)` = en erken kabul edilen gün.
+    """
+    return capsule_min_open_date(CAPSULE_TIMEZONE) + timedelta(days=days - 1)
 
 
 def _backdate_capsule(store: InMemoryStore, capsule_id: str, *, minutes: int = 1) -> None:
@@ -1505,8 +1519,9 @@ def _capsule_request_kwargs(open_at: date) -> dict:
 def test_create_capsule_schema_accepts_date() -> None:
     """Kontrat: schema artık `date` kabul eder (datetime değil); min-date kuralı
     schema'da DEĞİL store'da. Geçmiş gün bile schema seviyesinde geçerlidir."""
-    req = FutureCapsuleCreateRequest(**_capsule_request_kwargs(date.today() + timedelta(days=5)))
-    assert req.open_at == date.today() + timedelta(days=5)
+    expected_date = _capsule_future_date(5)
+    req = FutureCapsuleCreateRequest(**_capsule_request_kwargs(expected_date))
+    assert req.open_at == expected_date
     assert req.payload == "secret-payload"
     assert isinstance(req.open_at, date)
 
@@ -1535,7 +1550,7 @@ def test_create_capsule_store_accepts_tomorrow(store: InMemoryStore) -> None:
     """Kontrat karar 3: yarın en erken kabul edilen gündür."""
     bootstrap_couple(store)
     capsule = store.create_future_capsule(
-        "alice", _capsule_request_kwargs(date.today() + timedelta(days=1))
+        "alice", _capsule_request_kwargs(_capsule_future_date(1))
     )
     assert capsule["status"] == "locked"
 
@@ -1546,7 +1561,7 @@ def test_create_capsule_open_at_converted_to_creator_timezone_midnight(store: In
     Europe/Istanbul (UTC+3) için yerel 00:00 → bir önceki günün 21:00 UTC'sidir.
     """
     bootstrap_couple(store)
-    open_date = date.today() + timedelta(days=3)
+    open_date = _capsule_future_date(3)
     capsule = store.create_future_capsule(
         "alice", _capsule_request_kwargs(open_date)
     )

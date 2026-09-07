@@ -21,7 +21,7 @@ import pytest
 
 from app.core.config import Settings
 from app.services.auth import hash_opaque_token, hash_password, utcnow
-from app.services.store import InMemoryStore
+from app.services.store import InMemoryStore, capsule_min_open_date
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "").strip()
 
@@ -489,8 +489,15 @@ def test_capsule_unlock_after_open_date(store) -> None:
     alice = _make_user(store, "alice")
     bob = _make_user(store, "bob")
     _pair(store, alice, bob)
+    # "Yarın" oluşturanın saat diliminde hesaplanır; UTC'ye göre kurulan bir
+    # tarih günün belirli saatlerinde geçersiz olurdu.
     capsule = store.create_future_capsule(
-        alice, {"title": "Yakında", "payload": "içerik burada", "open_at": date.today() + timedelta(days=1)}
+        alice,
+        {
+            "title": "Yakında",
+            "payload": "içerik burada",
+            "open_at": capsule_min_open_date("Europe/Istanbul"),
+        },
     )
 
     store._update(
