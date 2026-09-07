@@ -153,8 +153,13 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           GIT_COMMIT: ${{ github.sha }}
         run: |
+          # Betik stdin ile beslenmez: sunucuda stdin okuyan bir komut
+          # (docker compose exec gibi) betigin geri kalanini yutar ve betik
+          # sessizce erken biter. Once kopyalanir, sonra dosyadan calistirilir.
+          scp -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes \
+            deploy/vps/deploy.sh "$VPS_USER@$VPS_HOST:/tmp/darling-deploy.sh"
           ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes "$VPS_USER@$VPS_HOST" \
-            "GIT_COMMIT=$GIT_COMMIT bash -s" < deploy/vps/deploy.sh
+            "GIT_COMMIT=$GIT_COMMIT bash /tmp/darling-deploy.sh; rc=\$?; rm -f /tmp/darling-deploy.sh; exit \$rc"
 
       - name: Yayin dogrulamasi
         env:
