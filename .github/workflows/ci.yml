@@ -134,6 +134,11 @@ jobs:
     environment: production
 
     steps:
+      # deploy.sh runner'dan stdin ile besleniyor; dosyanin calisma dizininde
+      # olmasi icin depo checkout edilmeli.
+      - name: Checkout
+        uses: actions/checkout@v6
+
       - name: SSH anahtarini hazirla
         run: |
           mkdir -p ~/.ssh
