@@ -1,4 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { assertPrivateCacheEpoch, getPrivateCacheEpoch } from "../lib/relationshipCache";
+import { usePrivateMutation } from "./usePrivateMutation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -26,10 +28,12 @@ export function useSpecialDatesQuery() {
 
 export function useCreateSpecialDate() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (data: SpecialDateCreate) => api.createSpecialDate(data),
     onMutate: async (data) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.specialDates() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<SpecialDate[]>(qk.specialDates());
       const optimistic: SpecialDate = {
         id: optimisticId(),
@@ -60,11 +64,13 @@ export function useCreateSpecialDate() {
 
 export function useUpdateSpecialDate() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: ({ id, data }: { id: string; data: SpecialDateUpdate }) =>
       api.updateSpecialDate(id, data),
     onMutate: async ({ id, data }) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.specialDates() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<SpecialDate[]>(qk.specialDates());
       queryClient.setQueryData<SpecialDate[]>(qk.specialDates(), (old) =>
         (old ?? []).map((sd) =>
@@ -89,10 +95,12 @@ export function useUpdateSpecialDate() {
 
 export function useDeleteSpecialDate() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (id: string) => api.deleteSpecialDate(id),
     onMutate: async (id) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.specialDates() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<SpecialDate[]>(qk.specialDates());
       queryClient.setQueryData<SpecialDate[]>(
         qk.specialDates(),

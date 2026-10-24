@@ -11,7 +11,9 @@ import type {
   FutureCapsule,
   FutureCapsuleUpdate,
   Memory,
+  MemoryCreate,
   MemoryComment,
+  MemoryMediaInput,
   MemoryMapPoint,
   MemoryUpdate,
   NudgeResponse,
@@ -30,6 +32,7 @@ import type {
   UploadPresignResponse,
 } from "../types/api";
 import { captureException, createRequestId } from "../lib/observability";
+import { getPrivateCacheEpoch } from "../lib/relationshipCache";
 
 export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 export const DEMO_USER_ID = "demo-alice";
@@ -64,17 +67,16 @@ let onSessionLost: (() => void) | null = null;
 async function ensureRefresh(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
   if (!refreshHandler) return null;
-  refreshPromise = (async () => {
-    try {
-      const token = await refreshHandler!();
-      return token;
-    } catch {
-      return null;
-    } finally {
-      refreshPromise = null;
-    }
-  })();
-  return refreshPromise;
+  const handler = refreshHandler;
+  // Defer the handler until the flight is assigned, including synchronous throws.
+  const flight: Promise<string | null> = Promise.resolve()
+    .then(() => refreshPromise === flight ? handler() : null)
+    .catch(() => null)
+    .finally(() => {
+      if (refreshPromise === flight) refreshPromise = null;
+    });
+  refreshPromise = flight;
+  return flight;
 }
 
 // ─── apiAuth — AuthContext calls these on status transitions ────────────────
@@ -88,6 +90,11 @@ export const apiAuth = {
   },
   resetReady(): void {
     resetAuthReady();
+  },
+  resetRefresh(): void {
+    // Account boundaries detach old work. A relationship change keeps the same
+    // rotating refresh token, so it must continue sharing the current flight.
+    refreshPromise = null;
   },
   setRefreshHandler(fn: (() => Promise<string | null>) | null): void {
     refreshHandler = fn;
@@ -178,10 +185,23 @@ type InternalInit = RequestInit & { __isRetry?: boolean };
 // Used by both request() and exportMemoriesZip() to avoid duplicating the
 // single-flight refresh logic.
 
-async function withAuthRetry(doFetch: () => Promise<Response>): Promise<Response> {
+function assertRequestScope(epoch: number | undefined, requestId?: string): void {
+  if (epoch !== undefined && epoch !== getPrivateCacheEpoch()) {
+    throw new ApiError(0, "İşlem sırasında hesap veya partner değişti.", requestId);
+  }
+}
+
+async function withAuthRetry(
+  doFetch: () => Promise<Response>,
+  assertScope: () => void,
+): Promise<Response> {
   const response = await doFetch();
+  assertScope();
   if (response.status === 401) {
     const newToken = await ensureRefresh();
+    // A previous scope's refresh must neither retry its request nor overwrite
+    // the credentials already adopted by the next account or relationship.
+    assertScope();
     if (newToken) {
       accessToken = newToken;
       // M-019: doFetch closure'ı yenilenen accessToken'i okur. Retry tek bir
@@ -189,6 +209,7 @@ async function withAuthRetry(doFetch: () => Promise<Response>): Promise<Response
       // çağrı YOK. Bu yeni 401 token'in refresh sonrası bile geçersiz olduğu
       // anlamına geldiği için session-lost olarak işle.
       const retryResponse = await doFetch();
+      assertScope();
       if (retryResponse.status === 401) {
         onSessionLost?.();
       }
@@ -216,6 +237,7 @@ async function awaitReadyOrAbort(signal: AbortSignal): Promise<void> {
 }
 
 async function request<T>(path: string, init?: InternalInit, options?: RequestOptions): Promise<T> {
+  const epoch = options?.skipAuth ? undefined : getPrivateCacheEpoch();
   const requestId = createRequestId();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -226,6 +248,7 @@ async function request<T>(path: string, init?: InternalInit, options?: RequestOp
   try {
     if (!options?.skipAuth) {
       await awaitReadyOrAbort(controller.signal);
+      assertRequestScope(epoch, requestId);
     }
   } catch (err) {
     clearTimeout(timeoutId);
@@ -238,6 +261,7 @@ async function request<T>(path: string, init?: InternalInit, options?: RequestOp
   const isRetry = Boolean(init?.__isRetry);
 
   async function doFetch(): Promise<Response> {
+    assertRequestScope(epoch, requestId);
     return fetch(`${API_URL}${path}`, {
       ...init,
       __isRetry: undefined,
@@ -255,9 +279,10 @@ async function request<T>(path: string, init?: InternalInit, options?: RequestOp
       // Retry ya da oturumsuz uç — token yenileme döngüsüne girme.
       response = await doFetch();
     } else {
-      response = await withAuthRetry(doFetch);
+      response = await withAuthRetry(doFetch, () => assertRequestScope(epoch, requestId));
     }
   } catch (err: unknown) {
+    if (err instanceof ApiError) throw err;
     if (err instanceof Error && err.name === "AbortError") {
       logApiFailure(path, "Bağlantı zaman aşımına uğradı.", undefined, requestId);
       captureException(err, { area: "api", path, requestId, reason: "timeout" });
@@ -313,11 +338,13 @@ export const api = {
    * (nadir kilit riski kapatılır).
    */
   async exportMemoriesZip(): Promise<Blob> {
+    const epoch = getPrivateCacheEpoch();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
       await awaitReadyOrAbort(controller.signal);
+      assertRequestScope(epoch);
     } catch (err) {
       clearTimeout(timeoutId);
       if (err instanceof Error && err.name === "AbortError") {
@@ -327,6 +354,7 @@ export const api = {
     }
 
     async function doFetch(): Promise<Response> {
+      assertRequestScope(epoch);
       return fetch(`${API_URL}/memories/export`, {
         signal: controller.signal,
         headers: buildHeaders(),
@@ -335,8 +363,9 @@ export const api = {
 
     let response: Response;
     try {
-      response = await withAuthRetry(doFetch);
+      response = await withAuthRetry(doFetch, () => assertRequestScope(epoch));
     } catch (err: unknown) {
+      if (err instanceof ApiError) throw err;
       if (err instanceof Error && err.name === "AbortError") {
         throw new ApiError(0, "Bağlantı zaman aşımına uğradı.");
       }
@@ -476,13 +505,7 @@ export const api = {
   listMemoriesPaged(limit: number, offset: number) {
     return request<Memory[]>(`/memories?limit=${limit}&offset=${offset}`);
   },
-  createMemory(payload: {
-    text?: string;
-    happened_at?: string;
-    latitude?: number;
-    longitude?: number;
-    media?: { storage_path: string; media_type: "photo" | "video"; thumbnail_path?: string | null }[];
-  }) {
+  createMemory(payload: MemoryCreate) {
     return request<Memory>("/memories", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -584,11 +607,12 @@ export const api = {
   },
   addMemoryMedia(
     memoryId: string,
-    media: { storage_path: string; media_type: "photo" | "video"; thumbnail_path?: string | null }[],
+    media: MemoryMediaInput[],
+    clientOperationId?: string,
   ) {
     return request<Memory>(`/memories/${memoryId}/media`, {
       method: "POST",
-      body: JSON.stringify({ media }),
+      body: JSON.stringify({ media, client_operation_id: clientOperationId }),
     });
   },
   deleteMemoryMedia(memoryId: string, mediaId: string) {
@@ -620,8 +644,17 @@ export const api = {
       body: JSON.stringify(data),
     });
   },
-  unregisterDevice(token: string) {
-    return request<void>(`/devices/${encodeURIComponent(token)}`, { method: "DELETE" });
+  unregisterDevice(token: string, logoutAccessToken?: string) {
+    // Logout has already dropped the identity; cleanup uses its captured token
+    // and cannot refresh or report session loss against a subsequent login.
+    return request<void>(
+      `/devices/${encodeURIComponent(token)}`,
+      {
+        method: "DELETE",
+        ...(logoutAccessToken ? { headers: { Authorization: `Bearer ${logoutAccessToken}` } } : {}),
+      },
+      logoutAccessToken ? { skipAuth: true } : undefined,
+    );
   },
   listBucketItemsPaged(limit: number, offset: number) {
     return request<BucketItem[]>(`/bucket-list?limit=${limit}&offset=${offset}`);

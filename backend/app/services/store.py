@@ -4,6 +4,7 @@ import calendar
 import secrets
 import string
 import threading
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Protocol
@@ -15,6 +16,7 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 from app.core.observability import trace_public_methods
 from app.schemas.common import CountdownCard, RelationshipCounter
+from app.services.memory_operations import memory_request_hash, new_memory_media
 
 # S-005: 10 karakter, üst-case alfanumerik. 36^10 ≈ 3.6e15 — slowapi 5/min
 # brute-force koruması ile birlikte enumeration pratik dışı.
@@ -405,7 +407,9 @@ class StoreProtocol(Protocol):
 
     def delete_memory_comment(self, user_id: str, memory_id: str, comment_id: str) -> None: ...
 
-    def add_memory_media(self, user_id: str, memory_id: str, media: list[dict[str, Any]]) -> dict[str, Any]: ...
+    def add_memory_media(
+        self, user_id: str, memory_id: str, media: list[dict[str, Any]], *, client_operation_id: str | None = None
+    ) -> dict[str, Any]: ...
 
     def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]: ...
 
@@ -493,6 +497,8 @@ class InMemoryStore:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     refresh_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
     email_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
+    memory_write_operations: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    _memory_write_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     # -- kimlik doğrulama -----------------------------------------------------
 
@@ -836,6 +842,9 @@ class InMemoryStore:
         # 5) Profili ve kimlik kaydını sil (oturum/e-posta token'ları dahil).
         del self.profiles[user_id]
         self.users.pop(user_id, None)
+        self.memory_write_operations = {
+            key: value for key, value in self.memory_write_operations.items() if key[0] != user_id
+        }
         for token_id in [
             key for key, record in self.refresh_tokens.items() if record["user_id"] == user_id
         ]:
@@ -1270,12 +1279,48 @@ class InMemoryStore:
             return self.get_couple(user_id)
 
     def create_memory(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        couple_id = self.get_active_couple_id(user_id)
+        with self._memory_write_lock:
+            couple_id = self.get_active_couple_id(user_id)
+            operation_id = payload.get("client_operation_id")
+            request_hash = memory_request_hash("create", user_id, couple_id, payload)
+            if operation_id:
+                replay = self._replay_memory_write(user_id, str(operation_id), request_hash)
+                if replay is not None:
+                    return replay
+            memory_id = generate_id()
+            payload = {**payload, "media": new_memory_media([], payload.get("media", []))}
+            try:
+                result = self._create_memory(user_id, payload, memory_id, couple_id=couple_id)
+            except Exception:
+                self.memories.pop(memory_id, None)
+                if couple_id in self.notifications:
+                    self.notifications[couple_id] = [
+                        item for item in self.notifications[couple_id] if item.get("related_memory_id") != memory_id
+                    ]
+                raise
+            if operation_id:
+                self.memory_write_operations[(user_id, str(operation_id))] = {
+                    "request_hash": request_hash, "memory_id": memory_id,
+                }
+            return result
+
+    def _replay_memory_write(self, user_id: str, operation_id: str, request_hash: str) -> dict[str, Any] | None:
+        operation = self.memory_write_operations.get((user_id, operation_id))
+        if operation is None:
+            return None
+        if operation["request_hash"] != request_hash:
+            raise HTTPException(status_code=409, detail="Bu işlem kimliği farklı bir istek için kullanılmış.")
+        result = deepcopy(self.get_memory(user_id, operation["memory_id"]))
+        result.pop("_notification", None)
+        return result
+
+    def _create_memory(
+        self, user_id: str, payload: dict[str, Any], memory_id: str, *, couple_id: str | None
+    ) -> dict[str, Any]:
         if not payload.get("text") and not payload.get("media"):
             raise HTTPException(status_code=400, detail="Bir anı için yazı ya da en az bir medya gerekli.")
 
         now = utcnow()
-        memory_id = generate_id()
         storage_scope_ids = [couple_id] if couple_id else [user_id]
         ensure_memory_media_paths(payload.get("media", []), scope_ids=storage_scope_ids)
         media = [
@@ -1317,9 +1362,10 @@ class InMemoryStore:
                 body=f"{sender_name} yeni bir anı paylaştı.",
                 related_memory_id=memory_id,
             )
+        result = dict(memory)
         if notification:
-            memory["_notification"] = notification
-        return memory
+            result["_notification"] = notification
+        return result
 
     def _ensure_memory_access(self, user_id: str, memory_id: str) -> dict[str, Any]:
         memory = self.memories.get(memory_id)
@@ -1449,9 +1495,33 @@ class InMemoryStore:
         memory["updated_at"] = utcnow()
 
     def add_memory_media(
-        self, user_id: str, memory_id: str, media: list[dict[str, Any]]
+        self, user_id: str, memory_id: str, media: list[dict[str, Any]], *, client_operation_id: str | None = None
     ) -> dict[str, Any]:
+        with self._memory_write_lock:
+            couple_id = self.get_active_couple_id(user_id)
+            request_hash = memory_request_hash("append", user_id, couple_id, {"media": media}, memory_id)
+            if client_operation_id:
+                replay = self._replay_memory_write(user_id, str(client_operation_id), request_hash)
+                if replay is not None:
+                    return replay
+            memory = self._ensure_memory_access(user_id, memory_id)
+            previous_media, previous_updated = list(memory["media"]), memory["updated_at"]
+            try:
+                result = self._add_memory_media(user_id, memory_id, media)
+            except Exception:
+                memory["media"], memory["updated_at"] = previous_media, previous_updated
+                raise
+            if client_operation_id:
+                self.memory_write_operations[(user_id, str(client_operation_id))] = {
+                    "request_hash": request_hash, "memory_id": memory_id,
+                }
+            return deepcopy(result)
+
+    def _add_memory_media(self, user_id: str, memory_id: str, media: list[dict[str, Any]]) -> dict[str, Any]:
         memory = self._ensure_memory_access(user_id, memory_id)
+        storage_scope_ids = [memory["couple_id"]] if memory.get("couple_id") else [user_id]
+        ensure_memory_media_paths(media, scope_ids=storage_scope_ids)
+        media = new_memory_media(memory["media"], media)
         # B-011: per-memory toplam media count limiti (30). Append başına 10 olan
         # şema limiti ile birlikte: kullanıcı 30'u aşmak için en az 3 ayrı çağrı
         # yapmalı; her çağrı reddedilir. UI ve storage maliyetini sınırlar.
@@ -1460,21 +1530,20 @@ class InMemoryStore:
                 status_code=400,
                 detail=f"Bir anıda en fazla {MEMORY_MEDIA_MAX_TOTAL} medya olabilir.",
             )
-        storage_scope_ids = [memory["couple_id"]] if memory.get("couple_id") else [user_id]
-        ensure_memory_media_paths(media, scope_ids=storage_scope_ids)
         now = utcnow()
-        for item in media:
-            memory["media"].append(
-                {
-                    "id": generate_id(),
-                    "storage_path": item["storage_path"],
-                    "media_type": item["media_type"],
-                    "thumbnail_path": item.get("thumbnail_path"),
-                    "url": item["storage_path"],
-                    "thumbnail_url": item.get("thumbnail_path"),
-                    "created_at": now,
-                }
-            )
+        additions = [
+            {
+                "id": generate_id(),
+                "storage_path": item["storage_path"],
+                "media_type": item["media_type"],
+                "thumbnail_path": item.get("thumbnail_path"),
+                "url": item["storage_path"],
+                "thumbnail_url": item.get("thumbnail_path"),
+                "created_at": now,
+            }
+            for item in media
+        ]
+        memory["media"].extend(additions)
         memory["updated_at"] = now
         return memory
 

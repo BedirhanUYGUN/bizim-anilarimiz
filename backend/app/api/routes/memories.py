@@ -248,7 +248,10 @@ async def add_memory_media(
 ) -> MemoryResponse:
     media_payload = [item.model_dump() for item in payload.media]
     return MemoryResponse.model_validate(
-        store.add_memory_media(user_id, str(memory_id), media_payload)
+        store.add_memory_media(
+            user_id, str(memory_id), media_payload,
+            client_operation_id=str(payload.client_operation_id) if payload.client_operation_id else None,
+        )
     )
 
 

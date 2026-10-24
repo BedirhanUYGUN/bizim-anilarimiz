@@ -1,6 +1,7 @@
+import { assertPrivateCacheEpoch, getPrivateCacheEpoch } from "../lib/relationshipCache";
+import { usePrivateMutation } from "./usePrivateMutation";
 import {
   useInfiniteQuery,
-  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -82,7 +83,7 @@ export function useMemoryDetailQuery(memoryId: string | undefined) {
 
 export function useCreateMemory() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (payload: Parameters<typeof api.createMemory>[0]) =>
       api.createMemory(payload),
     onSuccess: () => {
@@ -100,11 +101,14 @@ export function useCreateMemory() {
 
 export function useDeleteMemory() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (id: string) => api.deleteMemory(id),
     onMutate: async (id) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.memories() });
+      assertPrivateCacheEpoch(scopeEpoch);
       await queryClient.cancelQueries({ queryKey: qk.memoriesMap() });
+      assertPrivateCacheEpoch(scopeEpoch);
 
       const previousList = queryClient.getQueryData<InfiniteData<Memory[]>>(qk.memories());
       const previousMap = queryClient.getQueryData<MemoryMapPoint[]>(qk.memoriesMap());
@@ -146,11 +150,13 @@ export function useDeleteMemory() {
 
 export function useUpdateMemory(memoryId: string | undefined) {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (patch: MemoryUpdate) => api.updateMemory(memoryId!, patch),
     onMutate: async (patch) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       if (!memoryId) return;
       await queryClient.cancelQueries({ queryKey: qk.memoryDetail(memoryId) });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<Memory>(qk.memoryDetail(memoryId));
       if (previous) {
         queryClient.setQueryData<Memory>(qk.memoryDetail(memoryId), {
@@ -192,11 +198,13 @@ export function useUpdateMemory(memoryId: string | undefined) {
 export function useAddComment(memoryId: string | undefined) {
   const queryClient = useQueryClient();
   const { session } = useAuth();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (body: string) => api.addComment(memoryId!, body),
     onMutate: async (body) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       if (!memoryId) return;
       await queryClient.cancelQueries({ queryKey: qk.memoryDetail(memoryId) });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<Memory>(qk.memoryDetail(memoryId));
       if (previous) {
         const optimisticComment: MemoryComment = {
@@ -234,19 +242,32 @@ export function useAddComment(memoryId: string | undefined) {
 // Not optimistic in the classic sense — the server returns the updated Memory,
 // so we seed the cache directly from the response.
 
-export function useAddMemoryMedia(memoryId: string | undefined) {
+type AddMediaInput = Parameters<typeof api.addMemoryMedia>[1];
+type AddMediaPayload = AddMediaInput | {
+  memoryId?: string;
+  media: AddMediaInput;
+  clientOperationId?: string;
+};
+
+export function useAddMemoryMedia(memoryId?: string) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (media: Parameters<typeof api.addMemoryMedia>[1]) =>
-      api.addMemoryMedia(memoryId!, media),
-    onSuccess: (updatedMemory) => {
-      if (memoryId) {
-        queryClient.setQueryData<Memory>(qk.memoryDetail(memoryId), updatedMemory);
-      }
+  return usePrivateMutation({
+    mutationFn: (payload: AddMediaPayload) => {
+      const targetId = Array.isArray(payload) ? memoryId : payload.memoryId ?? memoryId;
+      if (!targetId) throw new Error("Anı bulunamadı.");
+      return api.addMemoryMedia(
+        targetId,
+        Array.isArray(payload) ? payload : payload.media,
+        Array.isArray(payload) ? undefined : payload.clientOperationId,
+      );
     },
-    onSettled: () => {
-      if (memoryId) {
-        void queryClient.invalidateQueries({ queryKey: qk.memoryDetail(memoryId) });
+    onSuccess: (updatedMemory) => {
+      queryClient.setQueryData<Memory>(qk.memoryDetail(updatedMemory.id), updatedMemory);
+    },
+    onSettled: (_data, _error, payload) => {
+      const targetId = Array.isArray(payload) ? memoryId : payload.memoryId ?? memoryId;
+      if (targetId) {
+        void queryClient.invalidateQueries({ queryKey: qk.memoryDetail(targetId) });
       }
       // M-002: Fotoğraf eklendiyse anı proof-eligible olabilir, listeyi yenile.
       void queryClient.invalidateQueries({ queryKey: qk.memories() });
@@ -259,11 +280,13 @@ export function useAddMemoryMedia(memoryId: string | undefined) {
 
 export function useDeleteMemoryComment(memoryId: string | undefined) {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (commentId: string) => api.deleteMemoryComment(memoryId!, commentId),
     onMutate: async (commentId) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       if (!memoryId) return;
       await queryClient.cancelQueries({ queryKey: qk.memoryDetail(memoryId) });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<Memory>(qk.memoryDetail(memoryId));
       if (previous) {
         queryClient.setQueryData<Memory>(qk.memoryDetail(memoryId), {
@@ -290,11 +313,13 @@ export function useDeleteMemoryComment(memoryId: string | undefined) {
 
 export function useDeleteMemoryMedia(memoryId: string | undefined) {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (mediaId: string) => api.deleteMemoryMedia(memoryId!, mediaId),
     onMutate: async (mediaId) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       if (!memoryId) return;
       await queryClient.cancelQueries({ queryKey: qk.memoryDetail(memoryId) });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<Memory>(qk.memoryDetail(memoryId));
       if (previous) {
         queryClient.setQueryData<Memory>(qk.memoryDetail(memoryId), {

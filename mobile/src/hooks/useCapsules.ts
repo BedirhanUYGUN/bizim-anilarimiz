@@ -1,4 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { assertPrivateCacheEpoch, getPrivateCacheEpoch } from "../lib/relationshipCache";
+import { usePrivateMutation } from "./usePrivateMutation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -43,10 +45,12 @@ export function useCapsulesQuery() {
 export function useCreateCapsule() {
   const queryClient = useQueryClient();
   const { session } = useAuth();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (data: CapsuleCreate) => api.createCapsule(data),
     onMutate: async (data) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.capsules() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<FutureCapsule[]>(qk.capsules());
       // open_at optimistic değeri yaklaşık; onSettled'de invalidate gerçek değerle düzeltir.
       const optimistic: FutureCapsule = {
@@ -82,11 +86,13 @@ export function useCreateCapsule() {
 
 export function useUpdateCapsule() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: ({ id, patch }: { id: string; patch: FutureCapsuleUpdate }) =>
       api.updateCapsule(id, patch),
     onMutate: async ({ id, patch }) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.capsules() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<FutureCapsule[]>(qk.capsules());
       queryClient.setQueryData<FutureCapsule[]>(qk.capsules(), (old) =>
         sortCapsules(
@@ -114,10 +120,12 @@ export function useUpdateCapsule() {
 
 export function useDeleteCapsule() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (id: string) => api.deleteCapsule(id),
     onMutate: async (id) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.capsules() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<FutureCapsule[]>(qk.capsules());
       queryClient.setQueryData<FutureCapsule[]>(qk.capsules(), (old) =>
         sortCapsules((old ?? []).filter((c) => c.id !== id)),
@@ -141,7 +149,7 @@ export function useDeleteCapsule() {
 
 export function useUnlockCapsule() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (id: string) => api.unlockCapsule(id),
     onSuccess: (unlocked) => {
       queryClient.setQueryData<FutureCapsule[]>(qk.capsules(), (old) =>

@@ -30,6 +30,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 _TABLES = [
+    "memory_write_operations",
     "auth_email_tokens",
     "refresh_tokens",
     "notifications_log",

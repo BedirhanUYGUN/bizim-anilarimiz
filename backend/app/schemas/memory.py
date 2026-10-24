@@ -72,10 +72,12 @@ class MemoryCommentCreateRequest(APIModel):
 
 
 class MemoryMediaAppendRequest(APIModel):
+    client_operation_id: UUID4 | None = None
     media: list[MemoryMediaInput] = Field(..., min_length=1, max_length=10)
 
 
 class MemoryCreateRequest(APIModel):
+    client_operation_id: UUID4 | None = None
     text: str | None = Field(default=None, max_length=5000)
     happened_at: datetime | None = None
     latitude: float | None = Field(default=None, ge=-90, le=90)

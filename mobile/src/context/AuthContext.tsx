@@ -3,6 +3,8 @@ import * as Linking from "expo-linking";
 
 import { api, apiAuth, ApiError } from "../api/client";
 import { getExpoPushToken } from "../lib/notifications";
+import { queryClient } from "../lib/queryClient";
+import { clearSessionCache } from "../lib/relationshipCache";
 import type { ClaimChallenge } from "../types/api";
 import {
   clearSession,
@@ -93,17 +95,38 @@ export function AuthProvider({ children }: PropsWithChildren) {
   // Yenileme akışı, React state'inin gecikmesine bağlı kalmasın diye
   // refresh token ayrıca ref'te tutulur.
   const sessionRef = useRef<AppSession | null>(null);
+  const sessionGeneration = useRef(0);
+  const sessionWrite = useRef<Promise<void>>(Promise.resolve());
 
   function applySession(next: AppSession | null) {
+    if (sessionRef.current?.user.id !== next?.user.id) {
+      sessionGeneration.current += 1;
+      apiAuth.resetRefresh();
+      clearSessionCache(queryClient);
+    }
     sessionRef.current = next;
     setSession(next);
     apiAuth.setAccessToken(next?.access_token ?? null);
   }
 
+  function persistSession(next: AppSession | null, generation: number): Promise<void> {
+    // Native storage writes cannot be aborted. Keep the latest save/clear
+    // behind any write already in progress so stale credentials cannot win.
+    const write = sessionWrite.current.catch(() => {}).then(async () => {
+      if (generation !== sessionGeneration.current) return;
+      if (next) await saveSession(next);
+      else await clearSession();
+    });
+    sessionWrite.current = write;
+    return write;
+  }
+
   async function adoptSession(response: Parameters<typeof sessionFromResponse>[0]) {
     const next = sessionFromResponse(response);
     applySession(next);
-    await saveSession(next);
+    const generation = sessionGeneration.current;
+    await persistSession(next, generation);
+    if (generation !== sessionGeneration.current || sessionRef.current !== next) return null;
     setStatus("authenticated");
     apiAuth.markReady();
     return next;
@@ -111,23 +134,35 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   async function dropSession() {
     applySession(null);
-    await clearSession();
+    const generation = sessionGeneration.current;
+    await persistSession(null, generation);
+    if (generation !== sessionGeneration.current) return false;
     setRecoveryToken(null);
+    return true;
   }
 
   useEffect(() => {
     let mounted = true;
+    let hydrationGeneration = sessionGeneration.current;
+
+    function ownsSession(current: AppSession, generation: number) {
+      return mounted && generation === sessionGeneration.current &&
+        sessionRef.current?.user.id === current.user.id &&
+        sessionRef.current?.refresh_token === current.refresh_token;
+    }
 
     // 401 aldığında client bunu çağırır. Tek uçuş (single-flight) mantığı
     // client tarafında; burada yalnızca yenileme işini yapıyoruz.
     apiAuth.setRefreshHandler(async () => {
       const current = sessionRef.current;
       if (!current?.refresh_token) return null;
+      const generation = sessionGeneration.current;
       setStatus("refreshing");
       try {
         const response = await api.refreshSession(current.refresh_token);
+        if (!ownsSession(current, generation)) return null;
         const next = await adoptSession(response);
-        return next.access_token;
+        return next?.access_token ?? null;
       } catch {
         // Yenileme başarısız: client onSessionLost'u tetikler.
         return null;
@@ -135,7 +170,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     });
 
     apiAuth.setOnSessionLost(() => {
-      void signOut();
+      // Logout cleanup may itself receive 401 after the identity was dropped.
+      // It must not recursively start another logout and cleanup request.
+      if (sessionRef.current) void signOut();
     });
 
     // Hidrasyon zaman aşımı güvenliği: 8 saniyede oturum durumu yerleşmezse
@@ -151,7 +188,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     (async () => {
       try {
         const stored = await loadSession();
-        if (!mounted) return;
+        if (!mounted || hydrationGeneration !== sessionGeneration.current) return;
 
         if (!stored) {
           applySession(null);
@@ -161,14 +198,18 @@ export function AuthProvider({ children }: PropsWithChildren) {
         }
 
         applySession(stored);
+        hydrationGeneration = sessionGeneration.current;
 
         if (isExpiringSoon(stored)) {
           // Access token bitmiş ya da bitmek üzere: açılışta bir kez yenile.
           try {
-            await adoptSession(await api.refreshSession(stored.refresh_token));
+            const response = await api.refreshSession(stored.refresh_token);
+            if (!ownsSession(stored, hydrationGeneration)) return;
+            await adoptSession(response);
           } catch {
-            if (!mounted) return;
-            await dropSession();
+            if (!ownsSession(stored, hydrationGeneration)) return;
+            const dropped = await dropSession();
+            if (!mounted || !dropped) return;
             setStatus("unauthenticated");
             apiAuth.markReady();
           }
@@ -178,7 +219,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setStatus("authenticated");
         apiAuth.markReady();
       } catch (err) {
-        if (!mounted) return;
+        if (!mounted || hydrationGeneration !== sessionGeneration.current) return;
         console.warn("oturum hidrasyonu basarisiz:", err);
         setStatus("error");
         setError(friendlyError(err));
@@ -215,6 +256,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
     return () => {
       mounted = false;
+      sessionGeneration.current += 1;
+      apiAuth.resetRefresh();
       clearTimeout(hydrationTimeout);
       apiAuth.setRefreshHandler(null);
       apiAuth.setOnSessionLost(null);
@@ -339,28 +382,23 @@ export function AuthProvider({ children }: PropsWithChildren) {
   async function signOut() {
     setError(null);
     const refreshToken = sessionRef.current?.refresh_token ?? null;
+    const logoutAccessToken = sessionRef.current?.access_token ?? null;
+    sessionGeneration.current += 1;
+    apiAuth.resetRefresh();
 
-    apiAuth.setAccessToken(null);
+    // Drop the identity before network IO; a new refresh must not capture the
+    // signing-out user's token with the new generation.
+    const dropped = dropSession();
+    const generation = sessionGeneration.current;
     apiAuth.resetReady();
-
-    // M-004: Cache + uçuştaki sorgu temizliği. signOut sırasında bekleyen
-    // istekler iptal edilmeli; yoksa barrier kapalıyken `await authReady`de
-    // sonsuza dek takılırlar.
-    try {
-      const { queryClient } = await import("../lib/queryClient");
-      await queryClient.cancelQueries();
-      queryClient.clear();
-    } catch {
-      // queryClient henüz kurulmadıysa sorun yok.
-    }
 
     // F3: Cihaz artık yetkili değil; sunucu bu cihaza bildirim göndermesin.
     // Ateşle-unut: signOut yavaş bir ağ isteğinde bloke olmamalı.
     void (async () => {
       try {
         const pushToken = await getExpoPushToken();
-        if (pushToken) {
-          await api.unregisterDevice(pushToken);
+        if (pushToken && logoutAccessToken && generation === sessionGeneration.current) {
+          await api.unregisterDevice(pushToken, logoutAccessToken);
         }
       } catch {
         // Bildirim izni yok ya da çevrimdışı — sessizce geç.
@@ -379,7 +417,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
       }
     }
 
-    await dropSession();
+    await dropped;
+    if (generation !== sessionGeneration.current) return;
     setStatus("unauthenticated");
     apiAuth.markReady();
   }

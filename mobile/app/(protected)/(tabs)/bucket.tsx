@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import Animated, { FadeInDown } from "react-native-reanimated";
@@ -29,10 +29,12 @@ import {
   useUpdateBucketItem,
 } from "../../../src/hooks/useBucketList";
 import { useCoupleGate } from "../../../src/hooks/useCoupleGate";
+import { getPrivateCacheEpoch } from "../../../src/lib/relationshipCache";
 import { useConfetti } from "../../../src/hooks/useConfetti";
 import type { BucketItem } from "../../../src/types/api";
 
 export default function BucketScreen() {
+  const privateCacheEpoch = getPrivateCacheEpoch();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const tabBarHeight = useBottomTabBarHeight();
@@ -54,6 +56,13 @@ export default function BucketScreen() {
   const items = listQuery.items;
   const members = couple?.members ?? [];
   const proofMemories = proofMemoriesQuery.data ?? [];
+
+  useLayoutEffect(() => {
+    setEditingItem(null);
+    setCompletingItem(null);
+    setShowCreateForm(false);
+    setShowArchived(false);
+  }, [couple?.id, privateCacheEpoch]);
 
   // ─── Mutations ────────────────────────────────────────────────────────────
 

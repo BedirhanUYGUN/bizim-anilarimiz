@@ -1,9 +1,16 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { ApiError } from "../api/client";
 import { captureException } from "./observability";
+import { reconcileRelationshipCache } from "./relationshipCache";
+import type { Couple } from "../types/api";
 
 export const queryClient = new QueryClient({
   queryCache: new QueryCache({
+    onSuccess: (data, query) => {
+      if (query.queryKey.length === 1 && query.queryKey[0] === "couple") {
+        reconcileRelationshipCache(queryClient, data as Couple | null);
+      }
+    },
     onError: (error, query) => {
       if (error instanceof ApiError) return;
       captureException(error, {

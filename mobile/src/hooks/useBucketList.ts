@@ -1,4 +1,6 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { assertPrivateCacheEpoch, getPrivateCacheEpoch } from "../lib/relationshipCache";
+import { usePrivateMutation } from "./usePrivateMutation";
+import { useInfiniteQuery,  useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InfiniteData } from "@tanstack/react-query";
 
 import { api } from "../api/client";
@@ -91,10 +93,12 @@ export function useProofMemoriesQuery(enabled: boolean) {
 
 export function useCreateBucketItem() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (data: BucketItemCreate) => api.createBucketItem(data),
     onMutate: async (data) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.bucketList() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<InfiniteData<BucketItem[]>>(qk.bucketList());
       const optimistic: BucketItem = {
         id: optimisticId(),
@@ -130,11 +134,13 @@ export function useCreateBucketItem() {
 
 export function useUpdateBucketItem() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: ({ id, data }: { id: string; data: BucketItemUpdate }) =>
       api.updateBucketItem(id, data),
     onMutate: async ({ id, data }) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.bucketList() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<InfiniteData<BucketItem[]>>(qk.bucketList());
       queryClient.setQueryData<InfiniteData<BucketItem[]>>(
         qk.bucketList(),
@@ -159,10 +165,12 @@ export function useUpdateBucketItem() {
 
 export function useArchiveBucketItem() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (id: string) => api.archiveBucketItem(id),
     onMutate: async (id) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.bucketList() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<InfiniteData<BucketItem[]>>(qk.bucketList());
       queryClient.setQueryData<InfiniteData<BucketItem[]>>(
         qk.bucketList(),
@@ -187,10 +195,12 @@ export function useArchiveBucketItem() {
 
 export function useUnarchiveBucketItem() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (id: string) => api.unarchiveBucketItem(id),
     onMutate: async (id) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.bucketList() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<InfiniteData<BucketItem[]>>(qk.bucketList());
       queryClient.setQueryData<InfiniteData<BucketItem[]>>(
         qk.bucketList(),
@@ -215,10 +225,12 @@ export function useUnarchiveBucketItem() {
 
 export function useUncompleteBucketItem() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (id: string) => api.uncompleteBucketItem(id),
     onMutate: async (id) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.bucketList() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<InfiniteData<BucketItem[]>>(qk.bucketList());
       queryClient.setQueryData<InfiniteData<BucketItem[]>>(
         qk.bucketList(),
@@ -251,10 +263,12 @@ export function useUncompleteBucketItem() {
 
 export function useDeleteBucketItem() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (id: string) => api.deleteBucketItem(id),
     onMutate: async (id) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.bucketList() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<InfiniteData<BucketItem[]>>(qk.bucketList());
       queryClient.setQueryData<InfiniteData<BucketItem[]>>(qk.bucketList(), (old) => {
         if (!old) return old;
@@ -277,11 +291,13 @@ export function useDeleteBucketItem() {
 
 export function useCompleteBucketItem() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: ({ id, proofMemoryId }: { id: string; proofMemoryId: string }) =>
       api.completeBucketItem(id, proofMemoryId),
     onMutate: async ({ id, proofMemoryId }) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.bucketList() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<InfiniteData<BucketItem[]>>(qk.bucketList());
       queryClient.setQueryData<InfiniteData<BucketItem[]>>(
         qk.bucketList(),

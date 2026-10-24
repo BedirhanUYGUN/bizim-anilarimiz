@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { usePrivateMutation } from "./usePrivateMutation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -23,7 +24,7 @@ export function useDashboardQuery() {
 
 export function useSendNudge() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (): Promise<NudgeResponse> => api.sendNudge(),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: qk.dashboard() });

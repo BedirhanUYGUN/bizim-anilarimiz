@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
@@ -24,6 +24,7 @@ import type { Palette } from "../../../src/constants/theme";
 import { extractDetail } from "../../../src/utils/extractDetail";
 import { hasCoordinatePair, parseCoordinatePair } from "../../../src/utils/validation";
 import { useMemoryMapQuery, useMemoriesQuery } from "../../../src/hooks/useMemories";
+import { getPrivateCacheEpoch } from "../../../src/lib/relationshipCache";
 import { useBucketListQuery } from "../../../src/hooks/useBucketList";
 import { useCoupleQuery } from "../../../src/hooks/useCouple";
 import { useAuth } from "../../../src/context/AuthContext";
@@ -106,6 +107,7 @@ function BucketBottomCardLocation({ latitude, longitude, textStyle }: BucketLoca
 // ─── Ana ekran ────────────────────────────────────────────────────────────────
 
 export default function MapScreen() {
+  const privateCacheEpoch = getPrivateCacheEpoch();
   const tabBarHeight = useBottomTabBarHeight();
   const insets = useSafeAreaInsets();
   const { focusLat, focusLng } = useLocalSearchParams<{ focusLat?: string; focusLng?: string }>();
@@ -186,6 +188,11 @@ export default function MapScreen() {
   const focusApplied = useRef(false);
   const slideAnim = useRef(new Animated.Value(200)).current;
   const draftSlideAnim = useRef(new Animated.Value(200)).current;
+
+  useLayoutEffect(() => {
+    setSelectedItem(null);
+    setDraftPin(null);
+  }, [coupleQuery.data?.id, privateCacheEpoch]);
 
   // ─── Animasyon yardımcıları ────────────────────────────────────────────────
 

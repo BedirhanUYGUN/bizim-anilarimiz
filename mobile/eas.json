@@ -9,17 +9,21 @@
       "distribution": "internal"
     },
     "preview": {
-      "distribution": "internal"
+      "extends": "production",
+      "distribution": "internal",
+      "autoIncrement": false,
+      "android": {
+        "buildType": "apk"
+      }
     },
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://api.example.com",
+        "EXPO_PUBLIC_API_URL": "https://api.bizimanilarimiz.example.com",
+        "EXPO_PUBLIC_AUTH_DEV_FALLBACK_ENABLED": "false",
         "EXPO_PUBLIC_PUSH_NOTIFICATIONS_ENABLED": "true",
         "EXPO_PUBLIC_EAS_PROJECT_ID": "00000000-0000-0000-0000-000000000000",
-        "EXPO_PUBLIC_AUTH_WEB_BASE_URL": "https://bizimanilarimiz.example.com",
-        "EXPO_PUBLIC_SUPABASE_URL": "https://ornek-proje.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "ORNEK_ANAHTAR"
+        "EXPO_PUBLIC_AUTH_WEB_BASE_URL": "https://bizimanilarimiz.example.com"
       }
     }
   },

@@ -1,8 +1,10 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { usePrivateMutation } from "./usePrivateMutation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { qk } from "../lib/queryKeys";
+import { assertPrivateCacheEpoch, getPrivateCacheEpoch, resetRelationshipCache } from "../lib/relationshipCache";
 import type { Profile, ProfileUpdate } from "../types/api";
 
 // ─── Me query ─────────────────────────────────────────────────────────────────
@@ -22,10 +24,12 @@ export function useMeQuery() {
 
 export function useUpdateProfile() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (data: ProfileUpdate) => api.updateMe(data),
     onMutate: async (data) => {
+      const scopeEpoch = getPrivateCacheEpoch();
       await queryClient.cancelQueries({ queryKey: qk.me() });
+      assertPrivateCacheEpoch(scopeEpoch);
       const previous = queryClient.getQueryData<Profile>(qk.me());
       if (previous) {
         const next: Profile = { ...previous, updated_at: new Date().toISOString() };
@@ -57,10 +61,15 @@ export function useUpdateProfile() {
 
 export function useUpdateCouple() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (data: Parameters<typeof api.updateCouple>[0]) => api.updateCouple(data),
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.couple() });
+    onSuccess: (couple, patch) => {
+      if (patch.status === "archived") return resetRelationshipCache(queryClient, null);
+      queryClient.setQueryData(qk.couple(), couple);
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.couple(), exact: true }),
+        queryClient.invalidateQueries({ queryKey: qk.dashboard() }),
+      ]);
     },
-  });
+  }, { changesPrivateScope: true });
 }

@@ -11,7 +11,11 @@ ile alıntılanır, böylece string birleştirme kaynaklı enjeksiyon yüzeyi ka
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Iterable, Sequence
 
 import psycopg
@@ -223,6 +227,9 @@ class Database:
     """Uygulama ömrü boyunca yaşayan bağlantı havuzu."""
 
     def __init__(self, dsn: str, *, min_size: int = 1, max_size: int = 10, timeout: float = 15.0) -> None:
+        self._transaction_connection: ContextVar[tuple[psycopg.Connection, tuple] | None] = ContextVar(
+            "database_transaction_connection", default=None
+        )
         self._pool = ConnectionPool(
             dsn,
             min_size=min_size,
@@ -239,9 +246,28 @@ class Database:
 
     # -- temel çalıştırıcılar -------------------------------------------------
 
+    @staticmethod
+    def _execution_owner() -> tuple:
+        # Contexts may be copied into another task/thread. A synchronous
+        # transaction belongs only to the execution that opened it.
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:
+            task = None
+        return threading.get_ident(), task
+
+    @contextmanager
+    def _connection(self):
+        binding = self._transaction_connection.get()
+        if binding is not None and binding[1] == self._execution_owner():
+            yield binding[0]
+        else:
+            with self._pool.connection() as conn:
+                yield conn
+
     def fetch_all(self, query: sql.Composable, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         try:
-            with self._pool.connection() as conn:
+            with self._connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(query, list(params))
                     return list(cur.fetchall())
@@ -261,16 +287,26 @@ class Database:
     def execute(self, query: sql.Composable, params: Sequence[Any] = ()) -> int:
         """Satır döndürmeyen komut çalıştır; etkilenen satır sayısını döndür."""
         try:
-            with self._pool.connection() as conn:
+            with self._connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(query, list(params))
                     return cur.rowcount
         except psycopg.Error as exc:
             raise _translate(exc) from exc
 
+    @contextmanager
     def transaction(self):
-        """`with db.transaction() as conn:` — birden fazla ifadeyi atomik çalıştır."""
-        return _Transaction(self._pool)
+        """Bind helpers to one connection; nested scopes use savepoints."""
+        try:
+            with self._connection() as conn:
+                with conn.transaction():
+                    token = self._transaction_connection.set((conn, self._execution_owner()))
+                    try:
+                        yield conn
+                    finally:
+                        self._transaction_connection.reset(token)
+        except psycopg.Error as exc:
+            raise _translate(exc) from exc
 
     def healthy(self) -> bool:
         try:
@@ -278,25 +314,3 @@ class Database:
         except psycopg.Error as exc:  # pragma: no cover - saglik kontrolu
             logger.warning("Veritabani saglik kontrolu basarisiz: %s", exc)
             return False
-
-
-class _Transaction:
-    def __init__(self, pool: ConnectionPool) -> None:
-        self._pool = pool
-        self._conn_ctx = None
-        self._tx_ctx = None
-
-    def __enter__(self) -> psycopg.Connection:
-        self._conn_ctx = self._pool.connection()
-        conn = self._conn_ctx.__enter__()
-        self._tx_ctx = conn.transaction()
-        self._tx_ctx.__enter__()
-        return conn
-
-    def __exit__(self, exc_type, exc, tb) -> bool:
-        suppress = False
-        if self._tx_ctx is not None:
-            suppress = bool(self._tx_ctx.__exit__(exc_type, exc, tb))
-        if self._conn_ctx is not None:
-            self._conn_ctx.__exit__(exc_type, exc, tb)
-        return suppress

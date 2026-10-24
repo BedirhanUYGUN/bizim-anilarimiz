@@ -8,13 +8,11 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useQueryClient } from "@tanstack/react-query";
 
 import { API_URL, ApiError, api } from "../../src/api/client";
 import { useAuth } from "../../src/context/AuthContext";
 import { useTheme, type ThemeMode } from "../../src/context/ThemeContext";
 import { spacing } from "../../src/constants/theme";
-import { qk } from "../../src/lib/queryKeys";
 import { AnimatedCounter } from "../../src/components/animated/AnimatedCounter";
 import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
@@ -127,7 +125,6 @@ export default function ProfileScreen() {
   const toast = useToast();
   const dialog = useDialog();
   const { signOut, changePassword } = useAuth();
-  const queryClient = useQueryClient();
   const themeCtx = useTheme();
   const { colors, mode, setMode } = themeCtx;
   const styles = useMemo(() => makeStyles(themeCtx), [themeCtx]);
@@ -398,7 +395,6 @@ export default function ProfileScreen() {
       {
         onSuccess: () => {
           toast.show({ tone: "success", title: "Bağlantı kesildi." });
-          void queryClient.invalidateQueries({ queryKey: qk.couple() });
         },
         onError: (err) => {
           toast.show({

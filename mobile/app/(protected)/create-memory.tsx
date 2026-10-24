@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
@@ -29,20 +29,16 @@ import { useToast } from "../../src/components/ui/toast/useToast";
 import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
+import { useAuth } from "../../src/context/AuthContext";
+import { useCoupleQuery } from "../../src/hooks/useCouple";
 import { useConfetti } from "../../src/hooks/useConfetti";
+import { getPrivateCacheEpoch } from "../../src/lib/relationshipCache";
+import { createMemorySubmission, createOperationId, getSubmissionIdentity, type SubmissionAsset } from "../../src/utils/memorySubmission";
 import { compressImage } from "../../src/utils/imageCompression";
 import { retryWithBackoff } from "../../src/utils/retry";
 import { UploadError, uploadFile } from "../../src/utils/upload";
 import { parseCoordinatePair } from "../../src/utils/validation";
-import { useCreateMemory } from "../../src/hooks/useMemories";
-
-type SelectedAsset = {
-  uri: string;
-  fileName: string;
-  mimeType: string;
-  type: "photo" | "video";
-  fileSize?: number;
-};
+import { useAddMemoryMedia, useCreateMemory } from "../../src/hooks/useMemories";
 
 const ALLOWED_IMAGE_TYPES = new Set([
   "image/jpeg", "image/png", "image/gif", "image/webp", "image/heic", "image/heif",
@@ -75,11 +71,25 @@ export default function CreateMemoryScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const toast = useToast();
+  const { session, status } = useAuth();
+  const coupleQuery = useCoupleQuery();
   const { lat, lng } = useLocalSearchParams<{ lat?: string; lng?: string }>();
   const backTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const submitLockRef = useRef(false);
+  const activeRef = useRef(true);
+  const scopeIdentityRef = useRef<string | null>(null);
+  scopeIdentityRef.current = getSubmissionIdentity(status, session?.user.id, coupleQuery.data);
+
+  function getScope() {
+    return activeRef.current && scopeIdentityRef.current
+      ? `${scopeIdentityRef.current}:${getPrivateCacheEpoch()}` : null;
+  }
 
   useEffect(() => {
+    activeRef.current = true;
     return () => {
+      activeRef.current = false;
+      submissionRef.current?.discard();
       // M-006: navigate timer'ı unmount'ta temizle ki çift navigate olmasın.
       if (backTimerRef.current) {
         clearTimeout(backTimerRef.current);
@@ -94,7 +104,7 @@ export default function CreateMemoryScreen() {
     return parseCoordinatePair(lat, lng);
   });
 
-  const [selectedAssets, setSelectedAssets] = useState<SelectedAsset[]>([]);
+  const [selectedAssets, setSelectedAssets] = useState<SubmissionAsset[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState("");
   const { showConfetti, triggerConfetti, dismissConfetti } = useConfetti();
@@ -102,8 +112,40 @@ export default function CreateMemoryScreen() {
   // ─── Mutation — list + map invalidation on success ────────────────────────
 
   const createMemoryMutation = useCreateMemory();
+  const appendMediaMutation = useAddMemoryMedia();
+  const mutationsRef = useRef({ create: createMemoryMutation.mutateAsync, append: appendMediaMutation.mutateAsync });
+  mutationsRef.current = { create: createMemoryMutation.mutateAsync, append: appendMediaMutation.mutateAsync };
+  const uploadAssetRef = useRef(uploadSelectedAsset);
+  uploadAssetRef.current = uploadSelectedAsset;
+  const submissionRef = useRef<ReturnType<typeof createMemorySubmission> | null>(null);
+  if (!submissionRef.current) {
+    submissionRef.current = createMemorySubmission({
+      getScope,
+      upload: (asset) => uploadAssetRef.current(asset),
+      create: (payload) => mutationsRef.current.create(payload),
+      append: (memoryId, media, clientOperationId) =>
+        mutationsRef.current.append({ memoryId, media, clientOperationId }),
+    });
+  }
+  const [submissionState, setSubmissionState] = useState(() => submissionRef.current!.getState());
+  const scopeIdentity = scopeIdentityRef.current;
+  const renderedScope = scopeIdentity ? `${scopeIdentity}:${getPrivateCacheEpoch()}` : null;
+  const previousScopeRef = useRef(renderedScope);
+  useLayoutEffect(() => {
+    if (previousScopeRef.current !== renderedScope) {
+      submissionRef.current!.discard();
+      setSubmissionState(submissionRef.current!.getState());
+      setSelectedAssets([]);
+      setText("");
+      setLocation(null);
+      if (backTimerRef.current) clearTimeout(backTimerRef.current);
+      backTimerRef.current = null;
+    }
+    previousScopeRef.current = renderedScope;
+  }, [renderedScope]);
 
   function handleDateChange(_event: unknown, selected?: Date) {
+    if (submissionRef.current!.getState().started) return;
     if (Platform.OS === "android") {
       setShowDatePicker(false);
     }
@@ -113,6 +155,12 @@ export default function CreateMemoryScreen() {
   }
 
   async function handlePickMedia() {
+    if (submitLockRef.current || submissionRef.current!.getState().started) return;
+    if (selectedAssets.length >= 10) {
+      toast.show({ tone: "error", title: "Bir anıya en fazla 10 dosya ekleyebilirsin." });
+      return;
+    }
+    const pickerScope = getScope();
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
       if (permission.canAskAgain) {
@@ -132,10 +180,10 @@ export default function CreateMemoryScreen() {
       quality: 0.8,
     });
 
-    if (result.canceled || !result.assets?.length) return;
+    if (result.canceled || !result.assets?.length || pickerScope !== getScope()) return;
 
     const rejected: string[] = [];
-    const valid: SelectedAsset[] = [];
+    const valid: SubmissionAsset[] = [];
 
     for (const asset of result.assets) {
       const mime = asset.mimeType ?? "";
@@ -156,6 +204,7 @@ export default function CreateMemoryScreen() {
       }
 
       valid.push({
+        id: createOperationId(),
         uri: asset.uri,
         fileName: asset.fileName ?? `media_${Date.now()}`,
         mimeType: mime || (asset.type === "video" ? "video/mp4" : "image/jpeg"),
@@ -169,168 +218,117 @@ export default function CreateMemoryScreen() {
     }
 
     if (valid.length > 0) {
-      setSelectedAssets((prev) => [...prev, ...valid]);
+      if (selectedAssets.length + valid.length > 10) {
+        toast.show({ tone: "error", title: "En fazla 10 dosya seçebilirsin. İlk 10 dosya eklendi." });
+      }
+      setSelectedAssets((prev) => [...prev, ...valid].slice(0, 10));
     }
   }
 
   function removeAsset(index: number) {
+    if (submitLockRef.current || submissionRef.current!.getState().started) return;
     setSelectedAssets((prev) => prev.filter((_, i) => i !== index));
   }
 
+  async function uploadSelectedAsset(asset: SubmissionAsset) {
+    const uploadScope = getScope();
+    function ensureCurrentScope() {
+      if (!uploadScope || uploadScope !== getScope()) throw new Error("Oturum veya partner değişti.");
+    }
+    ensureCurrentScope();
+    setUploadProgress(`${asset.fileName} hazırlanıyor...`);
+    let uploadUri = asset.uri;
+    let contentType = asset.mimeType;
+    let fileName = asset.fileName;
+    if (asset.type === "photo") {
+      const compressed = await compressImage(asset.uri, asset.mimeType);
+      ensureCurrentScope();
+      uploadUri = compressed.uri;
+      if (compressed.mimeType !== asset.mimeType) {
+        contentType = compressed.mimeType;
+        fileName = fileName.replace(/\.[^.]+$/, "") + (contentType === "image/png" ? ".png" : ".jpg");
+      }
+    }
+    const fileInfo = await FileSystem.getInfoAsync(uploadUri);
+    ensureCurrentScope();
+    const fileSize = fileInfo.exists && typeof fileInfo.size === "number"
+      ? fileInfo.size : asset.fileSize ?? 0;
+    const presign = await api.createUploadPresign({
+      file_name: fileName, content_type: contentType, folder: "memories", content_length: fileSize,
+    });
+    ensureCurrentScope();
+    await retryWithBackoff(
+      () => {
+        ensureCurrentScope();
+        return uploadFile(uploadUri, presign.upload_url, contentType, (pct) => {
+          if (uploadScope === getScope()) setUploadProgress(`${asset.fileName} · %${Math.round(pct * 100)}`);
+        }, fileSize);
+      },
+      {
+        maxAttempts: 3,
+        shouldRetry: (error) => error instanceof UploadError &&
+          (error.code === "network" || error.code === "timeout") && uploadScope === getScope(),
+      },
+    );
+    ensureCurrentScope();
+    return { storage_path: presign.storage_path, media_type: asset.type };
+  }
+
   async function handleCreateMemory() {
+    // A state update cannot guard two taps in the same JS tick.
+    if (submitLockRef.current || !getScope()) return;
+    submitLockRef.current = true;
+    const startedScope = getScope();
     setUploading(true);
-
-    const successes: { storage_path: string; media_type: "photo" | "video" }[] = [];
-    const failures: { fileName: string; reason: string }[] = [];
-    const total = selectedAssets.length;
-
     try {
-      for (let i = 0; i < total; i++) {
-        const asset = selectedAssets[i];
-        const position = i + 1;
-
-        try {
-          setUploadProgress(`${position}/${total} hazırlanıyor...`);
-
-          let uploadUri = asset.uri;
-          let contentType = asset.mimeType;
-          let fileName = asset.fileName;
-
-          if (asset.type === "photo") {
-            const compressed = await compressImage(asset.uri, asset.mimeType);
-            uploadUri = compressed.uri;
-            if (compressed.mimeType !== asset.mimeType) {
-              contentType = compressed.mimeType;
-              const newExt = compressed.mimeType === "image/png" ? ".png" : ".jpg";
-              fileName = fileName.replace(/\.[^.]+$/, "") + newExt;
-            }
-          }
-
-          // M-013: video gibi büyük dosyalarda blob() RAM'i tüketir; presign
-          // için boyut gerektiğinden FileSystem.getInfoAsync ile metadata
-          // üzerinden boyutu al, sonra streaming upload yoluna gönder.
-          const fileInfo = await FileSystem.getInfoAsync(uploadUri);
-          const fileSize =
-            fileInfo.exists && typeof fileInfo.size === "number"
-              ? fileInfo.size
-              : asset.fileSize ?? 0;
-
-          const presign = await api.createUploadPresign({
-            file_name: fileName,
-            content_type: contentType,
-            folder: "memories",
-            content_length: fileSize,
-          });
-
-          await retryWithBackoff(
-            () =>
-              uploadFile(
-                uploadUri,
-                presign.upload_url,
-                contentType,
-                (pct) => {
-                  setUploadProgress(`${position}/${total} · %${Math.round(pct * 100)}`);
-                },
-                fileSize,
-              ),
-            {
-              maxAttempts: 3,
-              shouldRetry: (err) =>
-                err instanceof UploadError && (err.code === "network" || err.code === "timeout"),
-            },
-          );
-
-          setUploadProgress(`${position}/${total} doğrulanıyor...`);
-
-          successes.push({
-            storage_path: presign.storage_path,
-            media_type: asset.type,
-          });
-        } catch (err) {
-          const reason =
-            err instanceof UploadError
-              ? err.message
-              : err instanceof ApiError
-                ? err.detail
-                : err instanceof Error
-                  ? err.message
-                  : "Bilinmeyen hata.";
-          failures.push({ fileName: asset.fileName, reason });
-        }
-      }
-
-      const hasText = text.trim().length > 0;
-      if (successes.length === 0 && !hasText) {
-        const summary =
-          failures.length > 0
-            ? `Hiçbir dosya yüklenemedi: ${failures.map((f) => `${f.fileName} — ${f.reason}`).join("; ")}`
-            : "Anı oluşturulamadı.";
-        toast.show({ tone: "error", title: summary });
-        return;
-      }
-
-      setUploadProgress("");
-
-      // Final POST — wrapped in mutation so onSuccess invalidates list + map.
-      createMemoryMutation.mutate(
-        {
-          text: text.trim() || undefined,
-          happened_at: happenedAt.toISOString(),
-          latitude: location?.latitude,
-          longitude: location?.longitude,
-          media: successes,
+      const submission = submissionRef.current!;
+      const work = submission.submit({
+        metadata: {
+          text: text.trim() || undefined, happened_at: happenedAt.toISOString(),
+          latitude: location?.latitude, longitude: location?.longitude,
         },
-        {
-          onSuccess: () => {
-            if (failures.length > 0) {
-              // Kısmi başarı: anı oluşturuldu ama bazı dosyalar yüklenemedi.
-              // Başarısız asset URI'larını listede seçili bırak; kullanıcı
-              // hangi dosyanın eksik kaldığını görebilsin ve tekrar deneyebilsin.
-              const failedUris = new Set(failures.map((f) => f.fileName));
-              setSelectedAssets((prev) => prev.filter((a) => failedUris.has(a.fileName)));
-              const failureSummary = failures.map((f) => `${f.fileName}: ${f.reason}`).join("\n");
-              toast.show({
-                tone: "error",
-                title: `${failures.length} dosya yüklenemedi — anı yine de oluşturuldu`,
-                description: failureSummary,
-              });
-              // Kısmi başarıda navigate yok; kullanıcı ekranda kalır.
-            } else {
-              toast.show({ tone: "success", title: "Anı oluşturuldu." });
-              triggerConfetti();
-              // M-006: ref ile sakla, unmount'ta temizlenir; navigate'den önce
-              // can-go-back kontrolü deep-link senaryosunu da güvenli kılar.
-              if (backTimerRef.current) clearTimeout(backTimerRef.current);
-              backTimerRef.current = setTimeout(() => {
-                backTimerRef.current = null;
-                if (router.canGoBack()) {
-                  router.back();
-                } else {
-                  router.replace("/(protected)/(tabs)/feed");
-                }
-              }, 1200);
-            }
-          },
-          onError: (error) => {
-            toast.show({
-              tone: "error",
-              title: error instanceof ApiError ? error.detail : error instanceof Error ? error.message : "Anı oluşturulamadı.",
-            });
-          },
-        },
-      );
-    } catch (error) {
-      toast.show({
-        tone: "error",
-        title: error instanceof ApiError ? error.detail : error instanceof Error ? error.message : "Anı oluşturulamadı.",
+        assets: selectedAssets,
       });
+      setSubmissionState(submission.getState());
+      const result = await work;
+      if (result.status === "busy" || result.status === "discarded" || startedScope !== getScope()) return;
+      setSelectedAssets(result.remainingAssets);
+      if (result.status === "partial") {
+        toast.show({
+          tone: "error",
+          title: result.memoryId ? "Anı kaydedildi; eksik dosyaları tekrar deneyebilirsin." : "Dosyalar yüklenemedi. Tekrar deneyebilirsin.",
+          description: result.failures.map(({ asset, reason }) => `${asset.fileName}: ${reason}`).join("\n"),
+        });
+      } else {
+        toast.show({ tone: "success", title: result.memoryId && submissionState.memoryId ? "Eksik dosyalar anıya eklendi." : "Anı oluşturuldu." });
+        triggerConfetti();
+        if (backTimerRef.current) clearTimeout(backTimerRef.current);
+        backTimerRef.current = setTimeout(() => {
+          backTimerRef.current = null;
+          if (startedScope !== getScope()) return;
+          if (router.canGoBack()) router.back();
+          else router.replace("/(protected)/(tabs)/feed");
+        }, 1200);
+      }
+    } catch (error) {
+      if (startedScope === getScope()) {
+        toast.show({
+          tone: "error",
+          title: error instanceof ApiError ? error.detail : error instanceof Error ? error.message : "Anı oluşturulamadı.",
+        });
+      }
     } finally {
-      setUploading(false);
-      setUploadProgress("");
+      submitLockRef.current = false;
+      if (activeRef.current) {
+        setUploading(false);
+        setUploadProgress("");
+        setSubmissionState(submissionRef.current!.getState());
+      }
     }
   }
 
-  const isBusy = uploading || createMemoryMutation.isPending;
+  const isBusy = uploading || createMemoryMutation.isPending || appendMediaMutation.isPending;
+  const formLocked = isBusy || submissionState.started;
 
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
@@ -357,6 +355,7 @@ export default function CreateMemoryScreen() {
         <TextField
           value={text}
           onChangeText={setText}
+          editable={!formLocked}
           placeholder="Bugünden bir not bırak..."
           multiline
           maxLength={5000}
@@ -370,7 +369,8 @@ export default function CreateMemoryScreen() {
           </View>
           <AnimatedPressable
             style={styles.dateButton}
-            onPress={() => setShowDatePicker(true)}
+            onPress={() => { if (!formLocked) setShowDatePicker(true); }}
+            disabled={formLocked}
             accessibilityRole="button"
             accessibilityLabel={`Anı tarihi: ${formatHappenedAt(happenedAt)}`}
             accessibilityHint="Anı tarihini değiştirmek için aç"
@@ -380,7 +380,7 @@ export default function CreateMemoryScreen() {
           </AnimatedPressable>
         </View>
 
-        {showDatePicker ? (
+        {showDatePicker && !formLocked ? (
           <View style={styles.pickerContainer}>
             <DateTimePicker
               value={happenedAt}
@@ -404,7 +404,9 @@ export default function CreateMemoryScreen() {
           </View>
         ) : null}
 
-        <LocationPicker value={location} onChange={setLocation} />
+        <View pointerEvents={formLocked ? "none" : "auto"} accessibilityElementsHidden={formLocked} importantForAccessibility={formLocked ? "no-hide-descendants" : "auto"}>
+          <LocationPicker value={location} onChange={(value) => { if (!formLocked) setLocation(value); }} />
+        </View>
 
         <Button
           label="Fotoğraf / Video Ekle"
@@ -412,7 +414,7 @@ export default function CreateMemoryScreen() {
           variant="ghost"
           size="md"
           fullWidth
-          disabled={isBusy}
+          disabled={formLocked}
           icon="images-outline"
           style={styles.pickButton}
         />
@@ -422,7 +424,7 @@ export default function CreateMemoryScreen() {
         {selectedAssets.length > 0 ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.thumbStrip}>
             {selectedAssets.map((asset, index) => (
-              <View key={`${asset.uri}-${index}`} style={styles.thumbContainer}>
+              <View key={asset.id} style={styles.thumbContainer}>
                 <Image
                   source={{ uri: asset.uri }}
                   style={styles.thumb}
@@ -436,6 +438,7 @@ export default function CreateMemoryScreen() {
                   variant="filled"
                   tone="primary"
                   onPress={() => removeAsset(index)}
+                  disabled={formLocked}
                   style={styles.thumbRemove}
                 />
                 {asset.type === "video" ? (
@@ -450,13 +453,37 @@ export default function CreateMemoryScreen() {
 
         {uploadProgress ? <Text style={styles.progressText}>{uploadProgress}</Text> : null}
 
+        {submissionState.started && !isBusy && !submissionState.complete ? (
+          <Text style={styles.limitInfo} accessibilityLiveRegion="polite">
+            {submissionState.blocked
+              ? "İstek reddedildi ve yeniden gönderilmeyecek. Kaydını akıştan kontrol edebilirsin."
+              : submissionState.pending
+                ? "Kaydın sonucu doğrulanamadı. Aynı isteği tekrar kontrol edebilirsin."
+                : "Tekrar denediğinde yalnız eksik dosyalar aynı anıya eklenecek."}
+          </Text>
+        ) : null}
+
+        {submissionState.canEdit ? (
+          <Button
+            label="Düzenle ve Yeni Deneme Başlat"
+            variant="ghost"
+            fullWidth
+            onPress={() => {
+              if (submissionRef.current!.releaseForEditing()) {
+                setSubmissionState(submissionRef.current!.getState());
+              }
+            }}
+          />
+        ) : null}
+
         <Button
-          label={isBusy ? "Yükleniyor..." : "Anıyı Kaydet"}
+          label={isBusy ? "Yükleniyor..." : submissionState.pending ? "Kaydı Tekrar Kontrol Et" : submissionState.started ? "Eksikleri Tekrar Dene" : "Anıyı Kaydet"}
           onPress={handleCreateMemory}
           variant="primary"
           size="lg"
           fullWidth
           loading={isBusy}
+          disabled={submissionState.blocked || submissionState.complete || !scopeIdentity}
           icon={isBusy ? "cloud-upload-outline" : "save-outline"}
         />
       </GlassmorphicCard>

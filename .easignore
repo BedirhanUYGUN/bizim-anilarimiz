@@ -1,0 +1,38 @@
+# Preserve the repository .gitignore rules when EAS uses this file instead.
+.DS_Store
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+.expo/
+dist/
+build/
+coverage/
+*.pyc
+*.pyo
+*.pyd
+*.log
+*.egg-info/
+supabase/.temp/
+expo-env.d.ts
+
+# Preserve the mobile/.gitignore CNG and export exclusions.
+/mobile/android/
+/mobile/ios/
+/mobile/dist/
+
+# Local agent configuration and credentials must never enter a remote build.
+.git/
+.claude/
+.codex/
+.agents/
+.aws/
+.mcp.json
+credentials.json
+*.jks
+*.keystore

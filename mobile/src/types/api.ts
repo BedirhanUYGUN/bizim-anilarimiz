@@ -31,6 +31,26 @@ export type Memory = {
   updated_at: string;
 };
 
+export type MemoryMediaInput = {
+  storage_path: string;
+  media_type: "photo" | "video";
+  thumbnail_path?: string | null;
+};
+
+export type MemoryCreate = {
+  text?: string;
+  happened_at?: string;
+  latitude?: number;
+  longitude?: number;
+  media?: MemoryMediaInput[];
+  client_operation_id?: string;
+};
+
+export type MemoryMediaAppendRequest = {
+  media: MemoryMediaInput[];
+  client_operation_id?: string;
+};
+
 // Backend Pydantic `NotificationType` Literal ile birebir senkron
 // (kaynak: backend/app/schemas/common.py).
 export type NotificationType =

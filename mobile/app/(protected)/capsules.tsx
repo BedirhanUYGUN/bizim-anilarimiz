@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Platform, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import DateTimePicker from "@react-native-community/datetimepicker";
@@ -29,6 +29,7 @@ import {
   useUpdateCapsule,
 } from "../../src/hooks/useCapsules";
 import { useCoupleGate } from "../../src/hooks/useCoupleGate";
+import { getPrivateCacheEpoch } from "../../src/lib/relationshipCache";
 
 // ─── Tarih yardımcıları ───────────────────────────────────────────────────────
 
@@ -88,6 +89,7 @@ function daysUntilOpen(openAt: string, timezone: string): number {
 // ─── Ekran ────────────────────────────────────────────────────────────────────
 
 export default function CapsulesScreen() {
+  const privateCacheEpoch = getPrivateCacheEpoch();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const dialog = useDialog();
@@ -121,6 +123,21 @@ export default function CapsulesScreen() {
   const { gate, couple, isLoading: coupleLoading, refetch: refetchCouple } = useCoupleGate();
   const capsulesQuery = useCapsulesQuery();
   const capsules = capsulesQuery.data ?? [];
+
+  useLayoutEffect(() => {
+    setShowCreateForm(false);
+    setTitle("");
+    setMessage("");
+    setOpenAtDate(getTomorrow());
+    setShowDatePicker(false);
+    setFormError("");
+    setUnlockingId(null);
+    setEditingCapsule(null);
+    setEditTitle("");
+    setEditOpenAtDate(getTomorrow());
+    setShowEditDatePicker(false);
+    setEditFormError("");
+  }, [couple?.id, privateCacheEpoch]);
 
   // ─── Mutations ────────────────────────────────────────────────────────────
 

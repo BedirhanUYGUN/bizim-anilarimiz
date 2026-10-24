@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -24,6 +24,7 @@ import {
   useDeleteSpecialDate,
 } from "../../src/hooks/useSpecialDates";
 import { useCoupleGate } from "../../src/hooks/useCoupleGate";
+import { getPrivateCacheEpoch } from "../../src/lib/relationshipCache";
 import type { SpecialDate, SpecialDateCategory } from "../../src/types/api";
 
 function daysSince(dateStr: string): number {
@@ -41,6 +42,7 @@ function daysSince(dateStr: string): number {
 }
 
 export default function SpecialDatesScreen() {
+  const privateCacheEpoch = getPrivateCacheEpoch();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const toast = useToast();
@@ -55,10 +57,19 @@ export default function SpecialDatesScreen() {
 
   // ─── Queries ────────────────────────────────────────────────────────────────
 
-  const { gate, isLoading: coupleLoading, refetch: refetchCouple } = useCoupleGate();
+  const { gate, couple, isLoading: coupleLoading, refetch: refetchCouple } = useCoupleGate();
   const datesQuery = useSpecialDatesQuery();
 
   const dates = datesQuery.data ?? [];
+
+  useLayoutEffect(() => {
+    setShowCreateForm(false);
+    setEditingId(null);
+    setTitle("");
+    setEventDate("");
+    setCategory("special");
+    setFormError("");
+  }, [couple?.id, privateCacheEpoch]);
 
   // ─── Mutations ──────────────────────────────────────────────────────────────
 

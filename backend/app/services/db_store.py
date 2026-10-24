@@ -34,6 +34,7 @@ from app.services.db import (
     build_select_list,
     build_where,
 )
+from app.services.memory_operations import memory_request_hash, new_memory_media
 from app.services.storage import ObjectStorage
 from app.services.store import (
     _ALLOWED_BUCKET_UPDATE_FIELDS,
@@ -1202,7 +1203,58 @@ class DatabaseStore:
         return media, comments
 
     def create_memory(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        couple_id = self.get_active_couple_id(user_id)
+        with self.db.transaction():
+            couple_id = self._locked_memory_scope(user_id)
+            operation_id = payload.get("client_operation_id")
+            request_hash = memory_request_hash("create", user_id, couple_id, payload)
+            if operation_id:
+                replay = self._claim_memory_write(user_id, str(operation_id), "create", request_hash, couple_id)
+                if replay is not None:
+                    return replay
+            payload = {**payload, "media": new_memory_media([], payload.get("media", []))}
+            result = self._create_memory(user_id, payload, couple_id=couple_id)
+            if operation_id:
+                self._update(
+                    "memory_write_operations",
+                    filters={"actor_profile_id": user_id, "operation_id": str(operation_id)},
+                    payload={"memory_id": result["id"]},
+                )
+            return result
+
+    def _locked_memory_scope(self, user_id: str) -> str | None:
+        row = self.db.fetch_one(
+            sql.SQL(
+                "select cm.couple_id from couple_members cm join couples c on c.id=cm.couple_id "
+                "where cm.profile_id=%s and cm.left_at is null and c.status='active' "
+                "limit 1 for share of cm,c"
+            ), [user_id],
+        )
+        return row["couple_id"] if row else None
+
+    def _claim_memory_write(
+        self, user_id: str, operation_id: str, kind: str, request_hash: str, couple_id: str | None
+    ) -> dict[str, Any] | None:
+        inserted = self.db.fetch_one(
+            sql.SQL(
+                "insert into memory_write_operations "
+                "(actor_profile_id,operation_id,kind,request_hash,couple_id) values (%s,%s,%s,%s,%s) "
+                "on conflict (actor_profile_id,operation_id) do nothing returning operation_id"
+            ), [user_id, operation_id, kind, request_hash, couple_id],
+        )
+        if inserted:
+            return None
+        operation = self._get_one(
+            "memory_write_operations", filters={"actor_profile_id": user_id, "operation_id": operation_id}
+        )
+        if operation["request_hash"] != request_hash:
+            raise HTTPException(status_code=409, detail="Bu işlem kimliği farklı bir istek için kullanılmış.")
+        if operation["memory_id"] is None:
+            raise HTTPException(status_code=404, detail="Anı bulunamadı.")
+        return self.get_memory(user_id, operation["memory_id"])
+
+    def _create_memory(
+        self, user_id: str, payload: dict[str, Any], *, couple_id: str | None
+    ) -> dict[str, Any]:
         if not payload.get("text") and not payload.get("media"):
             raise HTTPException(status_code=400, detail="Bir anı için yazı ya da en az bir medya gerekli.")
         storage_scope_ids = [couple_id] if couple_id else [user_id]
@@ -1592,16 +1644,37 @@ class DatabaseStore:
             )
         self._delete("memory_comments", filters={"id": comment_id, "memory_id": memory_id})
 
-    def add_memory_media(self, user_id: str, memory_id: str, media: list[dict[str, Any]]) -> dict[str, Any]:
+    def add_memory_media(
+        self, user_id: str, memory_id: str, media: list[dict[str, Any]], *, client_operation_id: str | None = None
+    ) -> dict[str, Any]:
+        with self.db.transaction():
+            couple_id = self._locked_memory_scope(user_id)
+            request_hash = memory_request_hash("append", user_id, couple_id, {"media": media}, memory_id)
+            if client_operation_id:
+                replay = self._claim_memory_write(user_id, str(client_operation_id), "append", request_hash, couple_id)
+                if replay is not None:
+                    return replay
+            self.db.fetch_one(sql.SQL("select id from memories where id=%s for update"), [memory_id])
+            result = self._add_memory_media(user_id, memory_id, media)
+            if client_operation_id:
+                self._update(
+                    "memory_write_operations",
+                    filters={"actor_profile_id": user_id, "operation_id": str(client_operation_id)},
+                    payload={"memory_id": memory_id},
+                )
+            return result
+
+    def _add_memory_media(self, user_id: str, memory_id: str, media: list[dict[str, Any]]) -> dict[str, Any]:
         memory = self.get_memory(user_id, memory_id)  # access check + 403/404
+        storage_scope_ids = [memory["couple_id"]] if memory.get("couple_id") else [user_id]
+        ensure_memory_media_paths(media, scope_ids=storage_scope_ids)
+        media = new_memory_media(memory.get("media", []), media)
         # B-011: per-memory toplam media count limiti (InMemoryStore parite).
         if len(memory.get("media", [])) + len(media) > MEMORY_MEDIA_MAX_TOTAL:
             raise HTTPException(
                 status_code=400,
                 detail=f"Bir anıda en fazla {MEMORY_MEDIA_MAX_TOTAL} medya olabilir.",
             )
-        storage_scope_ids = [memory["couple_id"]] if memory.get("couple_id") else [user_id]
-        ensure_memory_media_paths(media, scope_ids=storage_scope_ids)
         payload = [
             {
                 "memory_id": memory_id,

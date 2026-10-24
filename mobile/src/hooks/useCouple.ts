@@ -1,8 +1,10 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { usePrivateMutation } from "./usePrivateMutation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { qk } from "../lib/queryKeys";
+import { resetRelationshipCache } from "../lib/relationshipCache";
 import type { Couple, PairInviteCreate, RestorableCouple } from "../types/api";
 
 // ─── Couple query ─────────────────────────────────────────────────────────────
@@ -21,35 +23,28 @@ export function useCoupleQuery() {
 // No optimistic update: result is a server-generated code; nothing to prefill.
 
 export function useCreateInvite() {
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (payload: PairInviteCreate) => api.createInvite(payload),
   });
 }
 
 // ─── Redeem invite mutation ───────────────────────────────────────────────────
 // Not optimistic: server determines the new couple state.
-// On success: invalidate couple (now exists) + bucket-list (gating changes).
+// On success: discard the previous relationship and await active fresh queries.
 
 export function useRedeemInvite() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (code: string) => api.redeemInvite(code),
-    onSuccess: (couple: Couple) => {
-      // Seed the cache immediately so useCoupleQuery reflects the new couple.
-      queryClient.setQueryData<Couple | null>(qk.couple(), couple);
-    },
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.couple() });
-      void queryClient.invalidateQueries({ queryKey: qk.bucketList() });
-    },
-  });
+    onSuccess: (couple: Couple) => resetRelationshipCache(queryClient, couple),
+  }, { changesPrivateScope: true });
 }
 
 // ─── Recover invite mutation ──────────────────────────────────────────────────
 // No optimistic update: one-shot lookup returning a code string.
 
 export function useRecoverInvite() {
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: (email: string) => api.recoverInvite(email),
   });
 }
@@ -68,23 +63,12 @@ export function useRestorableCouple() {
 
 // ─── Restore couple mutation ──────────────────────────────────────────────────
 // Not optimistic: server determines the restored couple state.
-// On success: invalidate couple + restorable + all couple-gated data.
+// The server response becomes the new boundary; old cached media is discarded.
 
 export function useRestoreCouple() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return usePrivateMutation({
     mutationFn: () => api.restoreCouple(),
-    onSuccess: (couple: Couple) => {
-      queryClient.setQueryData<Couple | null>(qk.couple(), couple);
-    },
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.couple() });
-      void queryClient.invalidateQueries({ queryKey: qk.coupleRestorable() });
-      void queryClient.invalidateQueries({ queryKey: qk.memories() });
-      void queryClient.invalidateQueries({ queryKey: qk.bucketList() });
-      void queryClient.invalidateQueries({ queryKey: qk.dashboard() });
-      void queryClient.invalidateQueries({ queryKey: qk.specialDates() });
-      void queryClient.invalidateQueries({ queryKey: qk.capsules() });
-    },
-  });
+    onSuccess: (couple: Couple) => resetRelationshipCache(queryClient, couple),
+  }, { changesPrivateScope: true });
 }
