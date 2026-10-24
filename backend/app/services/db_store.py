@@ -1359,6 +1359,7 @@ class DatabaseStore:
         """
         return self.storage.move(bucket, from_path, to_path)
 
+    @staticmethod
     def _swap_couple_scope_in_path(storage_path: str, *, couple_id: str, archive: bool) -> str | None:
         """`{bucket}/{couple_id}/...` ↔ `{bucket}/{ARCHIVED_PREFIX}{couple_id}/...`.
 

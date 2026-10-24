@@ -295,6 +295,71 @@ def test_couple_archive_and_restore(store) -> None:
     assert store.get_active_couple_id(alice) is not None
 
 
+@pytest.mark.parametrize("resource_kind", ["memory", "capsule"])
+def test_couple_archive_restore_preserves_media_bytes_and_scope(store, resource_kind: str) -> None:
+    alice = _make_user(store, "alice")
+    bob = _make_user(store, "bob")
+    couple_id = _pair(store, alice, bob)
+    bucket = "memories" if resource_kind == "memory" else "capsules"
+    original_path = store.create_upload_presign(alice, "foto.png", bucket)["storage_path"]
+    original_thumbnail = None
+    expected_bytes = b"arsivlenip-geri-gelen-fotograf"
+    store.storage.write(original_path, expected_bytes, content_type="image/png")
+    if resource_kind == "memory":
+        original_thumbnail = store.create_upload_presign(alice, "kucuk.png", bucket)["storage_path"]
+        store.storage.write(original_thumbnail, b"kucuk-resim", content_type="image/png")
+        memory = store.create_memory(
+            alice,
+            {"media": [{"storage_path": original_path, "thumbnail_path": original_thumbnail, "media_type": "photo"}]},
+        )
+        row_id, table, path_column = memory["media"][0]["id"], "memory_media", "storage_path"
+    else:
+        capsule = store.create_future_capsule(
+            alice,
+            {
+                "title": "Arşivde korunan kapsül",
+                "payload": "gelecege-mesaj",
+                "media_path": original_path,
+                "open_at": date.today() + timedelta(days=7),
+            },
+        )
+        row_id, table, path_column = capsule["id"], "future_capsules", "media_path"
+    # A separate solo scope must stay byte-for-byte intact through both moves.
+    outsider = _make_user(store, "outside")
+    outside_path = store.create_upload_presign(outsider, "ayri.png", "memories")["storage_path"]
+    store.storage.write(outside_path, b"baska-kullanicinin-verisi", content_type="image/png")
+    store.create_memory(outsider, {"media": [{"storage_path": outside_path, "media_type": "photo"}]})
+
+    archived = store.update_couple(alice, {"status": "archived"})
+
+    assert archived["status"] == "archived"
+    archived_path = original_path.replace(f"/{couple_id}/", f"/archived-{couple_id}/", 1)
+    archived_row = store._get_one(table, filters={"id": row_id})
+    assert archived_row[path_column] == archived_path
+    assert store.storage.read(original_path) is None
+    assert store.storage.read(archived_path) == expected_bytes
+    if original_thumbnail:
+        archived_thumbnail = original_thumbnail.replace(f"/{couple_id}/", f"/archived-{couple_id}/", 1)
+        assert archived_row["thumbnail_path"] == archived_thumbnail
+        assert store.storage.read(original_thumbnail) is None
+        assert store.storage.read(archived_thumbnail) == b"kucuk-resim"
+    assert store.storage.read(outside_path) == b"baska-kullanicinin-verisi"
+
+    restored = store.restore_couple(alice)
+
+    assert restored["id"] == couple_id
+    assert restored["status"] == "active"
+    restored_row = store._get_one(table, filters={"id": row_id})
+    assert restored_row[path_column] == original_path
+    assert store.storage.read(original_path) == expected_bytes
+    assert store.storage.read(archived_path) is None
+    if original_thumbnail:
+        assert restored_row["thumbnail_path"] == original_thumbnail
+        assert store.storage.read(original_thumbnail) == b"kucuk-resim"
+        assert store.storage.read(archived_thumbnail) is None
+    assert store.storage.read(outside_path) == b"baska-kullanicinin-verisi"
+
+
 def test_couple_relationship_dates(store) -> None:
     alice = _make_user(store, "alice")
     bob = _make_user(store, "bob")
