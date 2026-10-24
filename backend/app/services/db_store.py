@@ -916,10 +916,15 @@ class DatabaseStore:
             self._attach_solo_memories_to_couple(invite["created_by_profile_id"], couple["id"])
         return self.get_couple(user_id)
 
-    def _attach_solo_memories_to_couple(self, owner_id: str, couple_id: str) -> None:
+    def _attach_solo_memories_to_couple(
+        self, owner_id: str, couple_id: str, *, created_since: datetime | None = None
+    ) -> None:
+        filters: dict[str, Any] = {"owner_profile_id": owner_id, "couple_id": IsNull}
+        if created_since is not None:
+            filters["created_at"] = Gte(created_since)
         self._update(
             "memories",
-            filters={"owner_profile_id": owner_id, "couple_id": IsNull},
+            filters=filters,
             payload={"couple_id": couple_id, "updated_at": utcnow()},
         )
 
@@ -1058,6 +1063,7 @@ class DatabaseStore:
             raise HTTPException(status_code=404, detail="Geri yüklenecek arşivlenmiş bağlantı yok.")
         couple_id = couple["id"]
         members = self._archived_couple_members(couple_id)
+        archive_boundaries = {member["profile_id"]: member.get("left_at") for member in members}
         partner_row = next((m for m in members if m["profile_id"] != user_id), None)
 
         if self._profile_is_actively_paired_elsewhere(user_id):
@@ -1116,12 +1122,11 @@ class DatabaseStore:
         # taşınmış storage path'leri ters yönde rename et. Best-effort: storage
         # hatası restore akışını yarıda kesmez.
         self._rename_couple_storage_paths(couple_id, archive=False)
-        # redeem_pair_invite ile simetri: arşiv süresince oluşturulan solo anılar
-        # geri yüklenen couple'a iliştirilsin. Best-effort: PATCH no-op ise zaten
-        # 0 satır günceller, restore'u yarıda kesmemek için izolasyon yok.
-        self._attach_solo_memories_to_couple(user_id, couple_id)
-        if partner_row:
-            self._attach_solo_memories_to_couple(partner_row["profile_id"], couple_id)
+        # Preserve opted-out private history; only creations from this member's
+        # archive period join the restored couple. Unknown boundaries stay private.
+        for member_id, archived_at in archive_boundaries.items():
+            if archived_at is not None:
+                self._attach_solo_memories_to_couple(member_id, couple_id, created_since=archived_at)
         return self.get_couple(user_id)
 
     def _normalize_memory(

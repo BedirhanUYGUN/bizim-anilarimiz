@@ -1125,10 +1125,19 @@ class InMemoryStore:
                 self._attach_solo_memories_to_couple(invite["created_by"], couple_id)
             return self.get_couple(user_id)
 
-    def _attach_solo_memories_to_couple(self, owner_id: str, couple_id: str) -> None:
+    def _attach_solo_memories_to_couple(
+        self, owner_id: str, couple_id: str, *, created_since: datetime | None = None
+    ) -> None:
         now = utcnow()
         for memory in self.memories.values():
-            if memory.get("owner_id") == owner_id and memory.get("couple_id") is None:
+            if (
+                memory.get("owner_id") == owner_id
+                and memory.get("couple_id") is None
+                and (
+                    created_since is None
+                    or (memory.get("created_at") is not None and memory["created_at"] >= created_since)
+                )
+            ):
                 memory["couple_id"] = couple_id
                 memory["updated_at"] = now
 
@@ -1261,6 +1270,9 @@ class InMemoryStore:
                     detail="Eski partnerin başka biriyle eşleşmiş, geri yüklenemez.",
                 )
             memberships = couple.setdefault("memberships", {})
+            archive_boundaries = {
+                member_id: memberships.get(member_id, {}).get("left_at") for member_id in couple["member_ids"]
+            }
             for member_id in couple["member_ids"]:
                 membership = memberships.get(member_id) or {}
                 if membership.get("left_at") is not None:
@@ -1270,12 +1282,11 @@ class InMemoryStore:
                     memberships[member_id] = membership
             couple["status"] = "active"
             couple["updated_at"] = utcnow()
-            # redeem_pair_invite ile simetri: arşiv süresince oluşturulan solo
-            # anılar geri yüklemeden sonra couple'a iliştirilsin.
-            self._attach_solo_memories_to_couple(user_id, couple["id"])
-            for member_id in couple["member_ids"]:
-                if member_id != user_id:
-                    self._attach_solo_memories_to_couple(member_id, couple["id"])
+            # Preserve opted-out private history; only creations from this member's
+            # archive period join the restored couple. Unknown boundaries stay private.
+            for member_id, archived_at in archive_boundaries.items():
+                if archived_at is not None:
+                    self._attach_solo_memories_to_couple(member_id, couple["id"], created_since=archived_at)
             return self.get_couple(user_id)
 
     def create_memory(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:

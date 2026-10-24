@@ -2365,6 +2365,44 @@ def test_restore_couple_attaches_solo_memories(store: InMemoryStore) -> None:
     assert store.memories[bob_memory["id"]]["couple_id"] == archived_couple_id
 
 
+@pytest.mark.parametrize("restoring_user", ["alice", "bob"])
+def test_restore_keeps_pre_archive_private_history_and_attaches_only_archive_period(
+    store: InMemoryStore, monkeypatch: pytest.MonkeyPatch, restoring_user: str
+) -> None:
+    clock = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr("app.services.store.utcnow", lambda: clock[0])
+    bootstrap_profiles(store)
+    private = {
+        owner: store.create_memory(
+            owner, {"text": f"{owner} private history", "happened_at": clock[0] + timedelta(days=30)}
+        )
+        for owner in ("alice", "bob")
+    }
+    clock[0] += timedelta(seconds=1)
+    invite = store.create_pair_invite("alice", "bob@example.com", attach_existing_memories=False)
+    couple_id = store.redeem_pair_invite("bob", invite["code"])["id"]
+    clock[0] += timedelta(seconds=1)
+    store.update_couple("alice", {"status": "archived"})
+    # A creation at the archive boundary counts; the event date must not decide sharing.
+    during = {
+        owner: store.create_memory(
+            owner, {"text": f"{owner} archive period", "happened_at": clock[0] - timedelta(days=30)}
+        )
+        for owner in ("alice", "bob")
+    }
+    clock[0] += timedelta(seconds=1)
+
+    store.restore_couple(restoring_user)
+
+    for owner, partner in (("alice", "bob"), ("bob", "alice")):
+        assert store.get_memory(owner, private[owner]["id"])["couple_id"] is None
+        with pytest.raises(HTTPException) as exc_info:
+            store.get_memory(partner, private[owner]["id"])
+        assert exc_info.value.status_code == 403
+        assert store.get_memory(partner, during[owner]["id"])["couple_id"] == couple_id
+        assert private[owner]["id"] not in {row["id"] for row in store.list_memories(partner, 20, 0)}
+
+
 def test_restore_couple_does_not_touch_other_users_memories(store: InMemoryStore) -> None:
     """Restore yalnızca couple üyelerinin solo anılarını taşımalı; bağlantısız
     üçüncü kullanıcıların anıları etkilenmemeli."""

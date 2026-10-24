@@ -360,6 +360,43 @@ def test_couple_archive_restore_preserves_media_bytes_and_scope(store, resource_
     assert store.storage.read(outside_path) == b"baska-kullanicinin-verisi"
 
 
+@pytest.mark.parametrize("restoring_member", [0, 1])
+def test_restore_keeps_pre_archive_private_history_and_attaches_only_archive_period(
+    store, restoring_member: int
+) -> None:
+    from fastapi import HTTPException
+
+    members = [_make_user(store, "alice"), _make_user(store, "bob")]
+    private = {
+        owner: store.create_memory(
+            owner, {"text": "private history", "happened_at": utcnow() + timedelta(days=30)}
+        )
+        for owner in members
+    }
+    couple_id = _pair(store, *members)
+    store.update_couple(members[0], {"status": "archived"})
+    boundaries = {row["profile_id"]: row["left_at"] for row in store._archived_couple_members(couple_id)}
+    during = {
+        owner: store.create_memory(
+            owner, {"text": "archive period", "happened_at": utcnow() - timedelta(days=30)}
+        )
+        for owner in members
+    }
+    for owner in members:
+        # Exercise the inclusive creation boundary independently of happened_at.
+        store._update("memories", filters={"id": during[owner]["id"]}, payload={"created_at": boundaries[owner]})
+
+    store.restore_couple(members[restoring_member])
+
+    for owner, partner in (members, members[::-1]):
+        assert store.get_memory(owner, private[owner]["id"])["couple_id"] is None
+        with pytest.raises(HTTPException) as exc_info:
+            store.get_memory(partner, private[owner]["id"])
+        assert exc_info.value.status_code == 403
+        assert store.get_memory(partner, during[owner]["id"])["couple_id"] == couple_id
+        assert private[owner]["id"] not in {row["id"] for row in store.list_memories(partner, 20, 0)}
+
+
 def test_couple_relationship_dates(store) -> None:
     alice = _make_user(store, "alice")
     bob = _make_user(store, "bob")
