@@ -9,8 +9,8 @@ import type { InfiniteData } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
-import { qk } from "../lib/queryKeys";
-import type { Memory, MemoryComment, MemoryMapPoint, MemoryUpdate } from "../types/api";
+import { normalizeMemoryListFilters, qk } from "../lib/queryKeys";
+import type { Memory, MemoryComment, MemoryListFilters, MemoryMapPoint, MemoryUpdate } from "../types/api";
 
 function optimisticId(): string {
   // base36 random + timestamp keeps IDs unique under any realistic burst
@@ -30,12 +30,13 @@ function flattenMemoryPages(
   return data?.pages.flat() ?? [];
 }
 
-export function useMemoriesQuery() {
+export function useMemoriesQuery(filters?: MemoryListFilters) {
   const { status } = useAuth();
+  const normalized = normalizeMemoryListFilters(filters);
   const query = useInfiniteQuery({
-    queryKey: qk.memories(),
+    queryKey: qk.memoriesList(normalized),
     queryFn: ({ pageParam }) =>
-      api.listMemoriesPaged(MEMORIES_PAGE_SIZE, pageParam as number),
+      api.listMemoriesPaged(MEMORIES_PAGE_SIZE, pageParam as number, normalized),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => {
       if (lastPage.length < MEMORIES_PAGE_SIZE) return undefined;
@@ -110,11 +111,12 @@ export function useDeleteMemory() {
       await queryClient.cancelQueries({ queryKey: qk.memoriesMap() });
       assertPrivateCacheEpoch(scopeEpoch);
 
-      const previousList = queryClient.getQueryData<InfiniteData<Memory[]>>(qk.memories());
+      const previousLists = queryClient.getQueriesData<InfiniteData<Memory[]>>({ queryKey: qk.memories() })
+        .flatMap(([key, value]) => value && Array.isArray(value.pages) ? [[key, value] as const] : []);
       const previousMap = queryClient.getQueryData<MemoryMapPoint[]>(qk.memoriesMap());
 
-      queryClient.setQueryData<InfiniteData<Memory[]>>(qk.memories(), (old) => {
-        if (!old) return old;
+      queryClient.setQueriesData<InfiniteData<Memory[]>>({ queryKey: qk.memories() }, (old) => {
+        if (!old || !Array.isArray(old.pages)) return old;
         return {
           ...old,
           pages: old.pages.map((page) => page.filter((m) => m.id !== id)),
@@ -122,15 +124,13 @@ export function useDeleteMemory() {
       });
       queryClient.setQueryData<MemoryMapPoint[]>(
         qk.memoriesMap(),
-        (old) => (old ?? []).filter((p) => p.memory_id !== id),
+        (old) => Array.isArray(old) ? old.filter((p) => p.memory_id !== id) : old,
       );
 
-      return { previousList, previousMap };
+      return { previousLists, previousMap };
     },
     onError: (_err, _id, ctx) => {
-      if (ctx?.previousList !== undefined) {
-        queryClient.setQueryData(qk.memories(), ctx.previousList);
-      }
+      for (const [key, previous] of ctx?.previousLists ?? []) queryClient.setQueryData(key, previous);
       if (ctx?.previousMap !== undefined) {
         queryClient.setQueryData(qk.memoriesMap(), ctx.previousMap);
       }

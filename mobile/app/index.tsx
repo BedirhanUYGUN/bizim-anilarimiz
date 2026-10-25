@@ -8,15 +8,16 @@ import { useAuth } from "../src/context/AuthContext";
  * handle all subsequent navigation decisions.
  */
 export default function IndexScreen() {
-  const { isAuthenticated, isBooting } = useAuth();
+  const { status, isAuthenticated, isBooting, invitationReady, pendingInvite } = useAuth();
 
   // While auth is hydrating, stay put — splash screen covers the app.
-  if (isBooting) {
+  if (isBooting || !invitationReady) {
     return null;
   }
+  if (status === "recovering") return <Redirect href="/(auth)/reset-password" />;
 
   if (isAuthenticated) {
-    return <Redirect href="/(protected)/(tabs)/feed" />;
+    return <Redirect href={pendingInvite ? "/(protected)/pairing" : "/(protected)/(tabs)/feed"} />;
   }
 
   return <Redirect href="/(auth)/auth" />;

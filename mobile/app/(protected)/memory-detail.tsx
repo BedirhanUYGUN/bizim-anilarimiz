@@ -1,8 +1,8 @@
-import { useCallback, useState } from "react";
-import { useLocalSearchParams, router } from "expo-router";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocalSearchParams, useNavigation, router } from "expo-router";
+import { usePreventRemove } from "@react-navigation/native";
 import {
   ActivityIndicator,
-  Alert,
   Platform,
   Pressable,
   StyleSheet,
@@ -14,13 +14,11 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
-import * as FileSystem from "expo-file-system/legacy";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
-import * as Linking from "expo-linking";
 import Animated, { FadeInDown } from "react-native-reanimated";
 
-import { api, ApiError } from "../../src/api/client";
+import { ApiError } from "../../src/api/client";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { GlassmorphicCard } from "../../src/components/animated/GlassmorphicCard";
 import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
@@ -28,14 +26,16 @@ import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { Button } from "../../src/components/ui/Button";
 import { TextField } from "../../src/components/ui/TextField";
 import { ImageViewer } from "../../src/components/ui/ImageViewer";
+import { MemoryVideoPlayer } from "../../src/components/MemoryVideoPlayer";
 import { useDialog } from "../../src/components/ui/dialog/DialogProvider";
 import { useToast } from "../../src/components/ui/toast/useToast";
 import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
-import { compressImage } from "../../src/utils/imageCompression";
-import { retryWithBackoff } from "../../src/utils/retry";
-import { UploadError, uploadFile } from "../../src/utils/upload";
+import { uploadMemoryAsset } from "../../src/utils/uploadMemoryAsset";
+import { createMemorySubmission, createOperationId, type SubmissionAsset } from "../../src/utils/memorySubmission";
+import { useMemoryDraft } from "../../src/hooks/useMemoryDraft";
+import { getPrivateCacheEpoch } from "../../src/lib/relationshipCache";
 import { extractDetail } from "../../src/utils/extractDetail";
 import { safeBack } from "../../src/utils/safeBack";
 import { useAuth } from "../../src/context/AuthContext";
@@ -84,12 +84,6 @@ function anniversaryYears(happenedAtIso: string): number | null {
   return null;
 }
 
-function promptPermissionSettings(title: string, message: string) {
-  Alert.alert(title, message, [
-    { text: "Vazgeç", style: "cancel" },
-    { text: "Ayarları Aç", onPress: () => Linking.openSettings() },
-  ]);
-}
 
 let MapView: React.ComponentType<any> | null = null;
 let RNMarker: React.ComponentType<any> | null = null;
@@ -137,10 +131,11 @@ function MediaItem({
   if (item.media_type === "video") {
     return (
       <View style={styles.mediaItem}>
-        <View style={styles.videoPlaceholder}>
-          <Ionicons name="videocam" size={28} color="#fff" />
-          <Text style={styles.videoLabel}>Video</Text>
-        </View>
+        <Pressable style={styles.videoPlaceholder} onPress={onPress} disabled={!imageUri}
+          accessibilityRole="button" accessibilityLabel={imageUri ? "Videoyu Oynat" : "Video bağlantısı kullanılamıyor"}>
+          <Ionicons name="play-circle-outline" size={36} color="#fff" />
+          <Text style={styles.videoLabel}>{imageUri ? "Oynat" : "Yüklenemedi"}</Text>
+        </Pressable>
         {deleteButton}
       </View>
     );
@@ -182,9 +177,11 @@ export default function MemoryDetailScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
+  const navigation = useNavigation();
   const dialog = useDialog();
   const toast = useToast();
   const { session } = useAuth();
+  const mediaDraft = useMemoryDraft("append", id);
 
   // ─── Queries ──────────────────────────────────────────────────────────────
 
@@ -203,17 +200,87 @@ export default function MemoryDetailScreen() {
   // ─── Local UI state (not data state) ─────────────────────────────────────
 
   const [viewerUri, setViewerUri] = useState<string | null>(null);
+  const [videoUri, setVideoUri] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [mediaProofConflict, setMediaProofConflict] = useState(false);
   const [mediaUploading, setMediaUploading] = useState(false);
   const [mediaProgress, setMediaProgress] = useState("");
   const [commentBody, setCommentBody] = useState("");
 
+  const [pendingAssets, setPendingAssets] = useState<SubmissionAsset[]>([]);
+  const [mediaSubmissionState, setMediaSubmissionState] = useState<ReturnType<ReturnType<typeof createMemorySubmission>["getState"]> | null>(null);
+  const [otherDraftMemoryId, setOtherDraftMemoryId] = useState<string | null>(null);
+  const mediaSubmissionRef = useRef<ReturnType<typeof createMemorySubmission> | null>(null);
+  const mediaLockRef = useRef(false);
+  const mediaActiveRef = useRef(true);
+  const mediaScopeRef = useRef<string | null>(null);
+  const epoch = getPrivateCacheEpoch();
+  mediaScopeRef.current = mediaDraft.scope ? `${mediaDraft.scope}:${epoch}:${id}` : null;
+  const mediaAdaptersRef = useRef({ draft: mediaDraft, append: addMediaMutation.mutateAsync });
+  mediaAdaptersRef.current = { draft: mediaDraft, append: addMediaMutation.mutateAsync };
+  const hydratedMediaScope = useRef<string | null>(null);
+  function getMediaScope() { return mediaActiveRef.current ? mediaScopeRef.current : null; }
+  function ensureMediaSubmission() {
+    if (!mediaSubmissionRef.current) mediaSubmissionRef.current = createMemorySubmission({
+      getScope: getMediaScope, initialMemory: { id: id!, mediaCount: memory?.media.length ?? 0 },
+      upload: (asset) => uploadMemoryAsset(asset, getMediaScope, setMediaProgress),
+      create: async () => { throw new Error("Bu işlem yalnız mevcut anıya dosya ekler."); },
+      append: (memoryId, media, clientOperationId) => mediaAdaptersRef.current.append({ memoryId, media, clientOperationId }),
+      persist: (saved) => mediaAdaptersRef.current.draft.save({ metadata: {}, assets: saved?.assets ?? [], submission: saved, memoryId: id }),
+    });
+    return mediaSubmissionRef.current;
+  }
+  useEffect(() => {
+    mediaActiveRef.current = true;
+    return () => { mediaActiveRef.current = false; mediaSubmissionRef.current?.discard(); };
+  }, []);
+  useLayoutEffect(() => {
+    mediaSubmissionRef.current?.discard(); mediaSubmissionRef.current = null;
+    hydratedMediaScope.current = null;
+    setPendingAssets([]); setMediaSubmissionState(null); setOtherDraftMemoryId(null);
+    setMediaUploading(false); setMediaProgress(""); setMediaError(null);
+    mediaLockRef.current = false;
+    setCommentBody(""); setShowEditForm(false); setViewerUri(null); setVideoUri(null);
+  }, [id, mediaDraft.scope, epoch]);
+  useEffect(() => {
+    const key = `${getMediaScope()}:${id}`;
+    if (!mediaDraft.ready || !memory || hydratedMediaScope.current === key) return;
+    hydratedMediaScope.current = key;
+    const saved = mediaDraft.draft;
+    if (!saved) return;
+    if (saved.memoryId !== id) { setOtherDraftMemoryId(saved.memoryId ?? null); return; }
+    if (saved.submission?.complete) { void mediaDraft.clear(); return; }
+    const controller = ensureMediaSubmission();
+    if (saved.submission) controller.restore(saved.submission);
+    const attached = new Set(saved.submission?.attached ?? []);
+    setPendingAssets(saved.assets.filter((asset) => !attached.has(asset.id)));
+    setMediaSubmissionState(controller.getState());
+    setMediaError("Bu cihazdaki yarım kalan medya eklemesini aynı istekle sürdürebilirsin.");
+    // The controller is an imperative, scope-bound single-flight adapter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaDraft.ready, mediaDraft.draft, id, !!memory, mediaDraft.scope, epoch]);
+
   // Edit form state
   const [showEditForm, setShowEditForm] = useState(false);
   const [editText, setEditText] = useState("");
   const [editDate, setEditDate] = useState<Date>(new Date());
   const [showEditDatePicker, setShowEditDatePicker] = useState(false);
+  const leavePromptRef = useRef(false);
+  const leaveAllowedRef = useRef(false);
+  const editDirty = showEditForm && (editText.trim() !== (memory?.text ?? "").trim() || editDate.toISOString() !== memory?.happened_at);
+  usePreventRemove(!leaveAllowedRef.current && !!mediaDraft.scope && (mediaUploading || pendingAssets.length > 0 || !!commentBody.trim() || editDirty), ({ data }) => {
+    if (leavePromptRef.current) return;
+    leavePromptRef.current = true;
+    const scope = getMediaScope();
+    void dialog.confirm({ title: "Bu ekrandan çık?", description: `${pendingAssets.length || mediaUploading ? "Medya ekleme taslağın bu cihazda saklanır. " : ""}${commentBody.trim() || editDirty ? "Gönderilmemiş yorumun ve kaydedilmemiş düzenlemelerin silinir." : "Geri döndüğünde aynı kaydı sürdürebilirsin."}`, confirmLabel: "Çık", cancelLabel: "Düzenlemeye Dön" }).then(async (confirmed) => {
+      if (!confirmed || scope !== getMediaScope()) return;
+      const saved = mediaSubmissionRef.current?.exportState();
+      if (saved) await mediaDraft.save({ metadata: {}, assets: saved.assets, submission: saved, memoryId: id });
+      if (scope !== getMediaScope()) return;
+      leaveAllowedRef.current = true;
+      navigation.dispatch(data.action);
+    }).catch(() => setMediaError("Taslak saklanamadı. Bu ekranda kalıp tekrar dene.")).finally(() => { leavePromptRef.current = false; });
+  });
 
   // ─── Handlers ─────────────────────────────────────────────────────────────
 
@@ -324,141 +391,67 @@ export default function MemoryDetailScreen() {
     }
   }
 
-  async function handleAddMedia() {
-    if (!memory || mediaUploading) return;
-
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      if (permission.canAskAgain) {
-        setMediaError("Galeri erişim izni gerekli.");
-      } else {
-        promptPermissionSettings(
-          "Galeri izni gerekli",
-          "Medya eklemek için galeri iznine ihtiyacımız var. Ayarlardan açabilirsiniz.",
-        );
-      }
-      return;
-    }
-
-    const result = await ImagePicker.launchImageLibraryAsync({
-      allowsMultipleSelection: true,
-      mediaTypes: ["images", "videos"],
-      quality: 0.8,
-    });
-    if (result.canceled || !result.assets?.length) return;
-
-    const assets = result.assets;
-    const successes: { storage_path: string; media_type: "photo" | "video" }[] = [];
-    const failures: string[] = [];
-    const total = assets.length;
-
-    setMediaError(null);
-    setMediaUploading(true);
+  async function runMediaSubmission(assets: SubmissionAsset[]) {
+    const startedScope = getMediaScope();
+    if (!startedScope) return;
+    const controller = ensureMediaSubmission();
+    setMediaUploading(true); setMediaError(null);
     try {
-      for (let i = 0; i < total; i++) {
-        const asset = assets[i];
-        const position = i + 1;
-        const mime = asset.mimeType ?? "";
-        const isImage = ALLOWED_IMAGE_TYPES.has(mime);
-        const isVideo = ALLOWED_VIDEO_TYPES.has(mime);
-
-        if (!isImage && !isVideo) {
-          failures.push(`${asset.fileName ?? "dosya"}: desteklenmeyen format`);
-          continue;
-        }
-        const maxSize = isVideo ? MAX_VIDEO_SIZE : MAX_IMAGE_SIZE;
-        if (asset.fileSize && asset.fileSize > maxSize) {
-          const limitMB = maxSize / (1024 * 1024);
-          failures.push(`${asset.fileName ?? "dosya"}: çok büyük (limit ${limitMB}MB)`);
-          continue;
-        }
-
-        try {
-          setMediaProgress(`${position}/${total} hazırlanıyor...`);
-
-          let uploadUri = asset.uri;
-          let contentType = mime || (asset.type === "video" ? "video/mp4" : "image/jpeg");
-          let fileName = asset.fileName ?? `media_${Date.now()}`;
-
-          if (asset.type !== "video") {
-            const compressed = await compressImage(asset.uri, contentType);
-            uploadUri = compressed.uri;
-            if (compressed.mimeType !== contentType) {
-              contentType = compressed.mimeType;
-              const newExt = compressed.mimeType === "image/png" ? ".png" : ".jpg";
-              fileName = fileName.replace(/\.[^.]+$/, "") + newExt;
-            }
-          }
-
-          // M-013: video gibi büyük dosyalarda blob() RAM'i tüketir; presign
-          // için boyut metadata üzerinden alınır, upload streaming yoluna iter.
-          const fileInfo = await FileSystem.getInfoAsync(uploadUri);
-          const fileSize =
-            fileInfo.exists && typeof fileInfo.size === "number"
-              ? fileInfo.size
-              : asset.fileSize ?? 0;
-
-          const presign = await api.createUploadPresign({
-            file_name: fileName,
-            content_type: contentType,
-            folder: "memories",
-            content_length: fileSize,
-          });
-
-          await retryWithBackoff(
-            () =>
-              uploadFile(
-                uploadUri,
-                presign.upload_url,
-                contentType,
-                (pct) => {
-                  setMediaProgress(`${position}/${total} · %${Math.round(pct * 100)}`);
-                },
-                fileSize,
-              ),
-            {
-              maxAttempts: 3,
-              shouldRetry: (err) =>
-                err instanceof UploadError && (err.code === "network" || err.code === "timeout"),
-            },
-          );
-
-          setMediaProgress(`${position}/${total} doğrulanıyor...`);
-
-          successes.push({
-            storage_path: presign.storage_path,
-            media_type: asset.type === "video" ? "video" : "photo",
-          });
-        } catch (err) {
-          const reason =
-            err instanceof UploadError
-              ? err.message
-              : err instanceof ApiError
-                ? err.detail
-                : err instanceof Error
-                  ? err.message
-                  : "Bilinmeyen hata.";
-          failures.push(`${asset.fileName ?? "dosya"}: ${reason}`);
-        }
+      const result = await controller.submit({ metadata: {}, assets });
+      if (startedScope !== getMediaScope() || result.status === "discarded" || result.status === "busy") return;
+      setPendingAssets(result.remainingAssets);
+      if (result.status === "complete") {
+        await mediaDraft.clear();
+        mediaSubmissionRef.current = null;
+        setMediaSubmissionState(null); setPendingAssets([]); setOtherDraftMemoryId(null);
+        toast.show({ tone: "success", title: "Dosyalar anıya eklendi." });
+      } else {
+        setMediaError(result.failures.map(({ asset, reason }) => `${asset.fileName}: ${reason}`).join("; ") || "Eksik dosyaları aynı anıya tekrar ekleyebilirsin.");
       }
-
-      if (successes.length > 0) {
-        setMediaProgress("Kaydediliyor...");
-        addMediaMutation.mutate(successes, {
-          onError: (err) => {
-            setMediaError(err instanceof ApiError ? err.detail : "Medya eklenemedi.");
-          },
-        });
-      }
-
-      if (failures.length > 0) {
-        setMediaError(`${failures.length} dosya yüklenemedi: ${failures.join("; ")}`);
-      }
-    } catch (err) {
-      setMediaError(err instanceof ApiError ? err.detail : "Medya eklenemedi.");
+    } catch (error) {
+      if (startedScope === getMediaScope()) setMediaError(error instanceof ApiError ? error.detail : error instanceof Error ? error.message : "Medya eklenemedi.");
     } finally {
-      setMediaUploading(false);
-      setMediaProgress("");
+      if (startedScope === getMediaScope()) {
+        mediaLockRef.current = false;
+        setMediaUploading(false); setMediaProgress("");
+        setMediaSubmissionState(mediaSubmissionRef.current?.getState() ?? null);
+      }
+    }
+  }
+
+  async function handleAddMedia() {
+    if (!memory || mediaLockRef.current || !mediaDraft.ready || otherDraftMemoryId) return;
+    mediaLockRef.current = true; // Covers permission dialog, picker, uploads AND final append.
+    const startedScope = getMediaScope();
+    setMediaUploading(true); setMediaProgress("Dosyalar hazırlanıyor…");
+    try {
+      if (mediaSubmissionRef.current?.getState().started || pendingAssets.length) {
+        await runMediaSubmission(pendingAssets);
+        return;
+      }
+      const capacity = Math.min(10, 30 - memory.media.length);
+      if (capacity <= 0) { setMediaError("Bir anıda toplam en fazla 30 dosya olabilir."); return; }
+      const result = await ImagePicker.launchImageLibraryAsync({ allowsMultipleSelection: true, selectionLimit: capacity, mediaTypes: ["images", "videos"], quality: 0.8 });
+      if (result.canceled || !result.assets?.length || startedScope !== getMediaScope()) return;
+      const valid: SubmissionAsset[] = []; const failures: string[] = [];
+      for (const asset of result.assets.slice(0, capacity)) {
+        const mime = asset.mimeType ?? ""; const video = ALLOWED_VIDEO_TYPES.has(mime);
+        if (!video && !ALLOWED_IMAGE_TYPES.has(mime)) { failures.push("Desteklenmeyen dosya formatı."); continue; }
+        if (asset.fileSize && asset.fileSize > (video ? MAX_VIDEO_SIZE : MAX_IMAGE_SIZE)) { failures.push(`${asset.fileName ?? "Dosya"}: boyut sınırını aşıyor.`); continue; }
+        valid.push({ id: createOperationId(), uri: asset.uri, fileName: asset.fileName ?? `media_${Date.now()}`, mimeType: mime, type: video ? "video" : "photo", fileSize: asset.fileSize });
+      }
+      if (result.assets.length > capacity) failures.push(`Bu sefer en fazla ${capacity} dosya ekleyebilirsin.`);
+      if (!valid.length) { setMediaError(failures.join(" ")); return; }
+      const assets = await mediaDraft.retain(valid);
+      if (startedScope !== getMediaScope()) return;
+      await mediaDraft.save({ metadata: {}, assets, submission: null, memoryId: memory.id });
+      setPendingAssets(assets);
+      await runMediaSubmission(assets);
+      if (failures.length && startedScope === getMediaScope()) toast.show({ tone: "error", title: failures.join(" ") });
+    } catch (error) {
+      if (startedScope === getMediaScope()) setMediaError(error instanceof Error ? error.message : "Dosyalar hazırlanamadı.");
+    } finally {
+      if (startedScope === getMediaScope()) { mediaLockRef.current = false; setMediaUploading(false); setMediaProgress(""); }
     }
   }
 
@@ -704,7 +697,7 @@ export default function MemoryDetailScreen() {
                 <MediaItem
                   item={m}
                   onPress={() => {
-                    if (m.url) setViewerUri(m.url);
+                    if (m.url) { if (m.media_type === "video") setVideoUri(m.url); else setViewerUri(m.url); }
                   }}
                   onDelete={() => confirmDeleteMedia(m.id)}
                 />
@@ -718,7 +711,9 @@ export default function MemoryDetailScreen() {
         <AnimatedPressable
           style={[styles.addMediaBtn, mediaUploading && styles.disabled]}
           onPress={handleAddMedia}
-          disabled={mediaUploading}
+          disabled={mediaUploading || !mediaDraft.ready || !!otherDraftMemoryId || mediaSubmissionState?.blocked}
+          accessibilityRole="button"
+          accessibilityLabel={mediaSubmissionState?.pending ? "Kaydı Tekrar Kontrol Et" : pendingAssets.length ? "Eksik Dosyaları Tekrar Dene" : "Fotoğraf / Video Ekle"}
         >
           {mediaUploading ? (
             <ActivityIndicator size="small" color={colors.primary} />
@@ -726,11 +721,19 @@ export default function MemoryDetailScreen() {
             <Ionicons name="add-circle-outline" size={20} color={colors.primary} />
           )}
           <Text style={styles.addMediaLabel}>
-            {mediaUploading ? (mediaProgress || "Yükleniyor...") : "Fotoğraf ekle"}
+            {mediaUploading ? (mediaProgress || "Yükleniyor...") : mediaSubmissionState?.pending ? "Kaydı Tekrar Kontrol Et" : pendingAssets.length ? "Eksik Dosyaları Tekrar Dene" : "Fotoğraf / Video Ekle"}
           </Text>
         </AnimatedPressable>
 
-        {mediaError ? <Text style={styles.commentErrorText}>{mediaError}</Text> : null}
+        {mediaDraft.error ? <Text style={styles.commentErrorText}>{mediaDraft.error}</Text> : null}
+        {otherDraftMemoryId ? <Button label="Yarım Kalan Medya Taslağına Dön" variant="ghost" onPress={() => router.replace({ pathname: "/(protected)/memory-detail", params: { id: otherDraftMemoryId } })} /> : null}
+        {mediaError ? <Text style={styles.commentErrorText} accessibilityLiveRegion="polite">{mediaError}</Text> : null}
+        {mediaSubmissionState?.canEdit ? <Button label="Dosyaları Yeniden Seç" variant="ghost" onPress={() => {
+          if (!mediaSubmissionRef.current?.releaseForEditing()) return;
+          void mediaDraft.clear().then(() => {
+            mediaSubmissionRef.current = null; setPendingAssets([]); setMediaSubmissionState(null); setMediaError(null);
+          }).catch(() => setMediaError("Taslak temizlenemedi. Tekrar dene."));
+        }} /> : null}
 
         {mediaProofConflict ? (
           <View style={styles.proofConflictBanner}>
@@ -753,6 +756,7 @@ export default function MemoryDetailScreen() {
         ) : null}
       </GlassmorphicCard>
 
+      {videoUri ? <MemoryVideoPlayer uri={videoUri} onClose={() => setVideoUri(null)} onRefresh={() => void detailQuery.refetch()} /> : null}
       <ImageViewer
         uri={viewerUri}
         isOpen={!!viewerUri}

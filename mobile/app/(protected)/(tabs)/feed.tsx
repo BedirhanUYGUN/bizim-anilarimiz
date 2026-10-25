@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { Link, router } from "expo-router";
+import { router } from "expo-router";
 import {
   ActivityIndicator,
   Pressable,
@@ -19,13 +19,10 @@ import Animated, {
   useSharedValue,
 } from "react-native-reanimated";
 
-import { AnimatedPressable } from "../../../src/components/AnimatedPressable";
+import { Button } from "../../../src/components/ui/Button";
 import { EmptyState } from "../../../src/components/EmptyState";
 import { ErrorBanner } from "../../../src/components/ErrorBanner";
-import {
-  TimelineCard,
-  TIMELINE_CENTER_WIDTH,
-} from "../../../src/components/TimelineCard";
+import { TimelineCard } from "../../../src/components/TimelineCard";
 import { SkeletonLoader } from "../../../src/components/animated/SkeletonLoader";
 import { Body, Caption, Display } from "../../../src/components/Typography";
 import type { Palette } from "../../../src/constants/theme";
@@ -33,6 +30,7 @@ import { spacing } from "../../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../../src/context/ThemeContext";
 import { extractDetail } from "../../../src/utils/extractDetail";
 import { useMemoriesQuery } from "../../../src/hooks/useMemories";
+import { useDebouncedValue } from "../../../src/hooks/useDebouncedValue";
 import {
   setFeedMediaFilter,
   setFeedSearchText,
@@ -76,28 +74,10 @@ function groupByMonth(memories: Memory[]): { key: string; items: Memory[] }[] {
   return Array.from(map.entries()).map(([key, items]) => ({ key, items }));
 }
 
-function applyMediaFilter(memories: Memory[], filter: MediaFilter): Memory[] {
-  if (filter === "all") return memories;
-  if (filter === "photo")
-    return memories.filter((m) => m.media.some((x) => x.media_type === "photo"));
-  if (filter === "video")
-    return memories.filter((m) => m.media.some((x) => x.media_type === "video"));
-  // note → medyasız VE metni olan anılar
-  return memories.filter((m) => m.media.length === 0 && m.text);
-}
-
-function applySearchFilter(memories: Memory[], searchText: string): Memory[] {
-  if (!searchText) return memories;
-  const lower = searchText.toLowerCase();
-  return memories.filter((m) =>
-    m.text ? m.text.toLowerCase().includes(lower) : false,
-  );
-}
-
 // ─── Stil fabrikası ───────────────────────────────────────────────────────────
 
 function makeStyles(t: Palette) {
-  const { colors, spineColors } = t;
+  const { colors } = t;
   return StyleSheet.create({
     screen: {
       flex: 1,
@@ -187,37 +167,8 @@ function makeStyles(t: Palette) {
     timelinePad: {
       paddingHorizontal: spacing.sm,
     },
-    endRow: {
-      flexDirection: "row",
-      paddingHorizontal: spacing.sm,
-    },
-    endSide: {
-      flex: 1,
-    },
-    endCenter: {
-      width: TIMELINE_CENTER_WIDTH,
-      alignItems: "center",
-      paddingTop: spacing.xs,
-      paddingBottom: spacing.base,
-      gap: spacing.xs,
-    },
-    endLine: {
-      width: 1,
-      height: spacing.lg,
-      backgroundColor: spineColors.line,
-    },
-    endDot: {
-      width: 32,
-      height: 32,
-      borderRadius: 16,
-      backgroundColor: colors.primary,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    endLabel: {
-      textAlign: "center",
-      width: 60,
-    },
+    createAction: { position: "absolute", right: spacing.lg, zIndex: 10 },
+    createButton: { minHeight: 48 },
     nextPageLoader: {
       paddingVertical: spacing.lg,
       alignItems: "center",
@@ -250,15 +201,18 @@ export default function FeedScreen() {
 
   // ─── Data (M-027: paginated infinite query) ───────────────────────────────
 
-  const memoriesQuery = useMemoriesQuery();
+  const debouncedSearch = useDebouncedValue(searchText, 300);
+  const queryText = searchText.trim() ? debouncedSearch.trim() : "";
+  const isFiltering = mediaFilter !== "all" || queryText.length > 0;
+  const memoriesQuery = useMemoriesQuery({
+    q: queryText,
+    media_type: mediaFilter === "all" ? undefined : mediaFilter,
+  });
   const memories = memoriesQuery.memories;
 
   // ─── Filter zinciri: önce mediaFilter, sonra searchText ───────────────────
 
-  const filteredMemories = useMemo(() => {
-    const afterMedia = applyMediaFilter(memories, mediaFilter);
-    return applySearchFilter(afterMedia, searchText);
-  }, [memories, mediaFilter, searchText]);
+  const filteredMemories = memories;
 
   // ─── Section list verisi: ay başlığına göre grupla, isLast bayrağını
   // global filteredMemories listesine göre hesapla.
@@ -280,16 +234,9 @@ export default function FeedScreen() {
   // memories listesi desc sıralı (en yeni önce); en eski son elemanda
 
   const memoryCountLabel = useMemo(() => {
-    if (memories.length === 0) return "ilk anıyla başlayın";
-    if (filteredMemories.length !== memories.length) {
-      return `${filteredMemories.length} / ${memories.length} anı`;
-    }
-    const oldest = memories[memories.length - 1];
-    const daysSinceFirst = Math.floor(
-      (Date.now() - new Date(oldest.happened_at).getTime()) / 86400000,
-    );
-    return `${memories.length} anı · ${daysSinceFirst} gün`;
-  }, [memories, filteredMemories]);
+    if (memories.length === 0) return isFiltering ? "Arama sonuçları" : "ilk anıyla başlayın";
+    return `${memories.length}${memoriesQuery.hasNextPage ? "+" : ""} ${isFiltering ? "sonuç" : "anı"}`;
+  }, [memories.length, memoriesQuery.hasNextPage, isFiltering]);
 
   // ─── Animated header ──────────────────────────────────────────────────────
 
@@ -314,8 +261,6 @@ export default function FeedScreen() {
 
   // ─── Boş durum türü ───────────────────────────────────────────────────────
 
-  const isFiltering = mediaFilter !== "all" || searchText.length > 0;
-  const showFilterEmpty = filteredMemories.length === 0 && memories.length > 0;
 
   // ─── Render callbacks (M-026: useCallback ile stabilize) ──────────────────
 
@@ -328,7 +273,7 @@ export default function FeedScreen() {
         side={item.idx % 2 === 0 ? "left" : "right"}
         isFirst={item.idx === 0}
         isLast={item.isLast}
-        delay={Math.min(item.idx * 120, 720)}
+        delay={0}
         onPress={() =>
           router.push(`/(protected)/memory-detail?id=${item.memory.id}`)
         }
@@ -351,12 +296,11 @@ export default function FeedScreen() {
   const handleEndReached = useCallback(() => {
     if (
       memoriesQuery.hasNextPage &&
-      !memoriesQuery.isFetchingNextPage &&
-      !isFiltering
+      !memoriesQuery.isFetchingNextPage
     ) {
       void memoriesQuery.fetchNextPage();
     }
-  }, [memoriesQuery, isFiltering]);
+  }, [memoriesQuery]);
 
   // ─── ListHeaderComponent: animasyonlu başlık + arama + filtre ─────────────
 
@@ -371,13 +315,15 @@ export default function FeedScreen() {
         </Body>
       </Animated.View>
 
-      {memories.length > 0 ? (
+      {(
         <>
           <View style={styles.searchContainer}>
             <Ionicons name="search-outline" size={18} color={colors.muted} />
             <TextInput
               style={styles.searchInput}
               placeholder="Anılarda ara..."
+              maxLength={200}
+              accessibilityLabel="Tüm anılarda ara"
               placeholderTextColor={colors.muted}
               value={searchText}
               onChangeText={setSearchText}
@@ -399,6 +345,8 @@ export default function FeedScreen() {
                 key={key}
                 style={[styles.chip, mediaFilter === key ? styles.chipActive : null]}
                 onPress={() => setMediaFilter(key)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: mediaFilter === key }}
               >
                 <Body
                   size="sm"
@@ -413,7 +361,7 @@ export default function FeedScreen() {
             ))}
           </View>
         </>
-      ) : null}
+      )}
     </View>
   );
 
@@ -437,102 +385,21 @@ export default function FeedScreen() {
         </View>
       ) : null}
 
-      {/* Sadece sonuncusu render edildiğinde ve filtre yokken "yeni anı" CTA */}
-      {!isFiltering && !memoriesQuery.hasNextPage && memories.length > 0 ? (
-        <View style={styles.endRow}>
-          <View style={styles.endSide} />
-          <View style={styles.endCenter}>
-            <View style={styles.endLine} />
-            <Link href="/(protected)/create-memory" asChild>
-              <AnimatedPressable style={styles.endDot}>
-                <Ionicons name="add" size={16} color="#fff" />
-              </AnimatedPressable>
-            </Link>
-            <Caption tone="muted" style={styles.endLabel}>
-              yeni anı
-            </Caption>
-          </View>
-          <View style={styles.endSide} />
-        </View>
-      ) : null}
     </View>
   );
 
-  // ─── Erken çıkış: yükleniyor / hata / boş durumlar ────────────────────────
-  // FlatList içinde ListEmptyComponent kullanabiliriz; ancak header animated
-  // ScrollView yerine sade liste gerektirdiği için bu durumları dışta render
-  // ediyoruz. Performance kazancı ana liste senaryosundadır.
-
-  if (memoriesQuery.isLoading) {
-    return (
-      <View style={styles.screen}>
-        <View style={[styles.contentContainer, styles.timelinePad]}>
-          {[0, 1, 2].map((i) => (
-            <SkeletonLoader
-              key={i}
-              variant="timeline-spine"
-              side={i % 2 === 0 ? "left" : "right"}
-            />
-          ))}
-        </View>
-      </View>
-    );
-  }
-
-  // Tam-ekran hata sadece mevcut veri yoksa gösterilir. Sayfalama hatası
-  // (sonraki sayfa yüklenemedi) durumunda liste içinde inline gösterilir;
-  // kullanıcı elindeki anıları kaybetmez.
-  if (memoriesQuery.isError && memories.length === 0) {
-    return (
-      <View style={styles.screen}>
-        <View style={[styles.contentContainer, styles.padded]}>
-          <ErrorBanner
-            message={extractDetail(memoriesQuery.error) ?? "Anılar yüklenemedi."}
-            onRetry={() => void memoriesQuery.refetch()}
-          />
-        </View>
-      </View>
-    );
-  }
-
-  if (memories.length === 0) {
-    return (
-      <View style={styles.screen}>
-        <View style={styles.contentContainer}>
-          <Animated.View style={[styles.header, animatedHeaderStyle]}>
-            <Display size="xl" tone="primary" style={styles.headerTitle}>
-              Anılarımız
-            </Display>
-            <Body size="sm" tone="muted" style={styles.headerSubtitle}>
-              {memoryCountLabel}
-            </Body>
-          </Animated.View>
-          <EmptyState
-            icon="camera-outline"
-            title="Henüz anı yok"
-            description="İlk anıyı siz oluşturun!"
-            actionLabel="Anı Oluştur"
-            onAction={() => router.push("/(protected)/create-memory")}
-          />
-        </View>
-      </View>
-    );
-  }
-
-  if (showFilterEmpty) {
-    return (
-      <View style={styles.screen}>
-        <View style={styles.contentContainer}>
-          {ListHeader}
-          <EmptyState
-            icon="search-outline"
-            title="Sonuç bulunamadı"
-            description="Aramaya uyan anı bulunamadı."
-          />
-        </View>
-      </View>
-    );
-  }
+  // Keep the search input mounted while a new query loads, including empty results.
+  const emptyContent = memoriesQuery.isLoading ? (
+    <View>{[0, 1].map((i) => <SkeletonLoader key={i} variant="timeline-spine" side={i === 0 ? "left" : "right"} />)}</View>
+  ) : memoriesQuery.isError ? (
+    <ErrorBanner message={extractDetail(memoriesQuery.error) ?? "Anılar yüklenemedi."} onRetry={() => void memoriesQuery.refetch()} />
+  ) : (
+    <EmptyState
+      icon={isFiltering ? "search-outline" : "camera-outline"}
+      title={isFiltering ? "Sonuç bulunamadı" : "Henüz anı yok"}
+      description={isFiltering ? "Aramayı veya filtreyi değiştirerek tekrar deneyebilirsin." : "Anı Ekle düğmesiyle ilk anını hazırla."}
+    />
+  );
 
   return (
     <View style={styles.screen}>
@@ -543,11 +410,12 @@ export default function FeedScreen() {
         renderSectionHeader={renderSectionHeader}
         ListHeaderComponent={ListHeader}
         ListFooterComponent={ListFooter}
+        ListEmptyComponent={emptyContent}
         stickySectionHeadersEnabled
         contentContainerStyle={[
           styles.contentContainer,
           styles.timelinePad,
-          { paddingBottom: tabBarHeight + spacing.lg },
+          { paddingBottom: tabBarHeight + 96 },
         ]}
         onScroll={scrollHandler}
         scrollEventThrottle={16}
@@ -566,6 +434,9 @@ export default function FeedScreen() {
           />
         }
       />
+      <View style={[styles.createAction, { bottom: tabBarHeight + spacing.base }]}>
+        <Button label="Anı Ekle" icon="add-circle-outline" onPress={() => router.push("/(protected)/create-memory")} style={styles.createButton} />
+      </View>
     </View>
   );
 }

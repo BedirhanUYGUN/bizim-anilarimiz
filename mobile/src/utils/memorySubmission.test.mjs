@@ -217,6 +217,7 @@ test("a scope change during upload discards the operation before it can create",
   let finish;
   s.deps.upload = () => new Promise((resolve) => { finish = resolve; });
   const pending = s.controller.submit(input());
+  await tick(); // Durable write-ahead checkpoint completes before upload starts.
   s.setScope("user-1:couple-2:1");
   finish({ storage_path: "old/a.jpg", media_type: "photo" });
   assert.equal((await pending).status, "discarded");
@@ -311,4 +312,50 @@ test("same-user token refresh keeps the cached couple identity and pending write
   s.setScope(`${refreshing}:0`);
   finish(memory());
   assert.equal((await pending).status, "complete");
+});
+
+test("process restart replays a lost response with the persisted ID, payload and uploaded paths", async () => {
+  let disk = null;
+  const first = setup({ persist: async (state) => { disk = structuredClone(state); } });
+  first.deps.create = async (payload) => { first.calls.create.push(structuredClone(payload)); throw statusError(0); };
+  await assert.rejects(first.controller.submit(input()), /HTTP 0/);
+  assert.ok(disk?.pending, "write-ahead checkpoint must survive the process");
+  const restarted = setup({ persist: async () => {} });
+  assert.equal(restarted.controller.restore(disk), true);
+  const changed = input([asset("different")]); changed.metadata.text = "changed";
+  assert.equal((await restarted.controller.submit(changed)).status, "complete");
+  assert.deepEqual(restarted.calls.create[0], first.calls.create[0]);
+  assert.deepEqual(restarted.calls.upload, [], "already uploaded files are never uploaded again");
+});
+
+test("append uses the same single-flight controller and durable operation after restart", async () => {
+  let disk;
+  const s = setup({ initialMemory: { id: "existing", mediaCount: 29 }, persist: async (state) => { disk = structuredClone(state); } });
+  await assert.rejects(s.controller.submit(input()), /30/);
+  s.deps.append = async (id, media, operationId) => { s.calls.append.push({ id, media, operationId }); throw statusError(0); };
+  await assert.rejects(s.controller.submit(input([asset("a")])), /HTTP 0/);
+  assert.equal(s.calls.create.length, 0);
+  const restarted = setup({ initialMemory: { id: "existing", mediaCount: 29 } });
+  assert.equal(restarted.controller.restore(disk), true);
+  assert.equal((await restarted.controller.submit(input())).status, "complete");
+  assert.equal(restarted.calls.append[0].operationId, s.calls.append[0].operationId);
+  assert.equal(restarted.calls.append[0].id, "existing");
+  assert.equal(restarted.calls.create.length, 0);
+});
+
+test("failed durable checkpoint prevents the remote write", async () => {
+  const s = setup({ persist: async () => { throw new Error("disk full"); } });
+  await assert.rejects(s.controller.submit(input()), /disk full/);
+  assert.equal(s.calls.create.length, 0);
+  assert.equal(s.calls.append.length, 0);
+});
+test("explicitly rejected append can release for a corrected batch without becoming a create", async () => {
+  const s = setup({ initialMemory: { id: "existing", mediaCount: 1 } });
+  s.deps.append = async () => { throw statusError(400); };
+  await assert.rejects(s.controller.submit(input([asset("a")])), /HTTP 400/);
+  assert.equal(s.controller.getState().canEdit, true);
+  assert.equal(s.controller.releaseForEditing(), true);
+  s.deps.append = async (id) => memory(id);
+  assert.equal((await s.controller.submit(input([asset("b")]))).status, "complete");
+  assert.equal(s.calls.create.length, 0);
 });

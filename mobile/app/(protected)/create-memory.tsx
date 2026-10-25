@@ -1,10 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { router, useLocalSearchParams } from "expo-router";
-import * as FileSystem from "expo-file-system/legacy";
+import { router, useLocalSearchParams, useNavigation } from "expo-router";
+import { usePreventRemove } from "@react-navigation/native";
 import * as ImagePicker from "expo-image-picker";
-import * as Linking from "expo-linking";
 import {
-  Alert,
   Platform,
   ScrollView,
   StyleSheet,
@@ -17,8 +15,7 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
-import { api, ApiError } from "../../src/api/client";
-import { ConfettiHearts } from "../../src/components/animated/ConfettiHearts";
+import { ApiError } from "../../src/api/client";
 import { GlassmorphicCard } from "../../src/components/animated/GlassmorphicCard";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { LocationPicker } from "../../src/components/LocationPicker";
@@ -31,12 +28,11 @@ import { spacing } from "../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
 import { useCoupleQuery } from "../../src/hooks/useCouple";
-import { useConfetti } from "../../src/hooks/useConfetti";
+import { useMemoryDraft } from "../../src/hooks/useMemoryDraft";
+import { useDialog } from "../../src/components/ui/dialog/DialogProvider";
 import { getPrivateCacheEpoch } from "../../src/lib/relationshipCache";
 import { createMemorySubmission, createOperationId, getSubmissionIdentity, type SubmissionAsset } from "../../src/utils/memorySubmission";
-import { compressImage } from "../../src/utils/imageCompression";
-import { retryWithBackoff } from "../../src/utils/retry";
-import { UploadError, uploadFile } from "../../src/utils/upload";
+import { uploadMemoryAsset } from "../../src/utils/uploadMemoryAsset";
 import { parseCoordinatePair } from "../../src/utils/validation";
 import { useAddMemoryMedia, useCreateMemory } from "../../src/hooks/useMemories";
 
@@ -60,12 +56,6 @@ function formatHappenedAt(d: Date): string {
 // happened_at için kullanılan alt sınır — 1900-01-01.
 const MIN_HAPPENED_AT = new Date(1900, 0, 1);
 
-function promptPermissionSettings(title: string, message: string) {
-  Alert.alert(title, message, [
-    { text: "Vazgeç", style: "cancel" },
-    { text: "Ayarları Aç", onPress: () => Linking.openSettings() },
-  ]);
-}
 
 export default function CreateMemoryScreen() {
   const styles = useThemedStyles(makeStyles);
@@ -73,9 +63,12 @@ export default function CreateMemoryScreen() {
   const toast = useToast();
   const { session, status } = useAuth();
   const coupleQuery = useCoupleQuery();
+  const draft = useMemoryDraft("create");
+  const navigation = useNavigation();
+  const dialog = useDialog();
   const { lat, lng } = useLocalSearchParams<{ lat?: string; lng?: string }>();
-  const backTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submitLockRef = useRef(false);
+  const pickerLockRef = useRef(false);
   const activeRef = useRef(true);
   const scopeIdentityRef = useRef<string | null>(null);
   scopeIdentityRef.current = getSubmissionIdentity(status, session?.user.id, coupleQuery.data);
@@ -90,11 +83,6 @@ export default function CreateMemoryScreen() {
     return () => {
       activeRef.current = false;
       submissionRef.current?.discard();
-      // M-006: navigate timer'ı unmount'ta temizle ki çift navigate olmasın.
-      if (backTimerRef.current) {
-        clearTimeout(backTimerRef.current);
-        backTimerRef.current = null;
-      }
     };
   }, []);
   const [text, setText] = useState("");
@@ -106,8 +94,21 @@ export default function CreateMemoryScreen() {
 
   const [selectedAssets, setSelectedAssets] = useState<SubmissionAsset[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [uploadProgress, setUploadProgress] = useState("");
-  const { showConfetti, triggerConfetti, dismissConfetti } = useConfetti();
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const hydratedScopeRef = useRef<string | null>(null);
+  const [hydratedScope, setHydratedScope] = useState<string | null>(null);
+  const draftRef = useRef(draft); draftRef.current = draft;
+  const formRef = useRef({ metadata: {}, assets: selectedAssets } as { metadata: { text?: string; happened_at?: string; latitude?: number; longitude?: number }; assets: SubmissionAsset[] });
+  formRef.current = { metadata: { text: text.trim() || undefined, happened_at: happenedAt.toISOString(), latitude: location?.latitude, longitude: location?.longitude }, assets: selectedAssets };
+  const leaveAllowedRef = useRef(false);
+  const leavePromptRef = useRef(false);
+
+  function saveDraft(submission = submissionRef.current?.exportState() ?? null) {
+    return draftRef.current.save({ metadata: submission?.metadata ?? formRef.current.metadata,
+      assets: submission?.assets ?? formRef.current.assets, submission });
+  }
 
   // ─── Mutation — list + map invalidation on success ────────────────────────
 
@@ -125,6 +126,7 @@ export default function CreateMemoryScreen() {
       create: (payload) => mutationsRef.current.create(payload),
       append: (memoryId, media, clientOperationId) =>
         mutationsRef.current.append({ memoryId, media, clientOperationId }),
+      persist: (saved) => saveDraft(saved),
     });
   }
   const [submissionState, setSubmissionState] = useState(() => submissionRef.current!.getState());
@@ -138,11 +140,56 @@ export default function CreateMemoryScreen() {
       setSelectedAssets([]);
       setText("");
       setLocation(null);
-      if (backTimerRef.current) clearTimeout(backTimerRef.current);
-      backTimerRef.current = null;
+      hydratedScopeRef.current = null;
+      setHydratedScope(null);
+      leaveAllowedRef.current = false;
     }
     previousScopeRef.current = renderedScope;
   }, [renderedScope]);
+
+  useEffect(() => {
+    if (!draft.ready || !renderedScope || hydratedScopeRef.current === renderedScope) return;
+    hydratedScopeRef.current = renderedScope;
+    const saved = draft.draft;
+    if (saved) {
+      if (saved.submission) submissionRef.current!.restore(saved.submission);
+      setText(saved.metadata.text ?? "");
+      const date = new Date(saved.metadata.happened_at ?? "");
+      if (Number.isFinite(date.getTime())) setHappenedAt(date);
+      setLocation(typeof saved.metadata.latitude === "number" && typeof saved.metadata.longitude === "number"
+        ? { latitude: saved.metadata.latitude, longitude: saved.metadata.longitude } : null);
+      const attached = new Set(saved.submission?.attached ?? []);
+      setSelectedAssets(saved.assets.filter((asset) => !attached.has(asset.id)));
+      setSubmissionState(submissionRef.current!.getState());
+      toast.show({ tone: "success", title: "Bu cihazdaki taslağın geri yüklendi." });
+      if (saved.submission?.complete) {
+        leaveAllowedRef.current = true;
+        void draftRef.current.clear();
+      }
+    }
+    setHydratedScope(renderedScope);
+  }, [draft.ready, draft.draft, renderedScope, toast]);
+
+  useEffect(() => {
+    if (!draft.ready || hydratedScope !== renderedScope || submissionRef.current!.getState().complete || uploading) return;
+    // Queue each edit; metadata is small and encrypted, media bytes are never JSON.
+    void saveDraft().then(() => setDraftError(null)).catch(() => setDraftError("Taslak cihazına kaydedilemedi. Çıkmadan önce tekrar dene."));
+    // Form values are deliberately the save trigger, not a changing native adapter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, happenedAt, location, selectedAssets, draft.ready, renderedScope, hydratedScope]);
+
+  usePreventRemove(!leaveAllowedRef.current && !!scopeIdentity && (uploading || !!text.trim() || selectedAssets.length > 0 || submissionState.started) && !submissionState.complete, ({ data }) => {
+    if (leavePromptRef.current) return;
+    leavePromptRef.current = true;
+    const openedScope = getScope();
+    void dialog.confirm({ title: "Taslağı saklayıp çık?", description: uploading ? "Devam eden işlemin sonucu taslağa kaydedilir. Geri döndüğünde aynı kayıt güvenle kontrol edilir." : "Metnin ve seçtiğin dosyalar bu cihazda 7 gün saklanır.", confirmLabel: "Sakla ve Çık", cancelLabel: "Düzenlemeye Dön" }).then(async (confirmed) => {
+      if (!confirmed || openedScope !== getScope()) return;
+      await saveDraft();
+      if (openedScope !== getScope()) return;
+      leaveAllowedRef.current = true;
+      navigation.dispatch(data.action);
+    }).catch(() => toast.show({ tone: "error", title: "Taslak saklanamadı. Bu ekranda kalıp tekrar dene." })).finally(() => { leavePromptRef.current = false; });
+  });
 
   function handleDateChange(_event: unknown, selected?: Date) {
     if (submissionRef.current!.getState().started) return;
@@ -155,25 +202,21 @@ export default function CreateMemoryScreen() {
   }
 
   async function handlePickMedia() {
+    if (pickerLockRef.current || submitLockRef.current || !draft.ready) return;
+    pickerLockRef.current = true;
+    setPicking(true);
+    try { await pickMedia(); }
+    catch (error) { if (activeRef.current) toast.show({ tone: "error", title: error instanceof Error ? error.message : "Fotoğraf seçici açılamadı. Tekrar dene." }); }
+    finally { pickerLockRef.current = false; if (activeRef.current) setPicking(false); }
+  }
+
+  async function pickMedia() {
     if (submitLockRef.current || submissionRef.current!.getState().started) return;
     if (selectedAssets.length >= 10) {
       toast.show({ tone: "error", title: "Bir anıya en fazla 10 dosya ekleyebilirsin." });
       return;
     }
     const pickerScope = getScope();
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      if (permission.canAskAgain) {
-        toast.show({ tone: "error", title: "Galeri erişim izni gerekli." });
-      } else {
-        promptPermissionSettings(
-          "Galeri izni gerekli",
-          "Fotoğraf ve video eklemek için galeri iznine ihtiyacımız var. Ayarlardan açabilirsiniz.",
-        );
-      }
-      return;
-    }
-
     const result = await ImagePicker.launchImageLibraryAsync({
       allowsMultipleSelection: true,
       mediaTypes: ["images", "videos"],
@@ -221,7 +264,13 @@ export default function CreateMemoryScreen() {
       if (selectedAssets.length + valid.length > 10) {
         toast.show({ tone: "error", title: "En fazla 10 dosya seçebilirsin. İlk 10 dosya eklendi." });
       }
-      setSelectedAssets((prev) => [...prev, ...valid].slice(0, 10));
+      try {
+        const retained = await draft.retain(valid.slice(0, 10 - selectedAssets.length));
+        if (pickerScope !== getScope()) return;
+        setSelectedAssets((prev) => [...prev, ...retained].slice(0, 10));
+      } catch {
+        if (pickerScope === getScope()) toast.show({ tone: "error", title: "Dosyalar taslağa kopyalanamadı. Cihazındaki boş alanı kontrol et." });
+      }
     }
   }
 
@@ -230,53 +279,13 @@ export default function CreateMemoryScreen() {
     setSelectedAssets((prev) => prev.filter((_, i) => i !== index));
   }
 
-  async function uploadSelectedAsset(asset: SubmissionAsset) {
-    const uploadScope = getScope();
-    function ensureCurrentScope() {
-      if (!uploadScope || uploadScope !== getScope()) throw new Error("Oturum veya partner değişti.");
-    }
-    ensureCurrentScope();
-    setUploadProgress(`${asset.fileName} hazırlanıyor...`);
-    let uploadUri = asset.uri;
-    let contentType = asset.mimeType;
-    let fileName = asset.fileName;
-    if (asset.type === "photo") {
-      const compressed = await compressImage(asset.uri, asset.mimeType);
-      ensureCurrentScope();
-      uploadUri = compressed.uri;
-      if (compressed.mimeType !== asset.mimeType) {
-        contentType = compressed.mimeType;
-        fileName = fileName.replace(/\.[^.]+$/, "") + (contentType === "image/png" ? ".png" : ".jpg");
-      }
-    }
-    const fileInfo = await FileSystem.getInfoAsync(uploadUri);
-    ensureCurrentScope();
-    const fileSize = fileInfo.exists && typeof fileInfo.size === "number"
-      ? fileInfo.size : asset.fileSize ?? 0;
-    const presign = await api.createUploadPresign({
-      file_name: fileName, content_type: contentType, folder: "memories", content_length: fileSize,
-    });
-    ensureCurrentScope();
-    await retryWithBackoff(
-      () => {
-        ensureCurrentScope();
-        return uploadFile(uploadUri, presign.upload_url, contentType, (pct) => {
-          if (uploadScope === getScope()) setUploadProgress(`${asset.fileName} · %${Math.round(pct * 100)}`);
-        }, fileSize);
-      },
-      {
-        maxAttempts: 3,
-        shouldRetry: (error) => error instanceof UploadError &&
-          (error.code === "network" || error.code === "timeout") && uploadScope === getScope(),
-      },
-    );
-    ensureCurrentScope();
-    return { storage_path: presign.storage_path, media_type: asset.type };
+  function uploadSelectedAsset(asset: SubmissionAsset) {
+    return uploadMemoryAsset(asset, getScope, setUploadProgress);
   }
 
   async function handleCreateMemory() {
     // A state update cannot guard two taps in the same JS tick.
-    if (submitLockRef.current || !getScope()) return;
+    if (submitLockRef.current || pickerLockRef.current || !getScope() || !draft.ready) return;
     submitLockRef.current = true;
     const startedScope = getScope();
     setUploading(true);
@@ -301,14 +310,11 @@ export default function CreateMemoryScreen() {
         });
       } else {
         toast.show({ tone: "success", title: result.memoryId && submissionState.memoryId ? "Eksik dosyalar anıya eklendi." : "Anı oluşturuldu." });
-        triggerConfetti();
-        if (backTimerRef.current) clearTimeout(backTimerRef.current);
-        backTimerRef.current = setTimeout(() => {
-          backTimerRef.current = null;
-          if (startedScope !== getScope()) return;
-          if (router.canGoBack()) router.back();
-          else router.replace("/(protected)/(tabs)/feed");
-        }, 1200);
+        await draft.clear();
+        if (startedScope !== getScope()) return;
+        leaveAllowedRef.current = true;
+        setSubmissionState(submission.getState());
+        // Navigate on the committed render, after the removal guard is disabled.
       }
     } catch (error) {
       if (startedScope === getScope()) {
@@ -327,8 +333,15 @@ export default function CreateMemoryScreen() {
     }
   }
 
-  const isBusy = uploading || createMemoryMutation.isPending || appendMediaMutation.isPending;
-  const formLocked = isBusy || submissionState.started;
+  const isBusy = picking || uploading || createMemoryMutation.isPending || appendMediaMutation.isPending;
+  const formLocked = !draft.ready || hydratedScope !== renderedScope || isBusy || submissionState.started;
+
+  useEffect(() => {
+    if (submissionState.complete && leaveAllowedRef.current) {
+      if (router.canGoBack()) router.back();
+      else router.replace("/(protected)/(tabs)/feed");
+    }
+  }, [submissionState.complete]);
 
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
@@ -338,7 +351,6 @@ export default function CreateMemoryScreen() {
         keyboardShouldPersistTaps="handled"
         bottomOffset={spacing.bottomOffset}
       >
-      <ConfettiHearts active={showConfetti} onComplete={dismissConfetti} />
 
       <View style={styles.topRow}>
         <IconButton
@@ -352,6 +364,7 @@ export default function CreateMemoryScreen() {
       </View>
 
       <GlassmorphicCard title="Anı Oluştur">
+        <Text style={styles.limitInfo} accessibilityLiveRegion="polite">{draft.error ?? draftError ?? (draft.ready ? "Taslak bu cihazda 7 gün saklanır." : "Taslak hazırlanıyor…")}</Text>
         <TextField
           value={text}
           onChangeText={setText}
@@ -471,6 +484,7 @@ export default function CreateMemoryScreen() {
             onPress={() => {
               if (submissionRef.current!.releaseForEditing()) {
                 setSubmissionState(submissionRef.current!.getState());
+                void saveDraft(null).catch(() => setDraftError("Taslak kaydedilemedi."));
               }
             }}
           />
@@ -483,7 +497,7 @@ export default function CreateMemoryScreen() {
           size="lg"
           fullWidth
           loading={isBusy}
-          disabled={submissionState.blocked || submissionState.complete || !scopeIdentity}
+          disabled={submissionState.blocked || submissionState.complete || !scopeIdentity || !draft.ready}
           icon={isBusy ? "cloud-upload-outline" : "save-outline"}
         />
       </GlassmorphicCard>

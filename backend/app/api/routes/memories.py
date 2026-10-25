@@ -10,9 +10,10 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import UUID4
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_current_user_id, get_data_store
-from app.schemas.common import MessageResponse
+from app.schemas.common import MemoryMediaFilter, MessageResponse
 from app.schemas.memory import (
     MemoryCommentCreateRequest,
     MemoryCommentResponse,
@@ -84,10 +85,12 @@ async def create_memory(
 async def list_memories(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    q: str | None = Query(default=None, max_length=200),
+    media_type: MemoryMediaFilter | None = Query(default=None),
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> list[MemoryResponse]:
-    memories = store.list_memories(user_id, limit, offset)
+    memories = await run_in_threadpool(store.list_memories, user_id, limit, offset, q=q, media_type=media_type)
     return [MemoryResponse.model_validate(memory) for memory in memories]
 
 

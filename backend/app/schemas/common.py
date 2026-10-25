@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import UUID4, BaseModel, ConfigDict, Field
 
 MediaType = Literal["photo", "video"]
+MemoryMediaFilter = Literal["photo", "video", "note"]
 BucketItemType = Literal["place", "activity"]
 BucketItemStatus = Literal["planned", "completed", "archived"]
 CoupleStatus = Literal["pending", "active", "archived"]

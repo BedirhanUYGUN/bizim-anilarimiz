@@ -1,3 +1,10 @@
+import type { MemoryListFilters } from "../types/api";
+
+export function normalizeMemoryListFilters(filters?: MemoryListFilters): MemoryListFilters {
+  const q = filters?.q?.trim();
+  return { ...(q ? { q } : {}), ...(filters?.media_type ? { media_type: filters.media_type } : {}) };
+}
+
 export const qk = {
   me: () => ["me"] as const,
   couple: () => ["couple"] as const,
@@ -5,6 +12,11 @@ export const qk = {
   bucketList: () => ["bucket-list"] as const,
   // memories list (root invalidation key — also covers detail and map children)
   memories: () => ["memories"] as const,
+  memoriesList: (filters?: MemoryListFilters) => {
+    const normalized = normalizeMemoryListFilters(filters);
+    return normalized.q || normalized.media_type
+      ? ["memories", normalized] as const : ["memories"] as const;
+  },
   // M-002: Proof-eligible (fotoğraflı) anılar — bucket completion sheet özelinde
   // ayrı cache entry. Aynı endpoint'ten gelir ama farklı select uygulandığı için
   // ana liste ile cache paylaşmamalı (yoksa feed yanlış filtreli görünür).

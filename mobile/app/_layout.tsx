@@ -25,8 +25,9 @@ import {
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
 import { ThemeProvider, useTheme } from "../src/context/ThemeContext";
 import {
-  registerForPushNotifications,
+  registerIfAlreadyGranted,
   addNotificationResponseListener,
+  addNotificationReceivedListener,
 } from "../src/lib/notifications";
 import { getNotificationRoute } from "../src/lib/notificationRouting";
 import { captureException, installGlobalErrorHandlers } from "../src/lib/observability";
@@ -34,6 +35,10 @@ import { queryClient } from "../src/lib/queryClient";
 import { DialogProvider } from "../src/components/ui/dialog/DialogProvider";
 import { SheetProvider } from "../src/components/ui/sheet/SheetProvider";
 import { ToastHost } from "../src/components/ui/toast/ToastHost";
+import { ErrorBanner } from "../src/components/ErrorBanner";
+import { usePrivateQueryLifecycle } from "../src/hooks/usePrivateQueryLifecycle";
+import { useMemoryDraftBoundary } from "../src/hooks/useMemoryDraft";
+import { CountdownWidgetSync } from "../src/components/CountdownWidgetSync";
 
 SplashScreen.preventAutoHideAsync().catch(() => {
   /* ignore — splash may already be hidden */
@@ -45,6 +50,8 @@ function AppContent({ fontsReady }: { fontsReady: boolean }) {
   const responseListener = useRef<Subscription | null>(null);
   const pushRegistered = useRef(false);
   const splashHidden = useRef(false);
+  const { refresh: refreshPrivate, error: privateRefreshError } = usePrivateQueryLifecycle();
+  useMemoryDraftBoundary();
   // İşlenen bildirim identifier'ını tutar; cold-start + hot-start çift yönlendirmeyi önler.
   const coldStartHandled = useRef<string | null>(null);
 
@@ -64,7 +71,7 @@ function AppContent({ fontsReady }: { fontsReady: boolean }) {
   useEffect(() => {
     if (isAuthenticated && status !== "recovering" && !pushRegistered.current) {
       pushRegistered.current = true;
-      registerForPushNotifications().catch((error) => {
+      registerIfAlreadyGranted().catch((error) => {
         captureException(error, { area: "push-registration" });
         if (__DEV__) {
           const message = error instanceof Error ? error.message : String(error);
@@ -76,6 +83,11 @@ function AppContent({ fontsReady }: { fontsReady: boolean }) {
       pushRegistered.current = false;
     }
   }, [isAuthenticated, status]);
+
+  useEffect(() => {
+    const listener = addNotificationReceivedListener(() => { void refreshPrivate("notification"); });
+    return () => listener?.remove();
+  }, [refreshPrivate]);
 
   // Handle notification taps (navigate to relevant screen).
   // Cold-start: uygulama kapalıyken bildirime tıklanıp açılmışsa
@@ -119,6 +131,10 @@ function AppContent({ fontsReady }: { fontsReady: boolean }) {
   return (
     <>
       <StatusBar style={effectiveMode === "dark" ? "light" : "dark"} />
+      <CountdownWidgetSync />
+      {isAuthenticated && privateRefreshError ? (
+        <ErrorBanner message={privateRefreshError} onRetry={() => void refreshPrivate("manual")} />
+      ) : null}
       <Stack
         screenOptions={{
           headerShown: false,

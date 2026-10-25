@@ -33,7 +33,8 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       refetchOnWindowFocus: false,
-      refetchOnReconnect: true,
+      // Native lifecycle validates the relationship before opening the online gate.
+      refetchOnReconnect: false,
       retry: (failureCount, error) => {
         if (error instanceof ApiError) {
           if (error.status === 0) return failureCount < 2;

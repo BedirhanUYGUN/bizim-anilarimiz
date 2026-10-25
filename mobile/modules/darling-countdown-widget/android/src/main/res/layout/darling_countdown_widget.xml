@@ -1,0 +1,13 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  android:id="@+id/darling_countdown_root" android:layout_width="match_parent" android:layout_height="match_parent"
+  android:orientation="vertical" android:gravity="center_vertical" android:padding="16dp"
+  android:background="@drawable/darling_countdown_background">
+  <TextView android:id="@+id/darling_countdown_heading" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:text="@string/darling_countdown_widget_name" android:textColor="#5D6258" android:textSize="13sp" />
+  <TextView android:id="@+id/darling_countdown_value" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:text="@string/darling_countdown_open" android:textColor="#292A25" android:textSize="22sp" android:textStyle="bold" />
+  <TextView android:id="@+id/darling_countdown_date" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:textColor="#5D6258" android:textSize="12sp" />
+  <TextView android:id="@+id/darling_countdown_freshness" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:textColor="#5D6258" android:textSize="11sp" />
+</LinearLayout>

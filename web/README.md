@@ -1,46 +1,69 @@
-# web/ — Auth Callback & Landing Layer
+# Web: uygulama daveti ve hesap bağlantıları
 
-Static web layer for `bizimanilarimiz.example.com`. Serves four purposes:
+`https://bizimanilarimiz.example.com` için derleme gerektirmeyen statik katman.
+Mobil uygulama ve bu sayfalar kendi FastAPI API'mizle çalışır; Supabase Auth kullanılmaz.
 
-1. **Password reset landing** (`/reset-password`) — Supabase sends users here after clicking the reset email. The page completes the token exchange in-browser, updates the password, then offers a deep link back to the app.
-2. **Email confirmation landing** (`/auth-confirm`) — Supabase sends new users here after clicking the signup confirmation email. The page validates the callback, signs out, and sends the user back to the app to log in.
-3. **App landing page** (`/`) — Simple marketing page with a deep link CTA to open the app.
-4. **Legal pages** — Publicly indexable KVKK-compliant legal pages:
-   - `privacy.html` — Gizlilik Politikası (Privacy Policy)
-   - `terms.html` — Kullanım Koşulları (Terms of Service)
+- `/reset-password.html`: e-postadaki tek kullanımlık token ile API'de yeni parola belirler.
+- `/verify-email.html`: API üzerinden e-posta doğrulamasını tamamlar.
+- `/invite.html` veya Cloudflare'ın temiz `/invite` yolu: daveti açıkça uygulamaya aktarır.
+- `/`: tanıtım; ayrıca gizlilik, kullanım koşulları ve çocuk güvenliği sayfaları vardır.
 
-## Cloudflare Pages Setup
+## Davet bağlantısı
 
-| Setting | Value |
-|---------|-------|
-| Build command | *(empty — no build step)* |
+Örnek (gerçek bir davet değildir):
+
+`https://bizimanilarimiz.example.com/invite.html#code=ABCDE12345&expires=1893456000000`
+
+Kod tam 10 büyük harf/rakamdır. Kod ve isteğe bağlı milisaniye cinsinden son kullanım
+zamanı yalnız fragment'tadır; HTTP query, e-posta veya oturum token'ı kullanılmaz.
+Sayfa davet için ağ isteği, analitik, haricî font veya otomatik yönlendirme yapmaz.
+Kullanıcı Kodu Kopyala veya Uygulamayı Aç seçer. Kodun sunucudaki alıcı, süre ve
+kullanılma denetimleri uygulamanın açık Kodu Kullan işleminde yürütülür.
+
+Ana düğme normal davette `bizimanilarimiz://pairing#...` bağlantısını açar.
+`EXPO_PUBLIC_APP_VARIANT=preview` ile derlenen ayrı Android Test uygulaması,
+paylaştığı HTTPS bağlantısının fragment'ına yalnız genel `app=preview` ipucunu ekler.
+Bu davetin ana düğmesi **Test Sürümünü Aç** olur ve yalnız
+`bizimanilarimiz-test://pairing#code=...` açar; kanal native URI'ye taşınmaz.
+Normal davette test düğmesi gösterilmez. Bilinmeyen veya tekrarlı kanal reddedilir;
+keyfî scheme seçilemez. Uygulama yüklü değilse kurulum bağlantısı gönderenden istenir;
+doğrulanmış Play/App Store adresleri bulunmadığı için sahte indirme düğmesi yoktur.
+
+Uygulama, güvenilir host ve tam yolu doğrular. Giriş/kayıt gerekirse bekleyen kodu
+şifreli yerel depoda en fazla 24 saat saklar, sonra eşleşme formuna hazır getirir.
+Otomatik kabul yoktur. Şifre sıfırlama önce gelir; kabul, vazgeçme veya süre dolması
+bekleyen niyeti temizler. Yerel zaman yalnız arayüz içindir; sunucu son yetkilidir.
+
+## Cloudflare Pages
+
+| Ayar | Değer |
+|------|-------|
+| Build command | Boş |
 | Output / publish directory | `web` |
-| Root directory | *(repo root)* |
-| Environment variables | None required (public keys are inlined) |
+| Root directory | Repo kökü |
+| Custom domain | `bizimanilarimiz.example.com` |
 
-Custom domain: `bizimanilarimiz.example.com`
+`js/api-config.js` yalnız genel API ve uygulama adreslerini içerir. Gizli anahtar,
+JWT imzalama anahtarı veya kullanıcı token'ı kaynaklara eklenmez. `_headers`, davet
+ve hesap bağlantılarında no-store/noindex uygular; davette referrer kapalıdır.
+Mevcut `darling-memory` Cloudflare Pages Git bağlantısı bu dizini yayımlar;
+yayın için yeni bir hesap veya farklı bir host gerekmez. Kaynak değişikliği,
+root'un normal Git/CI yayın aşamasında canlıya alınacaktır.
 
-## Local Testing
+## Kontrol
 
-```bash
-cd web
-python -m http.server 8000
-# then open http://localhost:8000
-```
+Repo kökünden `node --test web/js/*.test.mjs` veya `mobile` içinden `npm test`.
+Testler fragment ayrıştırma, bozuk/yabancı host, süre, parola UTF-8 bayt sınırı ve
+kopyalama/uygulamayı açma eylemlerini canlı API'ye yazmadan doğrular. Strict davet
+ayrıştırıcısı localhost/file URL'lerini gerçek davet olarak kabul etmez.
 
-For `reset-password.html` or `auth-confirm.html` to work locally, you need a real Supabase auth link (`#access_token=...` or `?code=...`). You can generate one from Supabase Auth.
+Yeni parolalar sunucuyla aynı en az 8 Unicode karakter ve en fazla 72 UTF-8 bayt
+sözleşmesini kullanır. Mevcut parolayla giriş yeni parola politikasına zorlanmaz.
 
-## Public Keys
+## Sonraki aşama: Universal Links / Android App Links
 
-`js/supabase-config.js` contains the **publishable anon key** (`sb_publishable_...`) — this is safe to commit. It is not a secret; Supabase Row Level Security enforces access control on the database side. Do **not** commit the service-role key here.
-
-## Phase 2 — Universal / App Links (deferred)
-
-When Universal Links (iOS) and App Links (Android) are configured:
-
-- Add `.well-known/apple-app-site-association` (requires Apple Team ID + App Bundle ID)
-- Add `.well-known/assetlinks.json` (requires Android SHA-256 fingerprint)
-- Update `mobile/app.json` with `intentFilters` (Android) and `associatedDomains` (iOS)
-- At that point the reset email will open directly in the app rather than the browser
-
-These files are intentionally absent until the signing credentials are available.
+Şu an HTTPS bağlantısı web sayfasını, kullanıcı dokununca custom scheme uygulamayı
+açar. Doğrulanmış Universal/App Links yapılandırılmış gibi sunulmaz. Üretim Android
+imza SHA-256 parmak izi, Apple Team ID ve bundle yetkileri doğrulanmadan
+`.well-known/assetlinks.json`, `apple-app-site-association`, `intentFilters` veya
+`associatedDomains` yayımlanmaz. Test APK'sının debug imzası üretim için kullanılmaz.

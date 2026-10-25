@@ -18,11 +18,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AnimatedPressable } from "../../../src/components/AnimatedPressable";
 import { EmptyState } from "../../../src/components/EmptyState";
 import { ErrorBanner } from "../../../src/components/ErrorBanner";
+import { Button } from "../../../src/components/ui/Button";
 import { useToast } from "../../../src/components/ui/toast/useToast";
 import { useTheme } from "../../../src/context/ThemeContext";
 import type { Palette } from "../../../src/constants/theme";
 import { extractDetail } from "../../../src/utils/extractDetail";
 import { hasCoordinatePair, parseCoordinatePair } from "../../../src/utils/validation";
+import { withDeadline } from "../../../src/utils/retry";
 import { useMemoryMapQuery, useMemoriesQuery } from "../../../src/hooks/useMemories";
 import { getPrivateCacheEpoch } from "../../../src/lib/relationshipCache";
 import { useBucketListQuery } from "../../../src/hooks/useBucketList";
@@ -180,7 +182,8 @@ export default function MapScreen() {
   // ─── UI state ──────────────────────────────────────────────────────────────
 
   const [userLocation, setUserLocation] = useState<Coordinate | null>(null);
-  const [locationResolved, setLocationResolved] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const locationRun = useRef(0);
   const [selectedItem, setSelectedItem] = useState<SelectedItem>(null);
   const [draftPin, setDraftPin] = useState<Coordinate | null>(null);
   const [visibleCenter, setVisibleCenter] = useState<Coordinate | null>(null);
@@ -192,6 +195,8 @@ export default function MapScreen() {
   useLayoutEffect(() => {
     setSelectedItem(null);
     setDraftPin(null);
+    locationRun.current += 1;
+    setLocating(false);
   }, [coupleQuery.data?.id, privateCacheEpoch]);
 
   // ─── Animasyon yardımcıları ────────────────────────────────────────────────
@@ -244,36 +249,39 @@ export default function MapScreen() {
 
   // ─── Konum izni ────────────────────────────────────────────────────────────
 
-  useEffect(() => {
-    if (focusCoordinate) {
-      setLocationResolved(true);
-      return;
-    }
-    (async () => {
-      try {
-        const permission = await Location.requestForegroundPermissionsAsync();
-        if (permission.status === "granted") {
-          const loc = await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.Balanced,
-          });
-          setUserLocation({
-            latitude: loc.coords.latitude,
-            longitude: loc.coords.longitude,
-          });
-        } else {
-          // M-023: kullanıcıya neden Türkiye merkezinde açıldığını bildir.
-          toast.show({
-            tone: "info",
-            title: "Konum izni alınamadı.",
-            description: "Varsayılan harita görünümü gösteriliyor.",
-          });
-        }
-      } catch {
-        // Konum servisleri yoksa sessizce fallback'e düş.
-      } finally {
-        setLocationResolved(true);
+  const locate = useCallback(async (askPermission: boolean) => {
+    const run = ++locationRun.current;
+    const epoch = getPrivateCacheEpoch();
+    const current = () => run === locationRun.current && epoch === getPrivateCacheEpoch();
+    setLocating(true);
+    try {
+      const permission = askPermission
+        ? await Location.requestForegroundPermissionsAsync()
+        : await Location.getForegroundPermissionsAsync();
+      if (!current()) return;
+      if (permission.status !== "granted") {
+        if (askPermission) toast.show({ tone: "info", title: "Konum izni verilmedi.", description: "Haritayı ve kayıtlı anılarını kullanmaya devam edebilirsin." });
+        return;
       }
-    })();
+      const loc = await withDeadline(
+        () => Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+        8000, "Konum bulunamadı. Haritadan bir nokta seçebilir veya yeniden deneyebilirsin.",
+      );
+      if (!current()) return;
+      const point = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
+      setUserLocation(point);
+      if (askPermission) mapRef.current?.animateToRegion({ ...point, latitudeDelta: 0.05, longitudeDelta: 0.05 }, 300);
+    } catch (error) {
+      if (current() && askPermission) toast.show({ tone: "info", title: error instanceof Error ? error.message : "Konum bulunamadı." });
+    } finally {
+      if (current()) setLocating(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    // Never prompt on tab entry; already granted location is optional enrichment.
+    if (!focusCoordinate) void locate(false);
+    return () => { locationRun.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusCoordinate]);
 
@@ -397,7 +405,7 @@ export default function MapScreen() {
     );
   }
 
-  const ready = !mapQuery.isLoading && locationResolved;
+  const ready = !mapQuery.isLoading;
   const showEmptyHint =
     ready && !mapQuery.isError && pins.length === 0 && targetPins.length === 0;
 
@@ -469,7 +477,7 @@ export default function MapScreen() {
           ref={mapRef}
           style={styles.map}
           initialRegion={initialRegion}
-          showsUserLocation
+          showsUserLocation={userLocation !== null}
           showsMyLocationButton={false}
           toolbarEnabled={false}
           onPress={handleMapPress}
@@ -643,10 +651,15 @@ export default function MapScreen() {
 
       {/* ─── FAB ────────────────────────────────────────────────────── */}
       {ready && !draftPin && !selectedItem ? (
+        <View style={[styles.locateAction, { bottom: tabBarHeight + 16 }]}>
+          <Button label={locating ? "Konum aranıyor..." : "Konumum"} icon="locate-outline" loading={locating} variant="secondary" onPress={() => void locate(true)} />
+        </View>
+      ) : null}
+      {ready && !draftPin && !selectedItem ? (
         <AnimatedPressable
           style={[styles.fab, { bottom: tabBarHeight + 16 }]}
           onPress={handleCreateFromUserLocation}
-          accessibilityLabel="Konumunuzdan anı oluştur"
+          accessibilityLabel="Görünen konumdan anı oluştur"
         >
           <Ionicons name="add" size={28} color="#fff" />
         </AnimatedPressable>
@@ -875,6 +888,7 @@ function makeStyles(t: Palette) {
   const { colors } = t;
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: colors.background },
+    locateAction: { position: "absolute", left: 16, minHeight: 48 },
     map: { flex: 1 },
     initialLoader: {
       flex: 1,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
@@ -24,6 +25,7 @@ import { useTheme, useThemedStyles } from "../../../src/context/ThemeContext";
 import { extractDetail } from "../../../src/utils/extractDetail";
 import { useDashboardQuery, useSendNudge } from "../../../src/hooks/useDashboard";
 import { useConfetti } from "../../../src/hooks/useConfetti";
+import { refreshPrivateData } from "../../../src/lib/relationshipCache";
 import type { RelationshipCounter, SpecialDateCategory } from "../../../src/types/api";
 
 function formatNextOccurrence(isoDate: string): string {
@@ -119,6 +121,7 @@ function useCounterMode(): [CounterMode, () => void] {
 }
 
 export default function DashboardScreen() {
+  const queryClient = useQueryClient();
   const styles = useThemedStyles(makeStyles);
   const palette = useTheme();
   const { colors } = palette;
@@ -181,6 +184,7 @@ export default function DashboardScreen() {
   return (
     <ScrollView
       style={styles.screen}
+      refreshControl={<RefreshControl refreshing={dashboardQuery.isRefetching} onRefresh={() => { void refreshPrivateData(queryClient).catch(() => {}); }} />}
       contentContainerStyle={[
         styles.content,
         { paddingBottom: tabBarHeight + spacing.lg },
@@ -200,7 +204,8 @@ export default function DashboardScreen() {
         />
       </View>
 
-      {dashboardQuery.isError ? (
+      {dashboardQuery.isError && dashboard ? <ErrorBanner message="Son bilgiler gösteriliyor. Panel güncellenemedi." onRetry={() => { void refreshPrivateData(queryClient).catch(() => {}); }} /> : null}
+      {dashboardQuery.isError && !dashboard ? (
         <ErrorBanner
           message={extractDetail(dashboardQuery.error) ?? "Dashboard yüklenemedi."}
           onRetry={() => void dashboardQuery.refetch()}
@@ -210,8 +215,8 @@ export default function DashboardScreen() {
           {isSolo ? (
             <GlassmorphicCard title="Sürpriz Hazırlığı" delay={0} variant="hero">
               <Text style={styles.text}>
-                Anılarını tek başına hazırlayabilirsin. Partnerini davet ettiğinde bu anılar
-                ortak alana taşınır.
+                Anılarını tek başına hazırlayabilirsin. Yalnızca paylaşmayı seçtiğin kişisel anılar
+                ortak alana taşınır; seçim sana ait.
               </Text>
               {dashboard?.last_memory_preview ? (
                 <Text style={styles.previewText} numberOfLines={2}>

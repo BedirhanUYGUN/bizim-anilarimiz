@@ -15,13 +15,14 @@ import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
 import { useThemedStyles } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
-import { isValidEmail, isValidPassword } from "../../src/utils/validation";
+import { isValidEmail } from "../../src/utils/validation";
+import { loginPasswordError, newPasswordError, PASSWORD_HINT } from "../../src/lib/passwordPolicy";
 
 type AuthMode = "signIn" | "signUp";
 
 export default function AuthScreen() {
   const styles = useThemedStyles(makeStyles);
-  const { signIn, signUp, isBooting, error } = useAuth();
+  const { signIn, signUp, isBooting, error, invitationNotice } = useAuth();
   const [mode, setMode] = useState<AuthMode>("signIn");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -55,8 +56,9 @@ export default function AuthScreen() {
       setEmailError("Geçersiz e-posta formatı.");
       return;
     }
-    if (!isValidPassword(password)) {
-      setPasswordError("Şifre en az 6 karakter olmalı.");
+    const passwordValidation = mode === "signIn" ? loginPasswordError(password) : newPasswordError(password);
+    if (passwordValidation) {
+      setPasswordError(passwordValidation);
       return;
     }
     if (mode === "signUp" && password !== confirmPassword) {
@@ -128,10 +130,11 @@ export default function AuthScreen() {
           <Text style={styles.text}>
             {mode === "signIn"
               ? "E-posta ve şifrenle giriş yap."
-              : "E-posta ve şifre gir. Hesabını açmadan önce email doğrulama bağlantısına tıklaman gerekecek."}
+              : "E-posta ve şifreyle hesabını oluştur. Gerekirse e-posta adresine bir doğrulama bağlantısı gönderilir."}
           </Text>
 
           <TextField
+            label="E-posta"
             value={email}
             onChangeText={setEmail}
             placeholder="mail@ornek.com"
@@ -146,21 +149,23 @@ export default function AuthScreen() {
           />
 
           <TextField
+            label="Şifre"
             value={password}
             onChangeText={setPassword}
-            placeholder="Şifre (en az 6 karakter)"
+            placeholder={mode === "signIn" ? "Mevcut şifren" : "En az 8 karakter"}
             secureTextEntry
             autoCapitalize="none"
             autoCorrect={false}
             icon="lock-closed-outline"
             error={passwordError || undefined}
-            maxLength={128}
+            maxLength={mode === "signIn" ? 144 : 72}
             accessibilityLabel="Şifre"
-            accessibilityHint="En az 6 karakter şifre giriniz"
+            accessibilityHint={mode === "signIn" ? "Mevcut şifrenizi giriniz" : PASSWORD_HINT}
           />
 
           {mode === "signUp" ? (
             <TextField
+              label="Şifre tekrar"
               value={confirmPassword}
               onChangeText={setConfirmPassword}
               placeholder="Şifreyi tekrar gir"
@@ -169,7 +174,7 @@ export default function AuthScreen() {
               autoCorrect={false}
               icon="lock-closed-outline"
               error={confirmError || undefined}
-              maxLength={128}
+              maxLength={72}
               accessibilityLabel="Şifre tekrar"
               accessibilityHint="Aynı şifreyi tekrar giriniz"
             />
@@ -217,6 +222,9 @@ export default function AuthScreen() {
             <Text style={styles.error} accessibilityLiveRegion="polite">
               {error}
             </Text>
+          ) : null}
+          {invitationNotice === "expired" ? (
+            <Text style={styles.status} accessibilityLiveRegion="polite">Davet bağlantısının süresi dolmuş. Gönderenden yeni kod iste; hesabına normal şekilde giriş yapabilirsin.</Text>
           ) : null}
           {status ? (
             <Text style={styles.status} accessibilityLiveRegion="polite">

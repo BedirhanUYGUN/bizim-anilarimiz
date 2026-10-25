@@ -7,6 +7,7 @@
 
 import { API_BASE_URL, APP_DEEP_LINK } from "./api-config.js";
 import { parseAuthCallback } from "./auth-callback-utils.mjs";
+import { newPasswordError } from "./password-policy.mjs";
 
 const form = document.getElementById("reset-form");
 const newPasswordInput = document.getElementById("new-password");
@@ -15,7 +16,6 @@ const submitBtn = document.getElementById("submit-btn");
 const statusEl = document.getElementById("status");
 const openAppLink = document.getElementById("open-app");
 
-const MIN_PASSWORD_LENGTH = 8;
 
 function showStatus(message, kind = "info") {
   statusEl.textContent = message;
@@ -64,8 +64,9 @@ form.addEventListener("submit", async (event) => {
   const password = newPasswordInput.value;
   const confirmPassword = confirmPasswordInput.value;
 
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    showStatus(`Şifre en az ${MIN_PASSWORD_LENGTH} karakter olmalı.`, "error");
+  const passwordError = newPasswordError(password);
+  if (passwordError) {
+    showStatus(passwordError, "error");
     return;
   }
   if (password !== confirmPassword) {

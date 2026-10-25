@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -24,8 +24,10 @@ export default function ForgotPasswordScreen() {
   const [status, setStatus] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const pendingRequest = useRef(false);
 
   async function handleSubmit() {
+    if (pendingRequest.current) return;
     setValidationError("");
     setStatus("");
 
@@ -40,6 +42,7 @@ export default function ForgotPasswordScreen() {
     }
 
     try {
+      pendingRequest.current = true;
       setSubmitting(true);
       await requestPasswordReset(trimmed);
       setSubmitted(true);
@@ -49,6 +52,7 @@ export default function ForgotPasswordScreen() {
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Bağlantı gönderilemedi.");
     } finally {
+      pendingRequest.current = false;
       setSubmitting(false);
     }
   }
@@ -103,6 +107,8 @@ export default function ForgotPasswordScreen() {
               style={styles.primaryButton}
               accessibilityRole="button"
               accessibilityLabel="Sıfırlama bağlantısı gönder"
+              disabled={isBooting || submitting}
+              accessibilityState={{ disabled: isBooting || submitting, busy: submitting }}
             >
               <Ionicons
                 name="mail-outline"
@@ -110,7 +116,7 @@ export default function ForgotPasswordScreen() {
                 color="#fff"
                 style={styles.buttonIcon}
               />
-              <Text style={styles.primaryLabel}>Sıfırlama Bağlantısı Gönder</Text>
+              <Text style={styles.primaryLabel}>{submitting ? "Gönderiliyor…" : "Sıfırlama Bağlantısı Gönder"}</Text>
             </AnimatedPressable>
           )}
 

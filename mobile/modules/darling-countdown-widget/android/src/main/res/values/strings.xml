@@ -1,0 +1,8 @@
+<resources>
+  <string name="darling_countdown_widget_name">Özel gün geri sayımı</string>
+  <string name="darling_countdown_widget_description">Yaklaşan özel güne kalan gün; kişisel başlık ve fotoğraf göstermez.</string>
+  <string name="darling_countdown_open">Güncellemek için aç</string>
+  <string name="darling_countdown_today">Bugün</string>
+  <string name="darling_countdown_days">%1$d gün kaldı</string>
+  <string name="darling_countdown_valid_until">Bilgi geçerliliği: %1$s</string>
+</resources>

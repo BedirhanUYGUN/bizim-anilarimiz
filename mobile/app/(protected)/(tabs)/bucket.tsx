@@ -10,9 +10,12 @@ import { ConfettiHearts } from "../../../src/components/animated/ConfettiHearts"
 import { SkeletonLoader } from "../../../src/components/animated/SkeletonLoader";
 import { BucketItemCard } from "../../../src/components/BucketItemCard";
 import { BucketItemForm } from "../../../src/components/BucketItemForm";
+import { ActivityIdeas } from "../../../src/components/ActivityIdeas";
 import { EmptyState } from "../../../src/components/EmptyState";
 import { ErrorBanner } from "../../../src/components/ErrorBanner";
 import { Sheet } from "../../../src/components/ui/sheet/Sheet";
+import { useDialog } from "../../../src/components/ui/dialog/DialogProvider";
+import { confirmPrivateAction } from "../../../src/utils/confirmPrivateAction";
 import type { Palette } from "../../../src/constants/theme";
 import { spacing } from "../../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../../src/context/ThemeContext";
@@ -32,14 +35,18 @@ import { useCoupleGate } from "../../../src/hooks/useCoupleGate";
 import { getPrivateCacheEpoch } from "../../../src/lib/relationshipCache";
 import { useConfetti } from "../../../src/hooks/useConfetti";
 import type { BucketItem } from "../../../src/types/api";
+import { ideaToBucketDraft, type ActivityIdea } from "../../../src/data/activityIdeas";
 
 export default function BucketScreen() {
   const privateCacheEpoch = getPrivateCacheEpoch();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const tabBarHeight = useBottomTabBarHeight();
+  const dialog = useDialog();
 
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showIdeas, setShowIdeas] = useState(false);
+  const [selectedIdea, setSelectedIdea] = useState<ActivityIdea | null>(null);
   const [editingItem, setEditingItem] = useState<BucketItem | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const { showConfetti, triggerConfetti, dismissConfetti } = useConfetti();
@@ -61,6 +68,8 @@ export default function BucketScreen() {
     setEditingItem(null);
     setCompletingItem(null);
     setShowCreateForm(false);
+    setShowIdeas(false);
+    setSelectedIdea(null);
     setShowArchived(false);
   }, [couple?.id, privateCacheEpoch]);
 
@@ -88,6 +97,34 @@ export default function BucketScreen() {
 
   // ─── Handlers ─────────────────────────────────────────────────────────────
 
+  function openCreateForm() {
+    setEditingItem(null);
+    setSelectedIdea(null);
+    setShowIdeas(false);
+    setShowCreateForm(true);
+  }
+
+  function closeForm() {
+    setShowCreateForm(false);
+    setEditingItem(null);
+    setSelectedIdea(null);
+  }
+
+  function handleChooseIdea(idea: ActivityIdea) {
+    if (gate !== "paired" || getPrivateCacheEpoch() !== privateCacheEpoch) return;
+    setSelectedIdea(idea);
+    setEditingItem(null);
+    setShowIdeas(false);
+    setShowCreateForm(true);
+  }
+
+  function handleDelete(item: BucketItem) {
+    void confirmPrivateAction(() => dialog.confirm({
+      title: "Hedefi sil?", description: `“${item.title}” kalıcı olarak silinecek. Geri alınamaz.`,
+      danger: true, confirmLabel: "Sil", cancelLabel: "Vazgeç",
+    }), getPrivateCacheEpoch, () => deleteMutation.mutate(item.id));
+  }
+
   function handleCreate(data: {
     title: string;
     type: "place" | "activity";
@@ -96,9 +133,9 @@ export default function BucketScreen() {
     latitude?: number | null;
     longitude?: number | null;
   }) {
-    if (gate === "solo") return;
+    if (gate !== "paired" || getPrivateCacheEpoch() !== privateCacheEpoch) return;
     createMutation.mutate(data, {
-      onSuccess: () => setShowCreateForm(false),
+      onSuccess: closeForm,
     });
   }
 
@@ -167,7 +204,7 @@ export default function BucketScreen() {
 
   // ─── Error state ──────────────────────────────────────────────────────────
 
-  if (listQuery.isError) {
+  if (listQuery.isError && !listQuery.data) {
     return (
       <View style={styles.screen}>
         <View style={styles.content}>
@@ -191,6 +228,17 @@ export default function BucketScreen() {
         <Text style={styles.heading} accessibilityRole="header">
           Yapılacaklar
         </Text>
+        {gate === "paired" ? (
+          <>
+            <AnimatedPressable style={styles.ideasButton} onPress={() => setShowIdeas((value) => !value)}
+              accessibilityRole="button" accessibilityLabel="Birlikte yapılacak fikirleri göster" accessibilityState={{ expanded: showIdeas }}>
+              <Ionicons name="bulb-outline" size={20} color={colors.primary} />
+              <Text style={styles.ideasLabel}>{showIdeas ? "Fikirleri gizle" : "Birlikte yapılacak bir fikir bul"}</Text>
+            </AnimatedPressable>
+            {showIdeas ? <ActivityIdeas key={`${couple?.id}:${privateCacheEpoch}`} onChoose={handleChooseIdea} /> : null}
+          </>
+        ) : null}
+        {listQuery.isError ? <ErrorBanner message="Son hedefler gösteriliyor. Liste güncellenemedi." onRetry={handleRetry} /> : null}
 
         {mutationError && !completingItem && !showCreateForm && !editingItem ? (
           <ErrorBanner message={mutationError} onRetry={handleRetry} />
@@ -210,7 +258,7 @@ export default function BucketScreen() {
             title="Listen boş"
             description="İlk hedefinizi ekleyerek başlayın!"
             actionLabel="Hedef Ekle"
-            onAction={() => setShowCreateForm(true)}
+            onAction={openCreateForm}
           />
         ) : (
           [...plannedItems, ...completedItems].map((item, index) => (
@@ -224,7 +272,7 @@ export default function BucketScreen() {
                 onPress={(it) => (it.status === "planned" ? setEditingItem(it) : undefined)}
                 onComplete={(it) => setCompletingItem(it)}
                 onArchive={(it) => archiveMutation.mutate(it.id)}
-                onDelete={(it) => deleteMutation.mutate(it.id)}
+                onDelete={handleDelete}
                 onUncomplete={(it) => uncompleteMutation.mutate(it.id)}
               />
             </Animated.View>
@@ -292,22 +340,17 @@ export default function BucketScreen() {
 
       <Sheet
         isOpen={showCreateForm || editingItem !== null}
-        onClose={() => {
-          setShowCreateForm(false);
-          setEditingItem(null);
-        }}
+        onClose={closeForm}
         snapPoints={["70%"]}
         title={editingItem ? "Düzenle" : "Yeni Hedef"}
       >
         <Sheet.Body>
           <BucketItemForm
-            initialValues={editingItem ?? undefined}
+            key={editingItem?.id ?? selectedIdea?.id ?? "new-target"}
+            initialValues={editingItem ?? (selectedIdea ? ideaToBucketDraft(selectedIdea) : undefined)}
             submitLabel={editingItem ? "Kaydet" : "Ekle"}
             onSubmit={editingItem ? handleUpdate : handleCreate}
-            onCancel={() => {
-              setShowCreateForm(false);
-              setEditingItem(null);
-            }}
+            onCancel={closeForm}
           />
         </Sheet.Body>
       </Sheet>
@@ -362,11 +405,11 @@ export default function BucketScreen() {
         </Sheet.Body>
       </Sheet>
 
-      {!showCreateForm && !editingItem && !completingItem ? (
+      {!showCreateForm && !editingItem && !completingItem && !showIdeas ? (
         gate === "solo" ? null : (
           <AnimatedPressable
             style={[styles.fab, { bottom: tabBarHeight + 16 }]}
-            onPress={() => setShowCreateForm(true)}
+            onPress={openCreateForm}
             accessibilityRole="button"
             accessibilityLabel="Yeni hedef ekle"
             accessibilityHint="Hedef oluşturma formunu açar"
@@ -385,6 +428,9 @@ const makeStyles = (t: Palette) => {
   screen: { flex: 1, backgroundColor: colors.background },
   content: { padding: 20, gap: 14 },
   heading: { fontSize: 24, fontWeight: "800", color: colors.text },
+  ideasButton: { minHeight: 48, padding: 14, borderWidth: 1, borderColor: colors.border, borderRadius: 16,
+    backgroundColor: colors.surface, flexDirection: "row", alignItems: "center", gap: 10 },
+  ideasLabel: { flex: 1, color: colors.primary, fontSize: 15, lineHeight: 22, fontWeight: "700" },
   mutedText: { color: colors.muted, lineHeight: 22 },
   errorText: { color: colors.primary, fontWeight: "600" },
   archivedCard: {

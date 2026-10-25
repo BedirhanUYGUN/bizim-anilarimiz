@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -15,7 +15,7 @@ import { spacing } from "../../src/constants/theme";
 import { useAuth } from "../../src/context/AuthContext";
 import { useThemedStyles } from "../../src/context/ThemeContext";
 import type { ClaimChallenge } from "../../src/types/api";
-import { isValidPassword } from "../../src/utils/validation";
+import { newPasswordError, PASSWORD_HINT } from "../../src/lib/passwordPolicy";
 
 /**
  * Taşınan hesabın tek seferlik sahiplenilmesi.
@@ -31,45 +31,55 @@ export default function ClaimAccountScreen() {
 
   const [challenge, setChallenge] = useState<ClaimChallenge | null>(null);
   const [looking, setLooking] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+  const [lookupIssue, setLookupIssue] = useState<"not-found" | "permission-required" | "build-disabled" | "unavailable" | null>(null);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const [confirmError, setConfirmError] = useState("");
   const [status, setStatus] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const lookupRef = useRef(findClaimableAccount);
+  lookupRef.current = findClaimableAccount;
+  const lookupPending = useRef(false);
+  const submitPending = useRef(false);
 
-  const look = useCallback(async () => {
+  const look = useCallback(async (requestPermission = false) => {
+    if (lookupPending.current) return;
+    lookupPending.current = true;
     setLooking(true);
-    setNotFound(false);
+    setLookupIssue(null);
+    setChallenge(null);
     setStatus("");
     try {
-      const found = await findClaimableAccount();
-      if (found) {
-        setChallenge(found);
+      const result = await lookupRef.current(requestPermission);
+      if (result.status === "found") {
+        setChallenge(result.challenge);
       } else {
-        setNotFound(true);
+        setLookupIssue(result.status);
       }
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Hesap aranamadı.");
-      setNotFound(true);
+      setLookupIssue("unavailable");
     } finally {
       setLooking(false);
+      lookupPending.current = false;
     }
-  }, [findClaimableAccount]);
+  }, []);
 
   useEffect(() => {
     void look();
   }, [look]);
 
   async function handleSubmit() {
+    if (submitPending.current) return;
     setPasswordError("");
     setConfirmError("");
     setStatus("");
 
     if (!challenge) return;
-    if (!isValidPassword(password)) {
-      setPasswordError("Şifre en az 6 karakter olmalı.");
+    const validationError = newPasswordError(password);
+    if (validationError) {
+      setPasswordError(validationError);
       return;
     }
     if (password !== confirmPassword) {
@@ -78,12 +88,14 @@ export default function ClaimAccountScreen() {
     }
 
     try {
+      submitPending.current = true;
       setSubmitting(true);
       await completeAccountClaim(challenge.claim_token, password);
       // Oturum açıldı; (auth)/_layout guard'ı akışa yönlendirir.
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Şifre belirlenemedi.");
     } finally {
+      submitPending.current = false;
       setSubmitting(false);
     }
   }
@@ -132,15 +144,16 @@ export default function ClaimAccountScreen() {
               <TextField
                 value={password}
                 onChangeText={setPassword}
-                placeholder="Yeni şifre (en az 6 karakter)"
+                label="Yeni şifre"
+                placeholder="En az 8 karakter"
                 secureTextEntry
                 autoCapitalize="none"
                 autoCorrect={false}
                 icon="lock-closed-outline"
                 error={passwordError || undefined}
-                maxLength={128}
+                maxLength={72}
                 accessibilityLabel="Yeni şifre"
-                accessibilityHint="En az 6 karakter yeni şifre giriniz"
+                accessibilityHint={PASSWORD_HINT}
               />
               <TextField
                 value={confirmPassword}
@@ -151,7 +164,7 @@ export default function ClaimAccountScreen() {
                 autoCorrect={false}
                 icon="lock-closed-outline"
                 error={confirmError || undefined}
-                maxLength={128}
+                maxLength={72}
                 accessibilityLabel="Yeni şifre tekrar"
                 accessibilityHint="Aynı şifreyi tekrar giriniz"
               />
@@ -168,13 +181,19 @@ export default function ClaimAccountScreen() {
             </>
           ) : null}
 
-          {!looking && notFound ? (
+          {!looking && lookupIssue ? (
             <>
               <Text style={styles.text}>
-                Bu cihazda taşınmayı bekleyen bir hesap bulunamadı. Bunun sebebi
-                uygulamayı yeniden kurmuş olman ya da bildirim izninin kapalı olması
-                olabilir.
+                {lookupIssue === "not-found" ? "Bu cihazın kaydında taşınmayı bekleyen bir hesap bulunamadı."
+                  : lookupIssue === "permission-required" ? "Telefonun bildirim izni kapalı olduğu için eski cihaz kaydı kontrol edilemiyor. Bu, hesabının bulunmadığı anlamına gelmez."
+                    : lookupIssue === "build-disabled" ? "Bu test sürümünde bildirimle cihaz tanıma kapalı. Hesabını e-posta ile geri getirebilirsin."
+                      : "Cihaz kaydı şu anda kontrol edilemiyor. Ağ veya bildirim servisi sorunu olabilir; hesabın bulunamadığı sonucu çıkarılmadı."}
               </Text>
+              {lookupIssue === "permission-required" ? (
+                <Button label="Bildirim İznini Açıp Dene" variant="ghost" onPress={() => {
+                  void look(true);
+                }} />
+              ) : null}
               <Text style={styles.text}>
                 Şifreni e-posta ile de yenileyebilirsin.
               </Text>

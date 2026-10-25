@@ -1,0 +1,6 @@
+{
+  "name": "darling-countdown-widget",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local Android text countdown widget for the current Expo application"
+}

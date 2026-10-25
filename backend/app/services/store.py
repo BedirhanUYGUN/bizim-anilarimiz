@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 from app.core.config import get_settings
 from app.core.observability import trace_public_methods
-from app.schemas.common import CountdownCard, RelationshipCounter
+from app.schemas.common import CountdownCard, MemoryMediaFilter, RelationshipCounter
 from app.services.memory_operations import memory_request_hash, new_memory_media
 
 # S-005: 10 karakter, üst-case alfanumerik. 36^10 ≈ 3.6e15 — slowapi 5/min
@@ -34,6 +34,11 @@ def utcnow() -> datetime:
 
 def generate_id() -> str:
     return str(uuid4())
+
+
+def normalize_memory_search(value: str | None) -> str:
+    """Match PostgreSQL's Turkish I mapping without locale-dependent client state."""
+    return (value or "").strip().translate(str.maketrans({"I": "ı", "İ": "i"})).lower()
 
 
 # Kontrat karar 2-3: kapsül açılış zamanı, seçilen GÜNÜN oluşturanın
@@ -395,7 +400,10 @@ class StoreProtocol(Protocol):
 
     def create_memory(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
-    def list_memories(self, user_id: str, limit: int, offset: int) -> list[dict[str, Any]]: ...
+    def list_memories(
+        self, user_id: str, limit: int, offset: int, *,
+        q: str | None = None, media_type: MemoryMediaFilter | None = None,
+    ) -> list[dict[str, Any]]: ...
 
     def get_memory(self, user_id: str, memory_id: str) -> dict[str, Any]: ...
 
@@ -893,7 +901,7 @@ class InMemoryStore:
         self.devices[user_id] = [entry for entry in existing if entry["token"] != token]
 
     def get_active_couple_id(self, user_id: str) -> str | None:
-        for couple_id, couple in self.couples.items():
+        for couple_id, couple in list(self.couples.items()):
             if couple["status"] == "active" and user_id in couple["member_ids"]:
                 return couple_id
         return None
@@ -1389,15 +1397,28 @@ class InMemoryStore:
             raise HTTPException(status_code=403, detail="Bu anıya erişemezsin.")
         return memory
 
-    def list_memories(self, user_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
+    def list_memories(
+        self, user_id: str, limit: int, offset: int, *,
+        q: str | None = None, media_type: MemoryMediaFilter | None = None,
+    ) -> list[dict[str, Any]]:
         couple_id = self.get_active_couple_id(user_id)
         memories = [
             item
-            for item in self.memories.values()
+            for item in list(self.memories.values())
             if (couple_id and item.get("couple_id") == couple_id)
             or (item.get("couple_id") is None and item.get("owner_id") == user_id)
         ]
-        memories.sort(key=lambda item: item["happened_at"], reverse=True)
+        search = normalize_memory_search(q)
+        if search:
+            memories = [item for item in memories if search in normalize_memory_search(item.get("text"))]
+        if media_type == "note":
+            memories = [item for item in memories if not item.get("media") and item.get("text")]
+        elif media_type is not None:
+            memories = [
+                item for item in memories
+                if any(media["media_type"] == media_type for media in item.get("media", []))
+            ]
+        memories.sort(key=lambda item: (item["happened_at"], item["id"]), reverse=True)
         return memories[offset : offset + limit]
 
     def export_memories(

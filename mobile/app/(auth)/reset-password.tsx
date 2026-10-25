@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { StyleSheet, Text } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { Redirect } from "expo-router";
 
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { FloatingHearts } from "../../src/components/animated/FloatingHearts";
@@ -13,7 +14,7 @@ import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
 import { useThemedStyles } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
-import { isValidPassword } from "../../src/utils/validation";
+import { newPasswordError, PASSWORD_HINT } from "../../src/lib/passwordPolicy";
 
 export default function ResetPasswordScreen() {
   const styles = useThemedStyles(makeStyles);
@@ -24,8 +25,10 @@ export default function ResetPasswordScreen() {
   const [confirmError, setConfirmError] = useState("");
   const [submitStatus, setSubmitStatus] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const pendingRequest = useRef(false);
 
   async function handleSubmit() {
+    if (pendingRequest.current) return;
     setPasswordError("");
     setConfirmError("");
     setSubmitStatus("");
@@ -34,8 +37,9 @@ export default function ResetPasswordScreen() {
       setSubmitStatus("Bu ekrana yalnızca sıfırlama bağlantısıyla erişebilirsin.");
       return;
     }
-    if (!isValidPassword(newPassword)) {
-      setPasswordError("Şifre en az 6 karakter olmalı.");
+    const validationError = newPasswordError(newPassword);
+    if (validationError) {
+      setPasswordError(validationError);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -44,17 +48,21 @@ export default function ResetPasswordScreen() {
     }
 
     try {
+      pendingRequest.current = true;
       setSubmitting(true);
       await completePasswordReset(recoveryToken, newPassword);
       setSubmitStatus("Şifren güncellendi. Yeni şifrenle giriş yapabilirsin.");
-      // Şifre sıfırlama sonrası oturum açılmaz; route guard "unauthenticated"
-      // durumunu görüp giriş ekranına yönlendirir.
     } catch (err) {
       setSubmitStatus(err instanceof Error ? err.message : "Şifre güncellenemedi.");
     } finally {
+      pendingRequest.current = false;
       setSubmitting(false);
     }
   }
+
+  // A cold reset has no login screen beneath it. Redirect only through the
+  // mounted screen; a late completion cannot navigate from an unmounted view.
+  if (status === "unauthenticated" && !recoveryToken) return <Redirect href="/(auth)/auth" />;
 
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
@@ -66,7 +74,7 @@ export default function ResetPasswordScreen() {
         bottomOffset={spacing.bottomOffset}
       >
         <GlassmorphicCard title="Yeni Şifre">
-          <Text style={styles.text}>Yeni şifreni belirle. En az 6 karakter olmalı.</Text>
+          <Text style={styles.text}>Yeni şifreni belirle. {PASSWORD_HINT}</Text>
 
           <TextField
             value={newPassword}
@@ -77,9 +85,9 @@ export default function ResetPasswordScreen() {
             secureTextEntry
             icon="lock-closed-outline"
             error={passwordError || undefined}
-            maxLength={128}
+            maxLength={72}
             accessibilityLabel="Yeni şifre"
-            accessibilityHint="En az 6 karakter"
+            accessibilityHint={PASSWORD_HINT}
           />
 
           <TextField
@@ -91,7 +99,7 @@ export default function ResetPasswordScreen() {
             secureTextEntry
             icon="lock-closed-outline"
             error={confirmError || undefined}
-            maxLength={128}
+            maxLength={72}
             accessibilityLabel="Yeni şifre tekrar"
             accessibilityHint="Aynı şifreyi tekrar giriniz"
           />
@@ -101,6 +109,8 @@ export default function ResetPasswordScreen() {
             style={styles.primaryButton}
             accessibilityRole="button"
             accessibilityLabel="Şifreyi güncelle"
+            disabled={submitting}
+            accessibilityState={{ disabled: submitting, busy: submitting }}
           >
             <Ionicons
               name="checkmark-circle-outline"
@@ -108,7 +118,7 @@ export default function ResetPasswordScreen() {
               color="#fff"
               style={styles.buttonIcon}
             />
-            <Text style={styles.primaryLabel}>Şifreyi Güncelle</Text>
+            <Text style={styles.primaryLabel}>{submitting ? "Güncelleniyor…" : "Şifreyi Güncelle"}</Text>
           </AnimatedPressable>
 
           {submitting ? <SkeletonLoader variant="text" /> : null}

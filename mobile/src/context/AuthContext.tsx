@@ -2,10 +2,12 @@ import { createContext, useContext, useEffect, useRef, useState, type PropsWithC
 import * as Linking from "expo-linking";
 
 import { api, apiAuth, ApiError } from "../api/client";
-import { getExpoPushToken } from "../lib/notifications";
+import { getExpoPushToken, getClaimPushToken } from "../lib/notifications";
 import { queryClient } from "../lib/queryClient";
 import { clearSessionCache } from "../lib/relationshipCache";
 import type { ClaimChallenge } from "../types/api";
+import { parseAccountLink, parseInvitationLink } from "../lib/invitationLinks";
+import { pendingInvitation, type PendingInvitation, type InvitationState } from "../lib/pendingInvitation";
 import {
   clearSession,
   isExpiringSoon,
@@ -18,6 +20,10 @@ import {
 export type SignUpResult =
   | { status: "signed_in" }
   | { status: "confirm_email" };
+
+export type ClaimLookupResult =
+  | { status: "found"; challenge: ClaimChallenge }
+  | { status: "not-found" | "permission-required" | "build-disabled" | "unavailable" };
 
 // Oturum durum makinesi.
 // "recovering": şifre sıfırlama bağlantısıyla girildi; route guard'lar bu
@@ -39,6 +45,9 @@ export type AuthContextValue = {
   isBooting: boolean;
   /** Şifre sıfırlama bağlantısından gelen tek kullanımlık token. */
   recoveryToken: string | null;
+  pendingInvite: PendingInvitation | null;
+  invitationReady: boolean;
+  invitationNotice: InvitationState["notice"];
   signIn(email: string, password: string): Promise<void>;
   signUp(email: string, password: string, fullName?: string): Promise<SignUpResult>;
   requestPasswordReset(email: string): Promise<void>;
@@ -50,7 +59,7 @@ export type AuthContextValue = {
    * Taşınan bir hesap bu cihazda tanınıyor mu? Tanınıyorsa sahiplenme ekranının
    * ihtiyaç duyduğu bilgiyi döndürür, tanınmıyorsa null.
    */
-  findClaimableAccount(): Promise<ClaimChallenge | null>;
+  findClaimableAccount(requestPermission?: boolean): Promise<ClaimLookupResult>;
   /** Sahiplenmeyi tamamla: yeni şifreyi kaydet ve doğrudan oturum aç. */
   completeAccountClaim(claimToken: string, password: string): Promise<void>;
   signOut(): Promise<void>;
@@ -85,6 +94,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [session, setSession] = useState<AppSession | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recoveryToken, setRecoveryToken] = useState<string | null>(null);
+  const [invitationState, setInvitationState] = useState(pendingInvitation.getSnapshot());
+  const [initialLinksReady, setInitialLinksReady] = useState(false);
+  const recoveryActive = useRef(false);
+  const recoveryIntent = useRef<{ token: string } | null>(null);
 
   // Timeout callback'leri güncel durumu okuyabilsin diye state ile eşlenen ref.
   const statusRef = useRef<AuthStatus>("hydrating");
@@ -127,22 +140,28 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const generation = sessionGeneration.current;
     await persistSession(next, generation);
     if (generation !== sessionGeneration.current || sessionRef.current !== next) return null;
-    setStatus("authenticated");
+    setStatus(recoveryActive.current ? "recovering" : "authenticated");
     apiAuth.markReady();
     return next;
   }
 
-  async function dropSession() {
+  async function dropSession(keepRecovery = false) {
+    const capturedRecovery = recoveryIntent.current;
     applySession(null);
     const generation = sessionGeneration.current;
     await persistSession(null, generation);
-    if (generation !== sessionGeneration.current) return false;
-    setRecoveryToken(null);
+    if (generation !== sessionGeneration.current || capturedRecovery !== recoveryIntent.current) return false;
+    if (!keepRecovery) {
+      recoveryIntent.current = null;
+      recoveryActive.current = false;
+      setRecoveryToken(null);
+    }
     return true;
   }
 
   useEffect(() => {
     let mounted = true;
+    let foregroundLinkReceived = false;
     let hydrationGeneration = sessionGeneration.current;
 
     function ownsSession(current: AppSession, generation: number) {
@@ -192,7 +211,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
         if (!stored) {
           applySession(null);
-          setStatus("unauthenticated");
+          setStatus(recoveryActive.current ? "recovering" : "unauthenticated");
           apiAuth.markReady();
           return;
         }
@@ -208,51 +227,65 @@ export function AuthProvider({ children }: PropsWithChildren) {
             await adoptSession(response);
           } catch {
             if (!ownsSession(stored, hydrationGeneration)) return;
-            const dropped = await dropSession();
+            const dropped = await dropSession(recoveryActive.current);
             if (!mounted || !dropped) return;
-            setStatus("unauthenticated");
+            setStatus(recoveryActive.current ? "recovering" : "unauthenticated");
             apiAuth.markReady();
           }
           return;
         }
 
-        setStatus("authenticated");
+        setStatus(recoveryActive.current ? "recovering" : "authenticated");
         apiAuth.markReady();
       } catch (err) {
         if (!mounted || hydrationGeneration !== sessionGeneration.current) return;
         console.warn("oturum hidrasyonu basarisiz:", err);
-        setStatus("error");
+        setStatus(recoveryActive.current ? "recovering" : "error");
         setError(friendlyError(err));
         apiAuth.markReady();
       }
     })();
 
     // Şifre sıfırlama derin bağlantısı: bizimanilarimiz://reset-password?token=...
-    function handleAuthDeepLink(url: string | null) {
+    async function handleAuthDeepLink(url: string | null, coldStart = false) {
       if (!url) return;
-      const queryPart = url.split("?")[1]?.split("#")[0];
-      const fragment = url.split("#")[1];
-      const params = new URLSearchParams(queryPart ?? fragment ?? "");
-      const token = params.get("token");
-      if (!token) return;
-
-      if (url.includes("reset-password")) {
-        setRecoveryToken(token);
+      const account = parseAccountLink(url);
+      const invitation = account ? null : parseInvitationLink(url);
+      if (!account && !invitation) return;
+      if (coldStart && foregroundLinkReceived) return;
+      if (!coldStart) foregroundLinkReceived = true;
+      if (account?.kind === "reset-password") {
+        if (recoveryIntent.current?.token !== account.token) recoveryIntent.current = { token: account.token };
+        recoveryActive.current = true;
+        statusRef.current = "recovering";
+        setRecoveryToken(account.token);
         setStatus("recovering");
         apiAuth.markReady();
         return;
       }
-      if (url.includes("verify-email")) {
-        void api.verifyEmail(token).catch((err) => {
+      if (account?.kind === "verify-email") {
+        void api.verifyEmail(account.token).catch((err) => {
           console.warn("e-posta dogrulama basarisiz:", err);
         });
+        return;
       }
+      if (invitation) await pendingInvitation.remember(invitation);
     }
 
     const linkingSub = Linking.addEventListener("url", (event) => {
-      handleAuthDeepLink(event.url);
+      void handleAuthDeepLink(event.url);
     });
-    void Linking.getInitialURL().then(handleAuthDeepLink);
+    const unsubscribeInvitation = pendingInvitation.subscribe(() => {
+      if (mounted) setInvitationState(pendingInvitation.getSnapshot());
+    });
+    // Resolve a possible reset link before routing a saved invitation. A late
+    // storage read cannot overwrite a newer foreground intent (store generation).
+    void Promise.all([
+      pendingInvitation.hydrate(),
+      Linking.getInitialURL().then((url) => handleAuthDeepLink(url, true)),
+    ]).catch(() => {}).finally(() => {
+      if (mounted) setInitialLinksReady(true);
+    });
 
     return () => {
       mounted = false;
@@ -262,10 +295,18 @@ export function AuthProvider({ children }: PropsWithChildren) {
       apiAuth.setRefreshHandler(null);
       apiAuth.setOnSessionLost(null);
       linkingSub.remove();
+      unsubscribeInvitation();
     };
     // Auth abonelikleri bilinçli olarak yalnızca mount'ta kurulur.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const invitation = invitationState.invitation;
+    if (!invitation) return;
+    const timer = setTimeout(() => { void pendingInvitation.clear(invitation.code, "expired"); }, Math.max(0, invitation.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [invitationState]);
 
   async function signIn(email: string, password: string) {
     setError(null);
@@ -279,17 +320,30 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }
 
   async function signUp(email: string, password: string, fullName?: string): Promise<SignUpResult> {
+    let generation = sessionGeneration.current;
+    const intent = recoveryIntent.current;
+    const ownsFlow = () => generation === sessionGeneration.current && intent === recoveryIntent.current;
+    const interrupted = () => new Error("Oturum akışı değişti. Güncel ekrandan devam et.");
     setError(null);
     try {
       const response = await api.register({ email, password, full_name: fullName });
-      await adoptSession(response);
+      if (!ownsFlow()) throw interrupted();
       // Sunucu e-posta doğrulaması istiyorsa kullanıcıyı posta kutusuna yönlendir;
       // doğrulanana kadar bir sonraki girişi kabul etmeyecek.
       if (response.verification_required && !response.email_verified) {
+        const dropping = dropSession();
+        generation = sessionGeneration.current;
+        if (!await dropping || generation !== sessionGeneration.current || recoveryIntent.current !== null) throw interrupted();
+        setStatus("unauthenticated");
+        apiAuth.markReady();
         return { status: "confirm_email" };
       }
+      const adopting = adoptSession(response);
+      generation = sessionGeneration.current;
+      if (!await adopting || !ownsFlow()) throw interrupted();
       return { status: "signed_in" };
     } catch (err) {
+      if (!ownsFlow()) throw interrupted();
       const friendly = friendlyError(err);
       setError(friendly);
       throw new Error(friendly);
@@ -308,59 +362,74 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }
 
   async function changePassword(currentPassword: string, newPassword: string) {
+    let generation = sessionGeneration.current;
+    const intent = recoveryIntent.current;
+    const email = sessionRef.current?.user.email;
+    const ownsFlow = () => generation === sessionGeneration.current && intent === recoveryIntent.current;
     setError(null);
     try {
       await api.changePassword(currentPassword, newPassword);
     } catch (err) {
+      if (!ownsFlow()) return;
       const friendly = friendlyError(err);
       setError(friendly);
       throw new Error(friendly);
     }
     // Sunucu şifre değişiminde tüm oturumları kapatır; elimizdeki refresh
     // token da artık geçersiz. Yeni şifreyle sessizce yeni bir oturum al.
-    const email = sessionRef.current?.user.email;
+    if (!ownsFlow()) return;
     if (email) {
       try {
-        await adoptSession(await api.login({ email, password: newPassword }));
+        const response = await api.login({ email, password: newPassword });
+        if (!ownsFlow()) return;
+        const adopting = adoptSession(response);
+        generation = sessionGeneration.current;
+        await adopting;
         return;
       } catch {
+        if (!ownsFlow()) return;
         // Otomatik yeniden giriş olmadıysa kullanıcı elle giriş yapar.
       }
     }
-    await dropSession();
+    const dropping = dropSession();
+    generation = sessionGeneration.current;
+    if (!await dropping || generation !== sessionGeneration.current || recoveryIntent.current !== null) return;
     setStatus("unauthenticated");
     apiAuth.markReady();
   }
 
   async function completePasswordReset(token: string, newPassword: string) {
+    const intent = recoveryIntent.current;
+    const generation = sessionGeneration.current;
+    const interrupted = () => new Error("Sıfırlama akışı değişti. Güncel bağlantıyla devam et.");
+    const ownsRecovery = () => intent !== null && intent.token === token &&
+      recoveryIntent.current === intent && sessionGeneration.current === generation;
+    if (!ownsRecovery()) throw interrupted();
     setError(null);
     try {
       await api.resetPassword(token, newPassword);
     } catch (err) {
+      if (!ownsRecovery()) throw interrupted();
       const friendly = friendlyError(err);
       setError(friendly);
       throw new Error(friendly);
     }
-    setRecoveryToken(null);
+    if (!ownsRecovery()) throw interrupted();
     // Sıfırlama sonrası oturum açılmaz: kullanıcı yeni şifresiyle giriş yapar.
-    await dropSession();
+    if (!await dropSession()) throw interrupted();
     setStatus("unauthenticated");
     apiAuth.markReady();
   }
 
-  async function findClaimableAccount(): Promise<ClaimChallenge | null> {
+  async function findClaimableAccount(requestPermission = false): Promise<ClaimLookupResult> {
     setError(null);
-    const pushToken = await getExpoPushToken();
-    if (!pushToken) {
-      // Bildirim izni yok ya da cihaz jeton üretemiyor: bu yol kapalı,
-      // kullanıcı şifre sıfırlama ile devam eder.
-      return null;
-    }
+    const tokenResult = await getClaimPushToken(requestPermission);
+    if (tokenResult.status !== "ready") return { status: tokenResult.status };
     try {
-      return await api.claimByDevice(pushToken);
+      return { status: "found", challenge: await api.claimByDevice(tokenResult.token) };
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        return null;
+        return { status: "not-found" };
       }
       const friendly = friendlyError(err);
       setError(friendly);
@@ -417,8 +486,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       }
     }
 
-    await dropped;
-    if (generation !== sessionGeneration.current) return;
+    if (!await dropped || generation !== sessionGeneration.current || recoveryIntent.current !== null) return;
     setStatus("unauthenticated");
     apiAuth.markReady();
   }
@@ -430,6 +498,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     isAuthenticated: status === "authenticated",
     isBooting: status === "hydrating" || status === "idle",
     recoveryToken,
+    pendingInvite: invitationState.invitation,
+    invitationReady: initialLinksReady,
+    invitationNotice: invitationState.notice,
     signIn,
     signUp,
     requestPasswordReset,

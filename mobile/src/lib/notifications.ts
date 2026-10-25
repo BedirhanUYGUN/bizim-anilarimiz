@@ -42,7 +42,7 @@ function loadNotifications(): NotificationsModule | null {
   return cachedModule;
 }
 
-export async function registerForPushNotifications(): Promise<string | null> {
+async function registerPush(requestPermission: boolean): Promise<string | null> {
   const Notifications = loadNotifications();
   if (!Notifications) return null;
 
@@ -50,6 +50,7 @@ export async function registerForPushNotifications(): Promise<string | null> {
   let finalStatus = existingStatus;
 
   if (existingStatus !== "granted") {
+    if (!requestPermission) return null;
     const { status } = await Notifications.requestPermissionsAsync();
     finalStatus = status;
   }
@@ -93,6 +94,53 @@ export async function registerForPushNotifications(): Promise<string | null> {
   return token;
 }
 
+/** Explicit user action: this is the only path that may ask for permission. */
+export function registerForPushNotifications(): Promise<string | null> {
+  return registerPush(true);
+}
+
+/** Startup keeps an existing registration fresh without an unsolicited prompt. */
+export function registerIfAlreadyGranted(): Promise<string | null> {
+  return registerPush(false);
+}
+
+export type NotificationPermissionState = {
+  status: "granted" | "denied" | "undetermined" | "build-disabled" | "unsupported" | "unavailable";
+  canAskAgain: boolean;
+};
+
+export async function getNotificationPermissionState(): Promise<NotificationPermissionState> {
+  if (!pushNotificationsEnabled) return { status: "build-disabled", canAskAgain: false };
+  if (isExpoGo) return { status: "unsupported", canAskAgain: false };
+  try {
+    const Notifications = loadNotifications();
+    if (!Notifications) return { status: "unavailable", canAskAgain: false };
+    const result = await Notifications.getPermissionsAsync();
+    return { status: result.status, canAskAgain: result.canAskAgain };
+  } catch {
+    return { status: "unavailable", canAskAgain: false };
+  }
+}
+
+export type ClaimPushTokenResult =
+  | { status: "ready"; token: string }
+  | { status: "permission-required" | "build-disabled" | "unavailable" };
+
+export async function getClaimPushToken(requestPermission = false): Promise<ClaimPushTokenResult> {
+  if (!pushNotificationsEnabled) return { status: "build-disabled" };
+  try {
+    const Notifications = loadNotifications();
+    if (!Notifications) return { status: "unavailable" };
+    let { status } = await Notifications.getPermissionsAsync();
+    if (status !== "granted" && requestPermission) ({ status } = await Notifications.requestPermissionsAsync());
+    if (status !== "granted") return { status: "permission-required" };
+    const result = await Notifications.getExpoPushTokenAsync({ projectId: getEasProjectId() });
+    return { status: "ready", token: result.data };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+
 export function addNotificationResponseListener(
   callback: (response: NotificationResponse) => void,
 ): Subscription | null {
@@ -110,16 +158,6 @@ export function addNotificationReceivedListener(
 }
 
 export async function getExpoPushToken(): Promise<string | null> {
-  const Notifications = loadNotifications();
-  if (!Notifications) return null;
-  try {
-    const { status } = await Notifications.getPermissionsAsync();
-    if (status !== "granted") return null;
-    const tokenData = await Notifications.getExpoPushTokenAsync({
-      projectId: getEasProjectId(),
-    });
-    return tokenData.data;
-  } catch {
-    return null;
-  }
+  const result = await getClaimPushToken();
+  return result.status === "ready" ? result.token : null;
 }

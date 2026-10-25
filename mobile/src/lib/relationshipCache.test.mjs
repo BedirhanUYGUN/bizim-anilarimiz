@@ -55,6 +55,8 @@ function setup(apiOverrides = {}) {
       };
       if (specifier === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }) };
       if (specifier === "expo-linking") return {};
+      if (specifier === "expo-router") return { router: { replace() {} } };
+      if (specifier.endsWith("/lib/pendingInvitation")) return { pendingInvitation: { getSnapshot: () => ({ invitation: null, notice: null }) } };
       if (specifier.endsWith("/lib/notifications")) return { getExpoPushToken: async () => null };
       if (specifier.endsWith("/lib/session")) return {
         sessionFromResponse: (value) => value, saveSession: async () => {}, clearSession: async () => {},
@@ -84,6 +86,45 @@ function setup(apiOverrides = {}) {
   }
   return { client, mutate, seed, load };
 }
+
+test("private boundary listeners are synchronous, removable, and cannot prevent cache clearing", () => {
+  const { client, seed, load } = setup(); seed();
+  const cache = load("./relationshipCache.ts");
+  const seen = [];
+  const remove = cache.subscribePrivateCacheEpoch(() => seen.push(cache.getPrivateCacheEpoch()));
+  cache.subscribePrivateCacheEpoch(() => { throw new Error("native bridge unavailable"); });
+  cache.subscribePrivateCacheEpoch(() => seen.push("last"));
+  assert.doesNotThrow(() => cache.clearSessionCache(client));
+  assert.deepEqual(seen, [1, "last"]);
+  assert.equal(client.getQueryData(["memories"]), undefined);
+  remove(); cache.clearSessionCache(client);
+  assert.deepEqual(seen, [1, "last", "last"]);
+  client.clear();
+});
+
+test("delete rolls back every filtered timeline without treating detail or proof data as pages", async () => {
+  let rejectDelete;
+  const { client, mutate } = setup({ deleteMemory: () => new Promise((_resolve, reject) => { rejectDelete = reject; }) });
+  const memory = { id: "old-memory", text: "old" };
+  const page = { pages: [[memory, { id: "other" }]], pageParams: [0] };
+  const filteredKey = ["memories", { q: "old" }];
+  client.setQueryData(["memories"], page);
+  client.setQueryData(filteredKey, page);
+  client.setQueryData(["memories", { id: "old-memory" }], memory);
+  client.setQueryData(["memories", "proof-eligible"], [memory]);
+  client.setQueryData(["memories", "map"], []);
+  const pending = mutate("useDeleteMemory", "old-memory");
+  const rejected = assert.rejects(pending, /network/);
+  await tick();
+  assert.deepEqual(client.getQueryData(filteredKey).pages[0].map((row) => row.id), ["other"]);
+  assert.equal(client.getQueryData(["memories", { id: "old-memory" }]), memory);
+  assert.deepEqual(client.getQueryData(["memories", "proof-eligible"]), [memory]);
+  rejectDelete(new Error("network"));
+  await rejected;
+  assert.deepEqual(client.getQueryData(filteredKey).pages, page.pages);
+  assert.deepEqual(client.getQueryData(["memories"]).pages, page.pages);
+  client.clear();
+});
 
 for (const [initialCouple, nextCouple] of [
   [{ id: "old-couple", status: "active", members: [] }, couple],

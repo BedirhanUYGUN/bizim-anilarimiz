@@ -9,7 +9,7 @@ export type SubmissionAsset = {
   fileSize?: number;
 };
 
-type SubmissionInput = {
+export type SubmissionInput = {
   metadata: Omit<MemoryCreate, "media" | "client_operation_id">;
   assets: SubmissionAsset[];
 };
@@ -20,6 +20,8 @@ type Dependencies = {
   upload: (asset: SubmissionAsset) => Promise<MemoryMediaInput>;
   create: (payload: MemoryCreate) => Promise<Memory>;
   append: (memoryId: string, media: MemoryMediaInput[], operationId: string) => Promise<Memory>;
+  initialMemory?: { id: string; mediaCount: number };
+  persist?: (state: PersistedSubmission | null) => Promise<void>;
 };
 
 type PendingWrite = {
@@ -38,6 +40,19 @@ type Snapshot = {
   memoryId: string | null;
   pending: PendingWrite | null;
   blockedError?: unknown;
+  ambiguousWriteSeen: boolean;
+  complete: boolean;
+};
+
+export type PersistedSubmission = {
+  version: 1;
+  metadata: SubmissionInput["metadata"];
+  assets: SubmissionAsset[];
+  uploaded: [string, MemoryMediaInput][];
+  attached: string[];
+  memoryId: string | null;
+  pending: PendingWrite | null;
+  blocked?: { status?: number; detail: string };
   ambiguousWriteSeen: boolean;
   complete: boolean;
 };
@@ -88,6 +103,21 @@ export function createMemorySubmission(deps: Dependencies) {
   let generation = 0;
   const operationId = () => (deps.createOperationId ?? createOperationId)();
 
+  function exportState(): PersistedSubmission | null {
+    if (!snapshot) return null;
+    const { metadata, assets, uploaded, attached, memoryId, pending, blockedError, ambiguousWriteSeen, complete } = snapshot;
+    return JSON.parse(JSON.stringify({ version: 1, metadata, assets, uploaded: [...uploaded], attached: [...attached],
+      memoryId, pending, ambiguousWriteSeen, complete,
+      blocked: blockedError ? { status: (blockedError as { status?: number }).status, detail: errorMessage(blockedError) } : undefined,
+    })) as PersistedSubmission;
+  }
+
+  async function checkpoint(current: Snapshot, startedGeneration: number) {
+    assertScope(current, startedGeneration);
+    await deps.persist?.(exportState());
+    assertScope(current, startedGeneration);
+  }
+
   function assertScope(current: Snapshot, startedGeneration: number) {
     if (generation !== startedGeneration || deps.getScope() !== current.scope) throw new ScopeChanged();
   }
@@ -101,6 +131,9 @@ export function createMemorySubmission(deps: Dependencies) {
     }
     if (snapshot?.blockedError) throw snapshot.blockedError;
     if (!snapshot && input.assets.length > 10) throw new Error("Bir anıya en fazla 10 dosya ekleyebilirsin.");
+    if (!snapshot && deps.initialMemory && deps.initialMemory.mediaCount + input.assets.length > 30) {
+      throw new Error("Bir anıda toplam en fazla 30 dosya olabilir.");
+    }
     if (!snapshot && !input.metadata.text?.trim() && input.assets.length === 0) {
       throw new Error("Bir not veya fotoğraf/video ekle.");
     }
@@ -108,7 +141,7 @@ export function createMemorySubmission(deps: Dependencies) {
     const startedGeneration = generation;
     snapshot ??= {
       scope, metadata: { ...input.metadata }, assets: input.assets.map((asset) => ({ ...asset })),
-      uploaded: new Map(), attached: new Set(), memoryId: null, pending: null, complete: false, ambiguousWriteSeen: false,
+      uploaded: new Map(), attached: new Set(), memoryId: deps.initialMemory?.id ?? null, pending: null, complete: false, ambiguousWriteSeen: false,
     };
     const current = snapshot;
     const failures: Failure[] = [];
@@ -118,6 +151,8 @@ export function createMemorySubmission(deps: Dependencies) {
       assertScope(current, startedGeneration);
       let memory: Memory;
       try {
+        // Persist the exact operation before it can reach the server.
+        await checkpoint(current, startedGeneration);
         memory = pending.kind === "create"
           ? await deps.create(pending.payload)
           : await deps.append(current.memoryId!, pending.payload.media!, pending.operationId);
@@ -131,15 +166,18 @@ export function createMemorySubmission(deps: Dependencies) {
         assertScope(current, startedGeneration);
         if (isRetryableWrite(error)) current.ambiguousWriteSeen = true;
         else current.blockedError = error;
+        await checkpoint(current, startedGeneration);
         throw error;
       }
       assertScope(current, startedGeneration);
       current.memoryId = memory.id;
       for (const id of pending.assetIds) current.attached.add(id);
       current.pending = null;
+      await checkpoint(current, startedGeneration);
     }
 
     try {
+      await checkpoint(current, startedGeneration);
       // A timeout must replay the exact write before preparing any new uploads.
       if (current.pending) await commitPending();
       for (const asset of current.assets) {
@@ -149,6 +187,7 @@ export function createMemorySubmission(deps: Dependencies) {
           const media = await deps.upload(asset);
           assertScope(current, startedGeneration);
           current.uploaded.set(asset.id, { ...media });
+          await checkpoint(current, startedGeneration);
         } catch (error) {
           if (error instanceof ScopeChanged) throw error;
           assertScope(current, startedGeneration);
@@ -172,6 +211,8 @@ export function createMemorySubmission(deps: Dependencies) {
       current.complete = !!current.memoryId && remainingAssets.length === 0;
       // Nothing reached a write endpoint: the user can remove a bad file or edit.
       if (!current.memoryId && !current.pending && current.uploaded.size === 0) snapshot = null;
+      await deps.persist?.(exportState());
+      assertScope(current, startedGeneration);
       return {
         status: current.complete ? "complete" : "partial", memoryId: current.memoryId,
         remainingAssets, failures,
@@ -189,15 +230,27 @@ export function createMemorySubmission(deps: Dependencies) {
 
   return {
     submit,
+    exportState,
+    restore: (saved: PersistedSubmission): boolean => {
+      const scope = deps.getScope();
+      if (running || !scope || saved?.version !== 1 || !Array.isArray(saved.assets) || saved.assets.length > 10 ||
+        !Array.isArray(saved.uploaded) || !Array.isArray(saved.attached) ||
+        (deps.initialMemory && saved.memoryId !== deps.initialMemory.id)) return false;
+      snapshot = { ...saved, scope, metadata: { ...saved.metadata }, assets: saved.assets.map((asset) => ({ ...asset })),
+        uploaded: new Map(saved.uploaded), attached: new Set(saved.attached),
+        blockedError: saved.blocked ? Object.assign(new Error(saved.blocked.detail), saved.blocked) : undefined,
+      };
+      return true;
+    },
     getState: () => ({
       started: !!snapshot, memoryId: snapshot?.memoryId ?? null,
       pending: !!snapshot?.pending, blocked: !!snapshot?.blockedError,
-      canEdit: !!snapshot?.blockedError && !snapshot.memoryId && !snapshot.ambiguousWriteSeen,
+      canEdit: !!snapshot?.blockedError && (!snapshot.memoryId || !!deps.initialMemory) && !snapshot.ambiguousWriteSeen,
       complete: snapshot?.complete ?? false,
     }),
     releaseForEditing: () => {
       // Never rotate an ambiguous operation, nor turn a created memory into a new one.
-      if (running || !snapshot || snapshot.memoryId || snapshot.ambiguousWriteSeen || (snapshot.pending && !snapshot.blockedError)) return false;
+      if (running || !snapshot || (snapshot.memoryId && !deps.initialMemory) || snapshot.ambiguousWriteSeen || (snapshot.pending && !snapshot.blockedError)) return false;
       generation += 1;
       snapshot = null;
       return true;

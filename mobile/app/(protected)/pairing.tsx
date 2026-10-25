@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { StyleSheet, Switch, Text, View } from "react-native";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AppState, Share, StyleSheet, Switch, Text, View } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { router } from "expo-router";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -12,6 +13,9 @@ import { Button } from "../../src/components/ui/Button";
 import { TextField } from "../../src/components/ui/TextField";
 import { Divider } from "../../src/components/ui/Divider";
 import { useToast } from "../../src/components/ui/toast/useToast";
+import { useDialog } from "../../src/components/ui/dialog/DialogProvider";
+import { buildInvitationLink, shouldCheckInvitation } from "../../src/lib/invitationLinks";
+import { pendingInvitation } from "../../src/lib/pendingInvitation";
 import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
@@ -75,6 +79,8 @@ export default function PairingScreen() {
   const { colors } = useTheme();
   const { signOut } = useAuth();
   const toast = useToast();
+  const dialog = useDialog();
+  const receivedInvitation = useSyncExternalStore(pendingInvitation.subscribe, pendingInvitation.getSnapshot);
 
   // ─── Queries ────────────────────────────────────────────────────────────────
 
@@ -107,6 +113,90 @@ export default function PairingScreen() {
   const [recoveredCode, setRecoveredCode] = useState<string | null>(null);
   const [recoveredExpiresAt, setRecoveredExpiresAt] = useState<string | null>(null);
   const [recoverError, setRecoverError] = useState<string | null>(null);
+  const [appActive, setAppActive] = useState(AppState.currentState === "active");
+  const [watchPaused, setWatchPaused] = useState(false);
+  const [currentTime, setCurrentTime] = useState(Date.now);
+  const restoreConfirming = useRef(false);
+  const outgoingCode = inviteCode ?? recoveredCode;
+  const outgoingExpiry = new Date(inviteExpiresAt ?? recoveredExpiresAt ?? "").getTime();
+  const refetchCouple = coupleQuery.refetch;
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => setAppActive(state === "active"));
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    const incoming = receivedInvitation.invitation;
+    if (incoming) {
+      setRedeemCode(incoming.code);
+      setShowRecover(false);
+    } else if (receivedInvitation.notice === "expired") {
+      setRedeemCode("");
+    }
+  }, [receivedInvitation.invitation, receivedInvitation.notice]);
+
+  useEffect(() => {
+    // Only the sender's active waiting screen polls, for at most two minutes.
+    // A manual refresh remains available afterwards; no background requests.
+    const deadline = Math.min(outgoingExpiry, Date.now() + 120_000);
+    if (!shouldCheckInvitation({ code: outgoingCode, expiresAt: deadline, active: appActive, paired: Boolean(couple) })) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setWatchPaused(false);
+    async function check() {
+      if (stopped) return;
+      setCurrentTime(Date.now());
+      if (Date.now() >= deadline) { setWatchPaused(true); return; }
+      try {
+        const result = await refetchCouple();
+        if (stopped || result.data) { stopped = true; return; }
+      } catch {
+        // The query exposes its error banner; keep the bounded retry available.
+      } finally {
+        if (!stopped) timer = setTimeout(() => { void check(); }, Math.min(5000, Math.max(0, deadline - Date.now())));
+      }
+    }
+    void check();
+    return () => { stopped = true; if (timer) clearTimeout(timer); };
+  }, [appActive, couple, outgoingCode, outgoingExpiry, refetchCouple]);
+
+  async function copyCode(code: string) {
+    try {
+      await Clipboard.setStringAsync(code);
+      toast.show({ tone: "success", title: "Davet kodu kopyalandı." });
+    } catch {
+      toast.show({ tone: "error", title: "Kod kopyalanamadı. Görünen kodu elle paylaşabilirsin." });
+    }
+  }
+
+  async function shareInvite(code: string, expiry: string | null) {
+    const expiresAt = expiry ? new Date(expiry).getTime() : null;
+    if (expiresAt !== null && expiresAt <= Date.now()) {
+      toast.show({ tone: "info", title: "Davetin süresi doldu. Yeni kod oluştur." });
+      return;
+    }
+    try {
+      const link = buildInvitationLink(code, expiresAt);
+      await Share.share({ title: "Bizim Anılarımız daveti", message: `Birlikte anılar biriktirelim. Daveti açıp kendi hesabınla kabul edebilirsin:\n${link}` });
+    } catch {
+      toast.show({ tone: "error", title: "Paylaşım açılamadı. Davet kodunu kopyalayabilirsin." });
+    }
+  }
+
+  function inviteActions(code: string, expiry: string | null) {
+    const expired = expiry !== null && new Date(expiry).getTime() <= currentTime;
+    return (
+      <View style={styles.inviteActions}>
+        <Button label="Kodu Kopyala" onPress={() => void copyCode(code)} variant="ghost" icon="copy-outline" disabled={expired} />
+        <Button label="Daveti Paylaş" onPress={() => void shareInvite(code, expiry)} icon="share-social-outline" disabled={expired} />
+        <Text style={styles.body}>
+          {expired ? "Bu kodun süresi doldu. Yeni davet oluştur." : watchPaused ? "Otomatik kontrol tamamlandı. Kabul durumunu Yenile ile kontrol edebilirsin." : "Partnerinin kabulünü bu ekran açıkken kısa süre kontrol ediyoruz."}
+        </Text>
+        <Button label="Kabul Durumunu Yenile" onPress={() => { void refetchCouple(); }} variant="ghost" icon="refresh-outline" loading={coupleQuery.isFetching} />
+      </View>
+    );
+  }
 
   // ─── Handlers ───────────────────────────────────────────────────────────────
 
@@ -163,6 +253,7 @@ export default function PairingScreen() {
     }
     redeemInviteMutation.mutate(code, {
       onSuccess: () => {
+        void pendingInvitation.clear(code);
         toast.show({ tone: "success", title: "Eşleşme tamamlandı!" });
         setRedeemCode("");
         // M-005: kullanıcıyı feed'e yönlendir; "Eşleşme Tamamlandı" kartında
@@ -171,6 +262,7 @@ export default function PairingScreen() {
       },
       onError: (err) => {
         setRedeemError(extractDetail(err) ?? "Kod kullanılamadı.");
+        if (/süresi dolmuş|geçersiz/i.test(extractDetail(err) ?? "")) void pendingInvitation.clear(code);
       },
     });
   }
@@ -204,7 +296,17 @@ export default function PairingScreen() {
     });
   }
 
-  function handleRestoreCouple() {
+  async function handleRestoreCouple() {
+    if (restoreConfirming.current || restoreCoupleMutation.isPending) return;
+    restoreConfirming.current = true;
+    const confirmed = await dialog.confirm({
+      title: "Bağlantıyı geri yükle",
+      description: "Eski ortak arşiviniz yeniden açılacak. Ayrılık döneminde ikinizin oluşturduğu solo anılar da ortak alana taşınacak. Arşiv öncesinden kalan kişisel anılarınız özel kalır. Bu kapsamla devam etmek istiyor musun?",
+      confirmLabel: "Geri Yükle",
+      cancelLabel: "Vazgeç",
+    });
+    restoreConfirming.current = false;
+    if (!confirmed) return;
     restoreCoupleMutation.mutate(undefined, {
       onError: (err) => {
         toast.show({
@@ -275,6 +377,19 @@ export default function PairingScreen() {
         keyboardShouldPersistTaps="handled"
         bottomOffset={spacing.bottomOffset}
       >
+
+      {receivedInvitation.notice === "expired" ? (
+        <ErrorBanner message="Davet bağlantısının süresi dolmuş. Gönderenden yeni bir kod iste." />
+      ) : receivedInvitation.notice === "storage-error" ? (
+        <Text style={styles.body}>Davet bu cihazda kaydedilemedi. Görünen kodla bu ekranda devam edebilirsin.</Text>
+      ) : null}
+
+      {receivedInvitation.invitation ? (
+        <GlassmorphicCard title="Bir davetle geldin">
+          <Text style={styles.body}>Kodun aşağıda hazır. Kendi hesabınla Kodu Kullan dediğinde sunucu davetin alıcısını ve süresini kontrol eder; otomatik eşleşme yapılmaz.</Text>
+          <Button label="Bu Davetten Vazgeç" variant="ghost" onPress={() => { void pendingInvitation.clear(); setRedeemCode(""); }} />
+        </GlassmorphicCard>
+      ) : null}
 
       {restorable !== null && restorable.restorable ? (
         <GlassmorphicCard title="Eski bağlantını geri yükle">
@@ -374,12 +489,14 @@ export default function PairingScreen() {
                     </Text>
                   </>
                 ) : null}
+                {inviteActions(inviteCode, inviteExpiresAt)}
               </View>
             ) : null}
 
             <Divider />
 
             <TextField
+              label="Davet kodu"
               value={redeemCode}
               onChangeText={handleRedeemCodeChange}
               placeholder="ABCDE12345"
@@ -459,6 +576,7 @@ export default function PairingScreen() {
                     </Text>
                   </>
                 ) : null}
+                  {inviteActions(recoveredCode, recoveredExpiresAt)}
               </View>
             ) : null}
           </GlassmorphicCard>
@@ -495,6 +613,7 @@ export default function PairingScreen() {
 const makeStyles = (t: Palette) => {
   const { colors } = t;
   return StyleSheet.create({
+    inviteActions: { alignSelf: "stretch", gap: 10, marginTop: 12 },
   screen: {
     flex: 1,
     backgroundColor: colors.background,

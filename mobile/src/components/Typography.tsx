@@ -1,4 +1,5 @@
 import { Text, type TextProps, type TextStyle } from "react-native";
+import { useTheme } from "../context/ThemeContext";
 
 import {
   fontFamily,
@@ -49,6 +50,7 @@ export function Display({
   style,
   ...rest
 }: DisplayProps) {
+  const { textColors } = useTheme();
   const fontSizeValue = displaySizeMap[size];
   const familyValue = italic
     ? fontFamily.displayItalic
@@ -73,6 +75,7 @@ export function Body({
   style,
   ...rest
 }: BodyProps) {
+  const { textColors } = useTheme();
   const fontSizeValue = bodySizeMap[size];
   const familyValue =
     weight === "semibold"
@@ -97,6 +100,7 @@ export function Caption({
   style,
   ...rest
 }: CaptionProps) {
+  const { textColors } = useTheme();
   const resolvedStyle: TextStyle = {
     fontFamily: fontFamily.uiMedium,
     fontSize: fontSize.xs,

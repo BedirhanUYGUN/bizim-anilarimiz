@@ -16,6 +16,9 @@ export type MemoryComment = {
   created_at: string;
 };
 
+export type MemoryMediaFilter = "photo" | "video" | "note";
+export type MemoryListFilters = { q?: string; media_type?: MemoryMediaFilter };
+
 export type Memory = {
   id: string;
   couple_id?: string | null;

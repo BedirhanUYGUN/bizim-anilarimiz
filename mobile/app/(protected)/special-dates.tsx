@@ -12,6 +12,8 @@ import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { useToast } from "../../src/components/ui/toast/useToast";
+import { useDialog } from "../../src/components/ui/dialog/DialogProvider";
+import { confirmPrivateAction } from "../../src/utils/confirmPrivateAction";
 import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
@@ -46,6 +48,7 @@ export default function SpecialDatesScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const toast = useToast();
+  const dialog = useDialog();
   // ─── UI state only ──────────────────────────────────────────────────────────
 
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -153,7 +156,11 @@ export default function SpecialDatesScreen() {
     }
   }
 
-  function handleDelete(id: string) {
+  async function handleDelete(id: string) {
+    await confirmPrivateAction(() => dialog.confirm({
+      title: "Özel günü sil?", description: "Bu tarih ve hatırlatması kalıcı olarak silinecek. Geri alınamaz.",
+      danger: true, confirmLabel: "Sil", cancelLabel: "Vazgeç",
+    }), getPrivateCacheEpoch, () => {
     deleteMutation.mutate(id, {
       onSuccess: () => {
         if (editingId === id) resetForm();
@@ -164,6 +171,7 @@ export default function SpecialDatesScreen() {
         toast.show({ tone: "error", title: message });
         setFormError(message);
       },
+    });
     });
   }
 

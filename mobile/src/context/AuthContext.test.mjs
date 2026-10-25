@@ -18,6 +18,153 @@ const session = (user, version = "1") => ({
   expires_at: Date.now() + 3_600_000,
 });
 
+test("verification-required signup never adopts a normal authenticated session", async () => {
+  const s = await setup({ autoSignIn: false, api: {
+    register: async () => ({ ...session("new-user"), verification_required: true, email_verified: false }),
+  } });
+  try {
+    assert.deepEqual(await s.auth().signUp("new@example.test", "password"), { status: "confirm_email" });
+    assert.equal(s.auth().isAuthenticated, false);
+    assert.equal(s.auth().session, null);
+    assert.equal(s.token(), null);
+    assert.equal(s.stored(), null);
+  } finally { s.cleanup(); }
+});
+
+test("a trusted cold invitation survives login as an intent without navigating or redeeming", async () => {
+  let redeems = 0;
+  const s = await setup({ autoSignIn: false, initialURL: "bizimanilarimiz-test://pairing#code=ABCDE12345", api: {
+    redeemInvite: async () => { redeems++; },
+  } });
+  try {
+    s.auth();
+    assert.equal(s.invitation().invitation?.code, "ABCDE12345");
+    assert.equal(s.routes.length, 0);
+    await s.auth().signIn("recipient", "password");
+    s.auth(); s.auth();
+    assert.equal(s.auth().pendingInvite?.code, "ABCDE12345");
+    assert.equal(s.auth().invitationReady, true);
+    assert.deepEqual(s.routes, [], "the mounted route guards own navigation");
+    assert.equal(redeems, 0);
+  } finally { s.cleanup(); }
+});
+
+test("a cold password recovery takes precedence over a saved invitation and hydration", async () => {
+  const initialURL = deferred();
+  const s = await setup({ autoSignIn: false, initialSession: session("user-a"), initialURL: initialURL.promise,
+    pendingInvitation: { code: "ABCDE12345", receivedAt: Date.now(), expiresAt: Date.now() + 60_000 },
+  });
+  try {
+    s.auth();
+    assert.deepEqual(s.routes, [], "invitation routing must wait for the cold URL");
+    initialURL.resolve("bizimanilarimiz://reset-password?token=reset_token");
+    await tick(); s.auth();
+    assert.equal(s.auth().status, "recovering");
+    assert.equal(s.auth().recoveryToken, "reset_token");
+    assert.deepEqual(s.routes, []);
+    assert.equal(s.invitation().invitation?.code, "ABCDE12345");
+  } finally { initialURL.resolve(null); s.cleanup(); }
+});
+
+test("untrusted hot links cannot replace auth or stage an invitation", async () => {
+  const s = await setup();
+  try {
+    await s.openLink("https://evil.test/reset-password?token=attack");
+    await s.openLink("https://evil.test/invite.html#code=ABCDE12345");
+    assert.equal(s.auth().status, "authenticated");
+    assert.equal(s.auth().recoveryToken, null);
+    assert.equal(s.invitation().invitation, null);
+    assert.deepEqual(s.routes, []);
+  } finally { s.cleanup(); }
+});
+
+test("a late stored session cannot displace an already opened cold recovery", async () => {
+  const stored = deferred();
+  const s = await setup({ autoSignIn: false, loadSession: () => stored.promise,
+    initialURL: "bizimanilarimiz://reset-password?token=reset_token" });
+  try {
+    assert.equal(s.auth().status, "recovering");
+    stored.resolve(session("user-a"));
+    await tick();
+    assert.equal(s.auth().status, "recovering");
+    assert.equal(s.auth().recoveryToken, "reset_token");
+  } finally { stored.resolve(null); s.cleanup(); }
+});
+test("a late cold URL cannot replace a newer foreground password recovery", async () => {
+  const initialURL = deferred();
+  const s = await setup({ autoSignIn: false, initialURL: initialURL.promise });
+  try {
+    await s.openLink("bizimanilarimiz://reset-password?token=new_recovery");
+    initialURL.resolve("bizimanilarimiz://reset-password?token=old_recovery");
+    await tick();
+    assert.equal(s.auth().recoveryToken, "new_recovery");
+    assert.equal(s.auth().status, "recovering");
+  } finally { initialURL.resolve(null); s.cleanup(); }
+});
+test("a late password reset response cannot clear a newer foreground recovery", async () => {
+  const response = deferred();
+  const s = await setup({ autoSignIn: false, initialURL: "bizimanilarimiz://reset-password?token=old_reset",
+    api: { resetPassword: () => response.promise } });
+  try {
+    const reset = s.auth().completePasswordReset("old_reset", "password");
+    await s.openLink("bizimanilarimiz://reset-password?token=new_reset");
+    response.resolve();
+    await reset.catch(() => {});
+    assert.equal(s.auth().status, "recovering");
+    assert.equal(s.auth().recoveryToken, "new_reset");
+  } finally { response.resolve(); s.cleanup(); }
+});
+test("a late password reset response cannot sign out a newer login", async () => {
+  const response = deferred();
+  const s = await setup({ autoSignIn: false, initialURL: "bizimanilarimiz://reset-password?token=old_reset",
+    api: { resetPassword: () => response.promise } });
+  try {
+    const reset = s.auth().completePasswordReset("old_reset", "password");
+    await s.auth().signIn("user-b", "password");
+    response.resolve();
+    await reset.catch(() => {});
+    assert.equal(s.auth().session?.user.id, "user-b");
+  } finally { response.resolve(); s.cleanup(); }
+});
+test("a pending logout cannot replace a newer foreground recovery status", async () => {
+  const response = deferred();
+  const s = await setup({ api: { logout: () => response.promise } });
+  try {
+    const logout = s.auth().signOut();
+    await s.openLink("bizimanilarimiz://reset-password?token=new_recovery");
+    response.resolve(); await logout;
+    assert.equal(s.auth().status, "recovering");
+    assert.equal(s.auth().recoveryToken, "new_recovery");
+  } finally { response.resolve(); s.cleanup(); }
+});
+test("a delayed verification signup cannot clear a newer foreground recovery", async () => {
+  const response = deferred();
+  const s = await setup({ autoSignIn: false, api: { register: () => response.promise } });
+  try {
+    const signup = s.auth().signUp("new@example.test", "password");
+    await s.openLink("bizimanilarimiz://reset-password?token=new_recovery");
+    response.resolve({ ...session("new"), verification_required: true, email_verified: false });
+    await signup.catch(() => {});
+    assert.equal(s.auth().status, "recovering");
+    assert.equal(s.auth().recoveryToken, "new_recovery");
+  } finally { response.resolve(); s.cleanup(); }
+});
+test("a delayed password change cannot attempt a silent login after a newer recovery begins", async () => {
+  const response = deferred();
+  let logins = 0;
+  const s = await setup({ autoSignIn: false, initialSession: session("user-a"), api: {
+    changePassword: () => response.promise, login: async () => { logins++; throw new Error("login failed"); },
+  } });
+  try {
+    const change = s.auth().changePassword("old-password", "new-password");
+    await s.openLink("bizimanilarimiz://reset-password?token=new_recovery");
+    response.resolve(); await change.catch(() => {});
+    assert.equal(logins, 0);
+    assert.equal(s.auth().status, "recovering");
+    assert.equal(s.auth().recoveryToken, "new_recovery");
+  } finally { response.resolve(); s.cleanup(); }
+});
+
 async function setup(options = {}) {
   const state = [];
   const refs = [];
@@ -32,6 +179,21 @@ async function setup(options = {}) {
   let refreshHandler;
   let refreshResets = 0;
   const writes = [];
+  const routes = [];
+  let linkListener;
+  let invitationState = { invitation: options.pendingInvitation ?? null, notice: null };
+  const invitationListeners = new Set();
+  const pendingIntent = {
+    getSnapshot: () => invitationState,
+    subscribe: (listener) => { invitationListeners.add(listener); return () => invitationListeners.delete(listener); },
+    hydrate: async () => {},
+    remember: async (link) => {
+      invitationState = link.status === "expired" ? { invitation: null, notice: "expired" }
+        : { invitation: { code: link.code, expiresAt: link.expiresAt ?? Date.now() + 60_000, receivedAt: Date.now() }, notice: null };
+      for (const listener of invitationListeners) listener();
+    },
+    clear: async () => { invitationState = { invitation: null, notice: null }; for (const listener of invitationListeners) listener(); },
+  };
   const client = new QueryClient();
   let realClient;
   if (options.fetch) {
@@ -80,10 +242,25 @@ async function setup(options = {}) {
     };
     if (specifier === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }) };
     if (specifier === "expo-linking") return {
-      addEventListener: () => ({ remove() {} }), getInitialURL: async () => null,
+      addEventListener: (_type, listener) => { linkListener = listener; return { remove() {} }; },
+      getInitialURL: async () => options.initialURL ? await options.initialURL : null,
     };
+    if (specifier === "expo-router") return { router: { replace: (route) => routes.push(route) } };
+    if (specifier.endsWith("/pendingInvitation")) return { pendingInvitation: pendingIntent };
+    if (specifier.endsWith("/invitationLinks")) {
+      const helper = { exports: {} };
+      const helperCode = ts.transpileModule(readFileSync(new URL("../lib/invitationLinks.ts", import.meta.url), "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      }).outputText;
+      vm.runInThisContext(`(function(module,exports){${helperCode}\n})`)(helper, helper.exports);
+      return helper.exports;
+    }
     if (specifier.endsWith("/api/client")) return { api, apiAuth: authApi, ApiError: realClient?.ApiError ?? class extends Error {} };
-    if (specifier.endsWith("/notifications")) return { getExpoPushToken: async () => options.pushToken ?? null };
+    if (specifier.endsWith("/notifications")) return {
+      getExpoPushToken: async () => options.pushToken ?? null,
+      getClaimPushToken: async () => options.claimTokenResult ?? (options.pushToken
+        ? { status: "ready", token: options.pushToken } : { status: "permission-required" }),
+    };
     if (specifier.endsWith("/queryClient")) return { queryClient: client };
     if (specifier.endsWith("/relationshipCache")) return { clearSessionCache: () => client.clear() };
     if (specifier.endsWith("/session")) return {
@@ -120,9 +297,28 @@ async function setup(options = {}) {
     auth, api, refresh: () => refreshHandler(),
     token: () => token, stored: () => stored, writes,
     refreshResets: () => refreshResets,
+    routes, invitation: () => invitationState,
+    openLink: async (url) => { await linkListener({ url }); await tick(); },
     cleanup: () => { for (const cleanup of cleanups) cleanup(); client.clear(); },
   };
 }
+
+test("device account lookup distinguishes unavailable credentials from an absent account", async () => {
+  let lookups = 0;
+  const s = await setup({ autoSignIn: false, claimTokenResult: { status: "unavailable" }, api: {
+    claimByDevice: async () => { lookups++; return {}; },
+  } });
+  try {
+    assert.deepEqual(await s.auth().findClaimableAccount(), { status: "unavailable" });
+    assert.equal(lookups, 0);
+  } finally { s.cleanup(); }
+});
+test("a known claimable device returns an explicit found result", async () => {
+  const challenge = { masked_email: "a***@example.test", claim_token: "local-test-token" };
+  const s = await setup({ autoSignIn: false, pushToken: "device-token", api: { claimByDevice: async () => challenge } });
+  try { assert.deepEqual(await s.auth().findClaimableAccount(), { status: "found", challenge }); }
+  finally { s.cleanup(); }
+});
 
 for (const nextUser of [null, "user-b"]) {
   test(`a late user-a refresh cannot restore its session after ${nextUser ?? "logout"}`, async () => {

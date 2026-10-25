@@ -4,6 +4,19 @@ export type RetryOptions = {
   shouldRetry?: (error: unknown) => boolean;
 };
 
+/** Bound optional native/network enrichment without blocking the primary view. */
+export async function withDeadline<T>(work: () => Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(work),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(message)), timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function retryWithBackoff<T>(
   fn: () => Promise<T>,
   opts: RetryOptions = {},

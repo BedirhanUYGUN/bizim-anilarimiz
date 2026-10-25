@@ -11,7 +11,13 @@ const { outputText } = ts.transpileModule(source, {
   },
 });
 
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`;
+const policySource = readFileSync(new URL("../lib/passwordPolicy.ts", import.meta.url), "utf8");
+const policyCode = ts.transpileModule(policySource, { compilerOptions: {
+  module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022,
+} }).outputText;
+const policyUrl = `data:text/javascript;base64,${Buffer.from(policyCode).toString("base64")}`;
+const linkedCode = outputText.replace('"../lib/passwordPolicy"', JSON.stringify(policyUrl));
+const moduleUrl = `data:text/javascript;base64,${Buffer.from(linkedCode).toString("base64")}`;
 const validation = await import(moduleUrl);
 
 test("parses only valid coordinate pairs", () => {

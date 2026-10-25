@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Linking, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { AppState, Linking, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { BottomSheetScrollView } from "@gorhom/bottom-sheet";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -17,8 +18,10 @@ import { AnimatedCounter } from "../../src/components/animated/AnimatedCounter";
 import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
 import { AnimatedPressable } from "../../src/components/AnimatedPressable";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
+import { CountdownWidgetSettings } from "../../src/components/CountdownWidgetSettings";
 import { GlassmorphicCard } from "../../src/components/animated/GlassmorphicCard";
 import { Sheet } from "../../src/components/ui/sheet/Sheet";
+import { Button } from "../../src/components/ui/Button";
 import { useDialog } from "../../src/components/ui/dialog/DialogProvider";
 import { useToast } from "../../src/components/ui/toast/useToast";
 import { compressImage } from "../../src/utils/imageCompression";
@@ -27,6 +30,8 @@ import { retryWithBackoff } from "../../src/utils/retry";
 import { UploadError, uploadFile } from "../../src/utils/upload";
 import { getRelationshipStartDateError } from "../../src/utils/validation";
 import { safeBack } from "../../src/utils/safeBack";
+import { newPasswordError, PASSWORD_HINT } from "../../src/lib/passwordPolicy";
+import { getNotificationPermissionState, registerForPushNotifications, type NotificationPermissionState } from "../../src/lib/notifications";
 import {
   useMeQuery,
   useUpdateProfile,
@@ -58,7 +63,9 @@ const NOTIFICATION_OPTIONS: {
   { key: "notify_bucket_activity", label: "Yeni hedef eklendi", icon: "checkbox-outline" },
 ];
 
-function notificationSummary(profile: Profile | null): string {
+function notificationSummary(profile: Profile | null, permission: NotificationPermissionState | null): string {
+  if (permission?.status === "build-disabled") return "Bu test sürümünde kapalı";
+  if (permission?.status === "denied" || permission?.status === "undetermined") return "Telefonda izin kapalı";
   if (!profile?.notification_enabled) return "Kapalı";
   const enabledCount = NOTIFICATION_OPTIONS
     .filter((option) => option.key !== "notification_enabled")
@@ -126,8 +133,9 @@ export default function ProfileScreen() {
   const dialog = useDialog();
   const { signOut, changePassword } = useAuth();
   const themeCtx = useTheme();
+  const { height: windowHeight } = useWindowDimensions();
   const { colors, mode, setMode } = themeCtx;
-  const styles = useMemo(() => makeStyles(themeCtx), [themeCtx]);
+  const styles = useMemo(() => makeStyles(themeCtx, windowHeight), [themeCtx, windowHeight]);
 
   // ─── Queries ────────────────────────────────────────────────────────────────
 
@@ -158,6 +166,9 @@ export default function ProfileScreen() {
 
   const [passwordSheetOpen, setPasswordSheetOpen] = useState(false);
   const [notificationSheetOpen, setNotificationSheetOpen] = useState(false);
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermissionState | null>(null);
+  const [permissionUpdating, setPermissionUpdating] = useState(false);
+  const permissionPending = useRef(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPasswordConfirm, setNewPasswordConfirm] = useState("");
@@ -170,6 +181,38 @@ export default function ProfileScreen() {
   const [deleteAccountConfirmText, setDeleteAccountConfirmText] = useState("");
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    async function refreshPermission() {
+      const state = await getNotificationPermissionState();
+      if (mounted) setNotificationPermission(state);
+    }
+    void refreshPermission();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void refreshPermission();
+    });
+    return () => { mounted = false; subscription.remove(); };
+  }, []);
+
+  async function enableNotifications() {
+    if (permissionPending.current) return;
+    permissionPending.current = true;
+    setPermissionUpdating(true);
+    try {
+      const token = await registerForPushNotifications();
+      const state = await getNotificationPermissionState();
+      setNotificationPermission(state);
+      if (state.status === "granted" && !token) {
+        toast.show({ tone: "info", title: "İzin açık; bildirim servisine şu anda ulaşılamadı. Tekrar deneyebilirsin." });
+      }
+    } catch {
+      toast.show({ tone: "error", title: "Bildirim kaydı yenilenemedi. Tekrar deneyebilirsin." });
+    } finally {
+      permissionPending.current = false;
+      setPermissionUpdating(false);
+    }
+  }
 
   // ─── Timezone auto-sync ─────────────────────────────────────────────────────
   // On first mount, if the device timezone differs from the server-stored one,
@@ -384,7 +427,7 @@ export default function ProfileScreen() {
     const ok = await dialog.confirm({
       title: "Bağlantıyı kes",
       description:
-        "Partner bağlantınız kesilecek ve ortak anılar arşivlenecek. Bu işlem geri alınamaz.",
+        "Partner bağlantınız kesilecek ve ortak anılarınız arşivlenecek; kişisel anılarınız özel kalacak. İkiniz de başka bir bağlantıda değilseniz arşivlenen bağlantı daha sonra geri yüklenebilir. Hesabınız silinmez.",
       confirmLabel: "Bağlantıyı kes",
       cancelLabel: "Vazgeç",
       danger: true,
@@ -421,8 +464,9 @@ export default function ProfileScreen() {
       setPasswordError("Mevcut şifreni gir.");
       return;
     }
-    if (newPassword.length < 6) {
-      setPasswordError("Şifre en az 6 karakter olmalı.");
+    const validationError = newPasswordError(newPassword);
+    if (validationError) {
+      setPasswordError(validationError);
       return;
     }
     if (newPassword !== newPasswordConfirm) {
@@ -632,7 +676,7 @@ export default function ProfileScreen() {
               >
                 <Ionicons name="notifications-outline" size={16} color={colors.secondary} />
                 <Text style={styles.linkLabel}>Bildirimler</Text>
-                <Text style={styles.linkValue}>{notificationSummary(profile)}</Text>
+                <Text style={styles.linkValue}>{notificationSummary(profile, notificationPermission)}</Text>
                 <Ionicons name="chevron-forward" size={16} color={colors.muted} />
               </AnimatedPressable>
               <AnimatedPressable style={styles.linkRow} onPress={openPasswordSheet}>
@@ -787,6 +831,8 @@ export default function ProfileScreen() {
         </GlassmorphicCard>
       ) : null}
 
+      <CountdownWidgetSettings />
+
       <GlassmorphicCard title="Görünüm">
         <Text style={styles.mutedText}>
           Tema sistemden alınabilir veya açık/koyu olarak sabitlenebilir.
@@ -850,12 +896,14 @@ export default function ProfileScreen() {
         title="Şifreyi Değiştir"
       >
         <Sheet.Body>
+          <Text style={styles.mutedText}>Yeni şifre için: {PASSWORD_HINT}</Text>
           <Text style={styles.label}>Mevcut şifre</Text>
           <TextInput
             style={styles.input}
             value={currentPassword}
             onChangeText={setCurrentPassword}
             placeholder="Şu anki şifren"
+            maxLength={144}
             placeholderTextColor={colors.muted}
             secureTextEntry
             autoCapitalize="none"
@@ -865,7 +913,8 @@ export default function ProfileScreen() {
             style={styles.input}
             value={newPassword}
             onChangeText={setNewPassword}
-            placeholder="En az 6 karakter"
+            placeholder="En az 8 karakter"
+            maxLength={72}
             placeholderTextColor={colors.muted}
             secureTextEntry
             autoCapitalize="none"
@@ -876,6 +925,7 @@ export default function ProfileScreen() {
             value={newPasswordConfirm}
             onChangeText={setNewPasswordConfirm}
             placeholder="Tekrar gir"
+            maxLength={72}
             placeholderTextColor={colors.muted}
             secureTextEntry
             autoCapitalize="none"
@@ -905,10 +955,33 @@ export default function ProfileScreen() {
       <Sheet
         isOpen={notificationSheetOpen}
         onClose={() => setNotificationSheetOpen(false)}
-        snapPoints={["52%"]}
+        snapPoints={["85%"]}
         title="Bildirimler"
       >
         <Sheet.Body>
+          <BottomSheetScrollView style={styles.notificationScroll} contentContainerStyle={styles.preferenceList}>
+          <View style={styles.preferenceList}>
+            <Text style={styles.mutedText} accessibilityLiveRegion="polite">
+              {!notificationPermission ? "Telefon izni kontrol ediliyor…"
+                : notificationPermission.status === "build-disabled" ? "Bu test sürümünde push bildirimleri kapalı. Hesap tercihlerini değiştirebilirsin; bu telefona bildirim gönderilmez."
+                  : notificationPermission.status === "unsupported" ? "Bu ortamda push bildirimleri desteklenmiyor."
+                    : notificationPermission.status === "granted" ? "Bu telefonda bildirim izni açık. Teslimat için internet ve çalışan bir bildirim kaydı da gerekir."
+                      : notificationPermission.status === "unavailable" ? "Telefonun bildirim izni şu anda kontrol edilemiyor. Tekrar deneyebilirsin."
+                        : "Telefonun bildirim izni kapalı. Aşağıdaki hesap tercihleri açık olsa da bu telefonda bildirim görünmez."}
+            </Text>
+            {notificationPermission && !["build-disabled", "unsupported"].includes(notificationPermission.status) ? (
+              <>
+                <Button label={notificationPermission.status === "granted" ? "Bildirim Kaydını Yenile" : "Bildirim İzni Ver / Tekrar Dene"}
+                  onPress={() => { void enableNotifications(); }} loading={permissionUpdating}
+                  disabled={notificationPermission.status === "denied" && !notificationPermission.canAskAgain}
+                  variant="ghost" icon="notifications-outline" />
+                <Button label="Telefon Ayarlarını Aç" variant="ghost" icon="settings-outline" onPress={() => {
+                  void Linking.openSettings().catch(() => toast.show({ tone: "error", title: "Telefon ayarları açılamadı." }));
+                }} />
+              </>
+            ) : null}
+            <Text style={styles.mutedText}>Aşağıdaki seçimler hesabındaki bildirim türlerini belirler; telefon izninden ayrıdır.</Text>
+          </View>
           <View style={styles.preferenceList}>
             {NOTIFICATION_OPTIONS.map((option) => {
               const enabled = Boolean(profile?.[option.key] ?? true);
@@ -932,6 +1005,7 @@ export default function ProfileScreen() {
               );
             })}
           </View>
+          </BottomSheetScrollView>
         </Sheet.Body>
       </Sheet>
 
@@ -994,9 +1068,10 @@ export default function ProfileScreen() {
   );
 }
 
-function makeStyles(t: ReturnType<typeof useTheme>) {
+function makeStyles(t: ReturnType<typeof useTheme>, windowHeight: number) {
   const { colors } = t;
   return StyleSheet.create({
+    notificationScroll: { maxHeight: Math.max(180, windowHeight * 0.85 - 140) },
     screen: { flex: 1, backgroundColor: colors.background },
     scroll: { flex: 1 },
     content: { padding: 20, gap: 16, paddingBottom: 40 },

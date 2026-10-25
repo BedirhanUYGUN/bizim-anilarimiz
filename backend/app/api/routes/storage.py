@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import stat
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import FileResponse
 
 from app.api.rate_limit import limiter
 from app.services.storage import BUCKET_RULES, ObjectStorage, StorageError
@@ -76,13 +78,20 @@ async def download_object(
     else:
         storage = _check("get", storage_path, token)
 
-    data = storage.read(storage_path)
-    if data is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dosya bulunamadı.")
+    try:
+        path = storage.resolve(bucket, object_path)
+        metadata = path.stat()
+        if not stat.S_ISREG(metadata.st_mode):
+            raise OSError("Not a regular file")
+    except (StorageError, OSError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dosya bulunamadı.") from None
 
     content_type = mimetypes.guess_type(object_path)[0] or "application/octet-stream"
-    return Response(
-        content=data,
+    # FileResponse streams bounded chunks and implements HTTP byte ranges for
+    # video seeking. Ticket/path checks happen before any file response is built.
+    return FileResponse(
+        path=path,
+        stat_result=metadata,
         media_type=content_type,
         headers={
             # Bilet kısa ömürlü; aracı önbellekler kopya tutmasın. Herkese

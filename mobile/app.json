@@ -30,7 +30,8 @@
       "@react-native-community/datetimepicker",
       "expo-font",
       "expo-navigation-bar",
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": true

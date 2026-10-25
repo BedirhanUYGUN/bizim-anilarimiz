@@ -15,6 +15,7 @@ import type {
   MemoryComment,
   MemoryMediaInput,
   MemoryMapPoint,
+  MemoryListFilters,
   MemoryUpdate,
   NudgeResponse,
   PairInviteCreate,
@@ -33,6 +34,7 @@ import type {
 } from "../types/api";
 import { captureException, createRequestId } from "../lib/observability";
 import { getPrivateCacheEpoch } from "../lib/relationshipCache";
+import { normalizeMemoryListFilters } from "../lib/queryKeys";
 
 export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 export const DEMO_USER_ID = "demo-alice";
@@ -502,8 +504,12 @@ export const api = {
   listMemories() {
     return request<Memory[]>("/memories");
   },
-  listMemoriesPaged(limit: number, offset: number) {
-    return request<Memory[]>(`/memories?limit=${limit}&offset=${offset}`);
+  listMemoriesPaged(limit: number, offset: number, filters?: MemoryListFilters) {
+    const normalized = normalizeMemoryListFilters(filters);
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (normalized.q) params.set("q", normalized.q);
+    if (normalized.media_type) params.set("media_type", normalized.media_type);
+    return request<Memory[]>(`/memories?${params.toString()}`);
   },
   createMemory(payload: MemoryCreate) {
     return request<Memory>("/memories", {

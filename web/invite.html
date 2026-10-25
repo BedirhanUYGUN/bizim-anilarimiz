@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Birlikte devam et — Bizim Anılarımız</title>
+  <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/invite.css">
+</head>
+<body class="page-centered">
+  <main class="container container-sm">
+    <div class="card invite-card">
+      <img src="assets/logo.svg" width="48" height="48" alt="Bizim Anılarımız">
+      <h1 class="card-title">Birlikte anılar biriktirelim</h1>
+      <p id="invite-status" role="status" aria-live="polite">Davet bağlantısı kontrol ediliyor…</p>
+      <section id="invite-details" aria-label="Davet ve uygulamayı açma" hidden>
+        <p>Davet kodun</p>
+        <code id="invite-code" class="invite-code" tabindex="0" aria-label="10 karakterlik davet kodu"></code>
+        <div class="invite-actions">
+          <button id="copy-code" class="btn btn-secondary" type="button">Kodu Kopyala</button>
+          <a id="open-app" class="btn btn-primary">Uygulamayı Aç</a>
+        </div>
+        <p>Uygulama yüklü değilse daveti gönderen kişiden kurulum bağlantısını al. Kodu saklayıp kurulumdan sonra eşleşme ekranına elle de girebilirsin.</p>
+        <p>Bağlantı otomatik eşleştirme yapmaz. Sunucu kodun süresini ve hangi hesapla kullanılabileceğini kabul sırasında kontrol eder. Eski kişisel anılarının paylaşım seçimi korunur.</p>
+        <p id="test-build-note" hidden>Bu davet ayrı Android Test uygulaması içindir. Açma düğmesi indirme başlatmaz; Test uygulaması yüklü olmalı.</p>
+      </section>
+      <noscript><p>Bağlantıdaki daveti göstermek için JavaScript gerekir. Gönderenden 10 karakterlik kodu isteyip uygulamaya elle girebilirsin.</p></noscript>
+      <p class="invite-footer"><a href="privacy.html">Gizlilik</a> · <a href="index.html">Bizim Anılarımız</a></p>
+    </div>
+  </main>
+  <script type="module" src="js/invite.js"></script>
+</body>
+</html>

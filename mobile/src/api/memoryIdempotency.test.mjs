@@ -23,8 +23,13 @@ function setup(options = {}) {
   const module = { exports: {} };
   const calls = [];
   const requests = [];
+  const keysModule = { exports: {} };
+  vm.runInThisContext(`(function(require,module,exports){${transpile("../lib/queryKeys.ts")}\n})`)(
+    () => ({}), keysModule, keysModule.exports,
+  );
   const requireLocal = (specifier) => specifier.endsWith("/relationshipCache") ? cache
-    : { captureException: () => {}, createRequestId: () => "request-test" };
+    : specifier.endsWith("/queryKeys") ? keysModule.exports
+      : { captureException: () => {}, createRequestId: () => "request-test" };
   const fetchLocal = async (url, init) => {
     calls.push({ url, payload: init.body ? JSON.parse(init.body) : undefined });
     requests.push({ url, init });
@@ -60,6 +65,24 @@ test("existing callers without an operation ID keep the previous body contract",
   await api.addMemoryMedia("memory-1", []);
   assert.deepEqual(calls[0].payload, { text: "old caller" });
   assert.deepEqual(calls[1].payload, { media: [] });
+});
+
+test("archive search sends bounded paging and literal Turkish text/media filters", async () => {
+  const { api, calls } = setup();
+  await api.listMemoriesPaged(20, 40, { q: "  İyi %_\\ anı  ", media_type: "photo" });
+  const url = new URL(calls[0].url);
+  assert.equal(url.searchParams.get("limit"), "20");
+  assert.equal(url.searchParams.get("offset"), "40");
+  assert.equal(url.searchParams.get("q"), "İyi %_\\ anı");
+  assert.equal(url.searchParams.get("media_type"), "photo");
+});
+
+test("unfiltered archive paging keeps the original URL and omits an empty query", async () => {
+  const { api, calls } = setup();
+  await api.listMemoriesPaged(20, 0);
+  await api.listMemoriesPaged(20, 0, { q: "   " });
+  assert.equal(calls[0].url, "https://unit.test/memories?limit=20&offset=0");
+  assert.equal(calls[1].url, calls[0].url);
 });
 
 for (const boundary of ["session", "relationship"]) {

@@ -397,6 +397,26 @@ def test_restore_keeps_pre_archive_private_history_and_attaches_only_archive_per
         assert private[owner]["id"] not in {row["id"] for row in store.list_memories(partner, 20, 0)}
 
 
+@pytest.mark.parametrize("client_clock_offset", [-300, 300])
+def test_archive_privacy_boundary_uses_database_creation_clock(store, monkeypatch, client_clock_offset: int) -> None:
+    from psycopg import sql
+
+    alice, bob = _make_user(store, "alice"), _make_user(store, "bob")
+    private = store.create_memory(alice, {"text": "before archive, stays private"})
+    couple_id = _pair(store, alice, bob)
+    shifted_client_time = utcnow() + timedelta(seconds=client_clock_offset)
+    monkeypatch.setattr("app.services.db_store.utcnow", lambda: shifted_client_time)
+    database_before = store.db.fetch_value(sql.SQL("select clock_timestamp()"))
+    store.update_couple(alice, {"status": "archived"})
+    database_after = store.db.fetch_value(sql.SQL("select clock_timestamp()"))
+    memberships = store._archived_couple_members(couple_id)
+    assert all(database_before <= row["left_at"] <= database_after for row in memberships)
+    during = store.create_memory(alice, {"text": "created during archive"})
+    store.restore_couple(bob)
+    assert store.get_memory(alice, private["id"])["couple_id"] is None
+    assert store.get_memory(bob, during["id"])["couple_id"] == couple_id
+
+
 def test_couple_relationship_dates(store) -> None:
     alice = _make_user(store, "alice")
     bob = _make_user(store, "bob")
