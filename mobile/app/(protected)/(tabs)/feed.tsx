@@ -422,7 +422,7 @@ export default function FeedScreen() {
         showsVerticalScrollIndicator={false}
         onEndReached={handleEndReached}
         onEndReachedThreshold={0.4}
-        removeClippedSubviews
+        removeClippedSubviews={false}
         maxToRenderPerBatch={10}
         windowSize={7}
         initialNumToRender={8}
