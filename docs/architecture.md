@@ -1,180 +1,54 @@
-# Architecture Notes
+# Mimari
 
-## Backend
+## Çalışan yığın
 
-FastAPI katmani, mobil istemci ile Supabase arasinda bir BFF gibi davranir. Bu teslimatta ana veri katmani `SupabaseStore` ile gercek `Auth`, `PostgREST` ve `Storage` endpointlerine baglanir. `InMemoryStore` yalnizca development fallback ve test amaciyla korunur.
+FastAPI, mobil istemciye BFF olarak hizmet verir. `DatabaseStore`, PostgreSQL 17'ye `psycopg` bağlantı havuzuyla erişir. Auth, imzalı disk deposu ve scheduler kendi kodumuzdadır; Supabase ve Render çalışma bağımlılığı değildir. Geçiş kararı: [ADR-003](adr/ADR-003-self-hosted-stack.md).
 
-Observability katmani request basina `X-Request-ID` uretir veya istemciden gelen degeri tasir. Bu id response header'ina geri yazilir, backend log extra alanlarina eklenir ve mobile API hatalarinda `ApiError.requestId` olarak saklanir. Store implementasyonlarindaki public method'lar `trace_public_methods` ile sarilir; HTTPException ve beklenmeyen exception'lar merkezi olarak operation/duration/request_id bilgisiyle loglanir.
+Üretim verisi Docker'ın `darling_pgdata` ve `darling_storage` volume'lerinde tutulur. API yalnız ortak Caddy üzerinden HTTPS ile açılır; PostgreSQL dışarıya port açmaz. Web `web/` dizininden Cloudflare Pages ile yayımlanır. E-posta Resend'e, etkin push gönderimi Expo Push'a gider.
 
-Mobile ve web client hatalari backend'deki `POST /client-errors` endpoint'ine raporlanabilir. Mobile tarafinda `captureException` global JS handler, React Query cache handler'lari ve API request wrapper'i tarafindan kullanilir.
+## Kimlik ve yetki
 
-Gercek ortama geciste asagidaki sira izlenmelidir:
+`POST /auth/register` ve `POST /auth/login` kendi access/refresh oturumumuzu üretir. Access token HS256 JWT'dir; refresh token veritabanında özeti saklanarak döndürülür. Parolalar bcrypt ile özetlenir. `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email` ve `/auth/change-password` aynı API'nin parçalarıdır. E-posta doğrulamasının zorunluluğunu sunucu ayarı belirler.
 
-1. Supabase migration'larini uygula.
-2. Backend'e `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` ve `SUPABASE_SECRET_KEY` ver (legacy `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` isimleri de desteklenir; yeni isimler doluysa onlar kazanir). `SUPABASE_JWT_SECRET` sadece legacy HS256 imzali projeler icin gereklidir — yeni projelerde token dogrulamasi JWKS (ES256) ile yapilir.
-3. Mobil istemciye `EXPO_PUBLIC_SUPABASE_URL` ve `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` ver.
-4. Mobil istemciden gercek access token gonder.
-5. `AUTH_DEV_FALLBACK_ENABLED=false` yaparak demo fallback'i kapat.
-6. Upload ve push katmanini production provider ile sertlestir.
+Mobil oturumu mevcut şifreli saklama soyutlaması korur. Aktif kullanıcı/çift kapsamı değişince özel query cache, taslak ve widget nesilleri kapanır. Auth yanıtı daha yeni bir hesap veya kurtarma akışını ezemez. Dev fallback üretimde kapalıdır; üretimde geçerli Bearer oturumu gerekir.
 
-### Timezone & Date Comparisons
+Veritabanına yalnız backend bağlanır. Yetki kararları store katmanında kullanıcı/aktif çift kapsamıyla uygulanır. Başka kullanıcının solo anıları çift üyeliğiyle açılmaz. Yeni sorgu bu filtreleri atlayamaz; Supabase RLS veya `auth.uid()` kullanılmaz.
 
-Tüm `target_date`, `event_date`, `happened_at`, `open_at` karşılaştırmaları **UTC esaslı** yapılır. Mobile cihazın local timezone'u UI display için kullanılır ama backend kararları (geçmiş/gelecek kontrolü, dashboard countdown, anniversary recurrence) UTC tabanlıdır. Türkiye'de (UTC+3) gece-yarısı geçişinde ±1 günlük drift olasıdır. İleride couple başına timezone alanı eklenirse buradan migrate edilebilir.
+## Şema, dosyalar ve işler
 
-## Supabase
+Güncel şema `backend/db/migrations/` altındadır. `scripts/migrate.py` uygulanmış dosyaların checksum'ını kontrol eder; yeni değişiklik yeni dosya olur. `supabase/migrations/` uygulanmayan tarihçedir. `0003` anı yazma işlem kimliklerini, `0004` arama/sıralama indekslerini ve `pg_trgm` uzantısını ekler.
 
-SQL migration iki hedefe gore yazildi:
+Dosyalar `STORAGE_ROOT` altında bucket/kapsam/yol düzeninde saklanır. Backend süreli, işleme ve yola bağlı HMAC bileti üretir. Özel medya için imzalı erişim gerekir; avatarların herkese açık okuma sözleşmesi korunur. GET indirme `FileResponse` ve byte-range kullanır; HEAD desteklenmez. Upload gövdesi hâlen RAM'de tamponlanır.
 
-- cift bazli veri izolasyonu
-- ileride yeni ozellik eklerken tablo kirmadan ilerleme
+Scheduler container'ı `backend/scripts/scheduler.py` ile iç uçları tetikler; pg_cron/pg_net yoktur. Bildirim dağıtımı, kapsül açma, nostalji, yetim dosya, davet ve token temizliği buradadır. İşler `INTERNAL_JOB_TOKEN` ile korunur.
 
-Storage bucket mantigi:
+## Başlıca mobil yüzeyler
 
-- `memories/{couple_id}/{filename}`
-- `avatars/{profile_id}/{filename}`
-- `capsules/{couple_id}/{filename}`
-- `bucket-proofs/{couple_id}/{filename}`
+| Yüzey | Kaynak / API |
+|---|---|
+| Hesap | `mobile/app/(auth)/`; `/auth/*` |
+| Davet / geri yükleme | `mobile/app/(protected)/pairing.tsx`; `/pair-invites*`, `/couple*` |
+| Anı oluşturma / detay | `mobile/app/(protected)/create-memory.tsx`, `memory-detail.tsx`; `/uploads/presign`, `/memories*` |
+| Akış / harita | `mobile/app/(protected)/(tabs)/feed.tsx`, `map.tsx`; `/memories`, `/memories/map` |
+| Hedefler / dashboard | `mobile/app/(protected)/(tabs)/bucket.tsx`, `dashboard.tsx`; `/bucket-list*`, `/dashboard`, `/nudges/think-of-you` |
+| Özel gün / kapsül / profil | `mobile/app/(protected)/special-dates.tsx`, `capsules.tsx`, `profile.tsx`; `/special-dates*`, `/future-capsules*`, `/me`, `/devices*` |
 
-## Mobile
+Bunlar route aileleridir; tüm HTTP yöntemlerinin listesi değildir. Alanlar ve gerçek HTTP yolları için Pydantic/route kaynakları ve [API sözleşmesi](api-surface.md) esas alınır.
 
-Mobil istemci Expo Router ile sekillendirildi. Ilk ekran akisi:
+## Akıcılık ve geri kazanım
 
-1. auth: email + sifre ile kayit/giris
-2. email dogrulama: HTTPS web callback (`/auth-confirm`)
-3. tab navigation: feed, map, bucket, dashboard
-4. kullanici isterse daha sonra partner daveti olusturma veya redeem
+Anı listesi 20 kayıt/sayfa, sunucuda metin/medya filtresi ve 300 ms arama beklemesi kullanır. Harita GPS yanıtını beklemez. Create/append aynı işlem kimliğini ve değişmez gövdeyi tekrar ederek kayıp yanıt sonrası çift kayıt riskini önler. Şifreli iki journal slotu ve uygulamaya özel medya dosyaları süreç kapanınca taslağı kurtarır.
 
-Bu repo, native widget kodunu dahil etmez. Widget veri kontratlari backend ve dashboard modelinde hazirlandi.
+HTTPS davet kodu fragmentte taşınır; web otomatik eşleştirme yapmaz. Mobil giriş/kayıttan sonra niyeti korur, açık kabulü bekler. Yerel fikirler ek API/katalog servisi kullanmaz. Android widget açık tercih sonrası kısa ömürlü yerel snapshot ile çizilir; arka planda ağ kullanmaz. [Akış ayrıntıları ve sınırları](flow-reliability.md).
 
----
+## Zaman ve gözlemlenebilirlik
 
-## Ekran — Endpoint Eslesmesi
+Kapsül açılış günü, oluşturanın profil saat diliminde gece yarısı olarak UTC'ye çevrilir; geçersiz/boş saat diliminde Europe/Istanbul kullanılır. Diğer tarih kararları ilgili store/sözleşmeye göre değerlendirilir; bütün tarih alanlarının aynı saat dilimi kuralına uyduğu varsayılmaz. Widget snapshot saat dilimiyle takvim farkı hesaplar.
 
-| Ekran | Dosya | Kullandigi Endpoint'ler |
-|-------|-------|------------------------|
-| Auth (email + sifre) | `mobile/app/auth.tsx` | Supabase Auth (dogrudan), `POST /auth/session/supabase` |
-| Index (gate) | `mobile/app/index.tsx` | — (yonlendirme) |
-| Pairing | `mobile/app/pairing.tsx` | `GET /couple`, `POST /pair-invites`, `POST /pair-invites/redeem` |
-| Ani Olusturma | `mobile/app/create-memory.tsx` | `POST /memories` |
-| Feed | `mobile/app/(tabs)/feed.tsx` | `GET /memories` |
-| Map | `mobile/app/(tabs)/map.tsx` | `GET /memories/map` (henuz baglanmadi) |
-| Bucket List | `mobile/app/(tabs)/bucket.tsx` | `GET /bucket-list` |
-| Dashboard | `mobile/app/(tabs)/dashboard.tsx` | `GET /dashboard` |
+`X-Request-ID` backend logları ve istemci `ApiError.requestId` alanını bağlar. Store işlemleri merkezi tracing ile, mobil/web hataları `/client-errors` ile raporlanabilir. Bu altyapı dışarıdan uptime/kapasite alarmı veya otomatik offsite yedek doğrulaması yapıldığı anlamına gelmez.
 
-### Henuz mobil ekrani olmayan endpoint'ler
+## Test ve işletim
 
-- `POST /uploads/presign` — medya upload UI yok
-- `PATCH /me` — profil duzenleme ekrani yok
-- `POST /devices` — otomatik device token kaydi yok
-- `PATCH /couple` — cift bilgisi duzenleme yok
-- `POST /memories/{id}/comments` — yorum ekleme UI yok
-- `POST /bucket-list` — olusturma formu yok
-- `PATCH /bucket-list/{id}` — duzenleme yok
-- `POST /bucket-list/{id}/complete` — tamamlama yok
-- `POST /special-dates` — ozel gun ekleme yok
-- `GET /special-dates` — liste ekrani yok
-- `POST /future-capsules` — kapsul olusturma yok
-- `GET /future-capsules` — kapsul listesi yok
-- `GET /future-capsules/{id}/unlock` — kapsul acma yok
-- `POST /nudges/think-of-you` — nudge butonu yok
+Gerçek PostgreSQL testleri, store paritesi, mobil/web testleri, lint/typecheck ve Android/iOS bundle export CI'da çalışır. Bundle export, fiziksel cihaz veya iOS native testinin yerine geçmez. Main push'u başarılı CI sonrası VPS yayını tetikler. Deploy öncesi DB yedeği vardır; düzenli DB+medya/offsite yedek ve geri yükleme izleme ayrıca doğrulanmalıdır.
 
----
-
-## Kritik Veri Akislari
-
-### Auth Akisi
-
-```
-Kullanici email + sifre ile kayit olur
-  → Supabase Auth: signUp({ email, password, emailRedirectTo: /auth-confirm })
-  → Supabase dogrulama email'i gonderir
-  → Kullanici HTTPS dogrulama linkine tiklar
-  → Web /auth-confirm callback'i Supabase session'i dogrular ve kullaniciyi tekrar girise yonlendirir
-  → Kullanici email + sifre ile giris yapar
-  → Supabase Auth: signInWithPassword(email, password)
-  → Supabase Session dondurulur (access_token)
-  → Mobile: api.setAccessToken(token)
-  → Mobile: POST /auth/session/supabase { access_token }
-  → Backend: token yerel olarak dogrulanir
-     - ES256 (yeni projeler): {SUPABASE_URL}/auth/v1/.well-known/jwks.json uzerinden
-       public key cekilir (cache'li), imza + aud + iss + exp kontrol edilir
-     - HS256 (legacy projeler): SUPABASE_JWT_SECRET ile ayni kontroller
-  → Backend: profiles tablosunda upsert
-  → Mobile: Pairing ekranina yonlendirilir
-```
-
-### Sifre Sifirlama Akisi
-
-```
-Kullanici "Sifremi unuttum" ekraninda email girer
-  → Supabase Auth: resetPasswordForEmail(email, redirectTo: /reset-password)
-  → Supabase sifre sifirlama email'i gonderir
-  → Kullanici HTTPS linkine tiklar
-  → Web /reset-password callback'i token'i dogrular
-  → Kullanici yeni sifreyi web formunda belirler
-  → Web session'i kapatir ve uygulamayi acma linki gosterir
-  → Kullanici uygulamada yeni sifresiyle giris yapar
-```
-
-### Cift Eslesme Akisi
-
-```
-Alice:
-  Uygulamaya girer ve isterse once solo anilar hazirlar
-  POST /pair-invites → 6 haneli kod uretilir (48 saat TTL)
-  → Kodu Bob'a gonderir
-
-Bob:
-  POST /pair-invites/redeem { code }
-  → Kod dogrulanir (suresi, kullanilmis mi, kendi kodu mu)
-  → couples tablosuna yeni kayit (status: active)
-  → couple_members tablosuna Alice + Bob eklenir
-  → Alice'in solo anilari yeni couple_id'ye baglanir
-  → pair_invites tablosunda accepted_by guncellenir
-  → Couple nesnesi dondurulur
-```
-
-### Ani Olusturma Akisi (Faz 2 hedefi)
-
-```
-Kullanici medya secer (henuz yok)
-  → POST /uploads/presign { file_name, content_type, folder }
-  → Backend: Supabase Storage signed URL olusturur
-     - solo kullanicida path: memories/{user_id}/...
-     - eslesmis kullanicida path: memories/{couple_id}/...
-  → Mobile: Dosyayi signed URL'e PUT ile yukler
-  → Mobile: POST /memories { text, happened_at, lat, lon, media: [{ storage_path, media_type }] }
-  → Backend: memories tablosuna kayit + memory_media tablosuna medya kayitlari
-     - eslesme yoksa couple_id null, owner_profile_id kullanici
-     - eslesme varsa couple_id aktif cift
-  → Feed'de gosterilir
-```
-
-### Push Notification Akisi (Planlanmis)
-
-```
-Tetikleyici olay olusur (nostalji, nudge, kapsul)
-  → notifications_log tablosuna kayit yazilir
-  → Push service: device_tokens tablosindan alicinin token'i cekilir
-  → Push provider'a (FCM/Expo Push) gonderilir
-  → delivered_at guncellenir
-```
-
----
-
-## Store Protocol Zinciri
-
-Yeni bir veri operasyonu eklendiginde su zincir TAMAMI guncellenmelidir:
-
-```
-StoreProtocol (method signature)
-  → InMemoryStore (implementation)
-  → SupabaseStore (implementation)
-  → Pydantic schema (request/response)
-  → Route handler
-  → mobile/src/types/api.ts
-  → mobile/src/api/client.ts
-  → Ilgili mobile ekran
-```
-
-Bu zincirde bir halka atlanirsa tutarsizlik olusur.
+[Güncel yayın/kalan kontroller](release-readiness.md), [VPS runbook](runbooks/self-host-vps.md).

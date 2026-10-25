@@ -28,7 +28,7 @@
       <article class="legal">
 
         <h1>Gizlilik Politikası</h1>
-        <span class="legal-updated">Son güncelleme: 9 Haziran 2026</span>
+        <span class="legal-updated">Son güncelleme: 25 Ekim 2026</span>
 
         <!-- 1 -->
         <h2>1. Giriş ve Kapsam</h2>
@@ -64,7 +64,7 @@
 
         <p><strong>Hesap ve kimlik doğrulama verileri</strong></p>
         <ul>
-          <li>E-posta adresi (Supabase Auth aracılığıyla e-posta OTP ile oturum açma)</li>
+          <li>E-posta adresi ve parola özeti (kendi API'miz üzerinden hesap oluşturma ve oturum açma; parolalar bcrypt ile özetlenir)</li>
         </ul>
 
         <p><strong>Profil verileri</strong></p>
@@ -91,7 +91,7 @@
         <p><strong>Anı içerikleri</strong></p>
         <ul>
           <li>Metin notları</li>
-          <li>Fotoğraflar ve videolar (Supabase Storage üzerinde saklanır)</li>
+          <li>Fotoğraflar ve videolar (kendi VPS'imizin dosya deposunda saklanır)</li>
           <li>Anının gerçekleştiği tarih ve saat</li>
           <li>Konum verileri: enlem ve boylam — yalnızca harita anısı oluşturulduğunda ve kullanıcı izin verdiğinde</li>
           <li>Anıya eklenen yorumlar</li>
@@ -108,7 +108,7 @@
         <p><strong>Teknik ve günlük verileri</strong></p>
         <ul>
           <li>API isteklerine ilişkin sunucu günlükleri (IP adresi, istek zamanı, HTTP durum kodu gibi teknik bilgiler)</li>
-          <li>Supabase altyapısı tarafından otomatik olarak işlenen oturum ve bağlantı verileri</li>
+          <li>Kendi API'miz tarafından işlenen oturum, token yenileme ve bağlantı verileri</li>
         </ul>
 
         <!-- 4 -->
@@ -140,28 +140,38 @@
 
         <p><strong>Eşleştiğiniz partner ile paylaşım</strong></p>
         <p>
-          Uygulamanın tasarımı gereği oluşturduğunuz anılar, bucket list kalemleri,
-          zaman kapsülleri ve özel günler yalnızca çiftinizi oluşturan diğer kullanıcıyla
-          paylaşılır. Bu paylaşım veritabanı düzeyinde Row Level Security (RLS) politikalarıyla
-          sınırlandırılmıştır; yalnızca aynı çifte ait kullanıcılar içeriklere erişebilir.
+          Aktif çift alanına dahil ettiğiniz anılar, bucket list kalemleri,
+          zaman kapsülleri ve özel günler eşleştiğiniz kullanıcıyla paylaşılır.
+          Eşleşme öncesi kişisel içeriklerin ortak alana aktarımı ilgili eşleştirme
+          veya geri yükleme akışında açıklanır. Erişim, kendi backend'imizdeki
+          kullanıcı ve çift kapsamı kontrolleriyle sınırlandırılır.
         </p>
 
-        <p><strong>Supabase altyapısı</strong></p>
+        <p><strong>Sunucu ve dosya altyapısı</strong></p>
         <p>
-          Verileriniz, <a href="https://supabase.com" target="_blank" rel="noopener">Supabase</a>
-          tarafından sağlanan PostgreSQL veritabanı ve dosya depolama altyapısında işlenmektedir.
-          Supabase'in veri merkezleri Avrupa Birliği veya Amerika Birleşik Devletleri'nde
-          konumlandırılmış olabilir; bu nedenle verileriniz Türkiye dışına aktarılabilir
-          (<strong>yurt dışı veri aktarımı</strong>). Supabase'in gizlilik taahhütleri için
-          <a href="https://supabase.com/privacy" target="_blank" rel="noopener">supabase.com/privacy</a>
-          adresine başvurabilirsiniz.
+          Hesap ve uygulama verileri, kendi yönettiğimiz VPS üzerindeki PostgreSQL
+          veritabanında; fotoğraf ve videolar aynı sunucunun dosya deposunda işlenir.
+          Mobil uygulama bu verilere kendi API'miz üzerinden erişir. Özel dosyalar
+          için süreli, imzalı erişim bağlantıları kullanılır. Supabase ve Render
+          uygulamanın güncel veri, kimlik doğrulama veya dosya depolama altyapısı değildir.
+        </p>
+        <p><strong>İşlemsel e-posta, web ve harita hizmetleri</strong></p>
+        <p>
+          Hesap doğrulama ve parola sıfırlama e-postaları için alıcı adresi ve ilgili
+          e-posta içeriği Resend'e iletilir. Web sitesi Cloudflare Pages üzerinde
+          sunulur; sayfalardaki yazı tipleri Google Fonts'tan yüklenebilir.
+          Mobil harita ekranları cihaz platformunun harita hizmetlerini kullanır;
+          Android'de Google Maps yapılandırılmıştır. Bu hizmetler, ilgili isteklerde
+          bağlantı ve harita görüntüleme için gereken teknik verileri işleyebilir.
+          Kullanılan sağlayıcıların altyapılarına bağlı olarak yurt dışına veri aktarımı olabilir.
         </p>
 
         <p><strong>Expo push bildirimleri</strong></p>
         <p>
-          Cihazınıza push bildirimi gönderilebilmesi için cihaz token'ınız
+          Push bildirimleri etkin bir uygulama sürümünde cihaz izni verildiğinde,
+          bildirim gönderilebilmesi için cihaz token'ı ve bildirim içeriği
           <a href="https://expo.dev" target="_blank" rel="noopener">Expo</a>'nun bildirim
-          altyapısına aktarılmaktadır. Expo'nun gizlilik politikası için
+          altyapısına iletilir. Expo'nun gizlilik politikası için
           <a href="https://expo.dev/privacy" target="_blank" rel="noopener">expo.dev/privacy</a>
           adresine başvurabilirsiniz.
         </p>
@@ -186,17 +196,18 @@
           makul süre içinde silinir veya anonimleştirilir.
         </p>
         <p>
-          Sunucu günlükleri teknik ve güvenlik amaçlarıyla sınırlı bir süre
-          (genellikle 30–90 gün) saklandıktan sonra otomatik olarak temizlenir.
+          Sunucu günlükleri teknik işletim, hata tespiti ve güvenlik amaçlarıyla
+          işlenir. Günlük ve yedeklerin saklama ve silinmesine ilişkin bilgi için
+          yukarıdaki iletişim adresinden başvurabilirsiniz.
         </p>
 
         <!-- 8 -->
         <h2>8. Veri Güvenliği</h2>
         <ul>
-          <li>Tüm veri iletişimi HTTPS/TLS şifreli kanallar üzerinden gerçekleştirilir.</li>
-          <li>Veritabanı erişimi, Supabase Row Level Security (RLS) politikalarıyla korunmaktadır; her kullanıcı yalnızca kendi çiftine ait verilere erişebilir.</li>
-          <li>Kimlik doğrulama, tek kullanımlık e-posta OTP yöntemiyle yapılmaktadır; şifre veritabanında saklanmamaktadır.</li>
-          <li>Cihaz push token'ları yalnızca bildirim gönderimi amacıyla kullanılır ve başka amaçlarla işlenmez.</li>
+          <li>Uygulama ve web sitesinin internete açık API ve dosya iletişimi HTTPS/TLS üzerinden gerçekleştirilir.</li>
+          <li>Veritabanına yalnızca kendi backend'imiz bağlanır; kullanıcı ve aktif çift kapsamı kontrolleri uygulama katmanında yapılır.</li>
+          <li>Kimlik doğrulama e-posta ve parola ile yapılır. Parolalar düz metin olarak saklanmaz; bcrypt özeti tutulur. Oturum için kendi JWT ve yenilenen refresh token akışımız kullanılır.</li>
+          <li>Cihaz push token'ları bildirim gönderimi ve eski altyapıdan taşınmış hesaplarda daha önce kayıtlı cihazın sahipliğini doğrulama amacıyla kullanılabilir.</li>
         </ul>
         <p>
           Hiçbir sistemin tam anlamıyla güvenli olmadığını kabul ediyoruz.
@@ -251,11 +262,19 @@
         </p>
         <ul>
           <li>
-            <strong>Supabase</strong> — Veritabanı, kimlik doğrulama ve dosya depolama.
-            <a href="https://supabase.com/privacy" target="_blank" rel="noopener">Gizlilik politikası →</a>
+            <strong>Cloudflare</strong> — Statik web sitesi sunumu.
+            <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener">Gizlilik politikası →</a>
           </li>
           <li>
-            <strong>Expo</strong> — Mobil uygulama altyapısı ve push bildirim servisi.
+            <strong>Resend</strong> — Hesap doğrulama ve parola sıfırlama e-postaları.
+            <a href="https://resend.com/legal/privacy-policy" target="_blank" rel="noopener">Gizlilik politikası →</a>
+          </li>
+          <li>
+            <strong>Google</strong> — Android harita hizmeti ve web sayfalarında kullanılan Google Fonts.
+            <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Gizlilik politikası →</a>
+          </li>
+          <li>
+            <strong>Expo</strong> — Mobil uygulama altyapısı ve etkin sürümlerde push bildirim servisi.
             <a href="https://expo.dev/privacy" target="_blank" rel="noopener">Gizlilik politikası →</a>
           </li>
         </ul>
@@ -272,8 +291,10 @@
         </p>
         <p>
           Bu web sitesi (<a href="https://bizimanilarimiz.example.com">bizimanilarimiz.example.com</a>)
-          yalnızca temel işlevsellik için gerekli oturum verilerini (Supabase Auth callback akışı)
-          geçici olarak işleyebilir; kalıcı izleme veya reklam çerezi kullanılmamaktadır.
+          davet, e-posta doğrulama ve parola sıfırlama bağlantılarını ilgili işlem için
+          geçici olarak işler. Bu sayfalar kendi API'mizle çalışır; Supabase Auth
+          oturumu kullanılmaz. Site sunumu ve dışarıdan yüklenen yazı tipleri için
+          yukarıda belirtilen hizmetler teknik bağlantı verilerini işleyebilir.
         </p>
 
         <!-- 13 -->

@@ -1,204 +1,97 @@
-<p align="center">
-  <img src="docs/assets/logo-placeholder.png" alt="Bizim Anılarımız" width="120" />
-</p>
-
+<p align="center"><img src="docs/assets/logo-placeholder.png" alt="Bizim Anılarımız" width="120" /></p>
 <h1 align="center">Bizim Anılarımız</h1>
+<p align="center"><strong>Sadece ikinize ait bir dijital dünya.</strong><br />Anılarınızı biriktirin, birlikte keşfedin.</p>
 
-<p align="center">
-  <strong>Sadece ikinize ait bir dijital dünya.</strong><br />
-  Anılarınızı biriktirin, birlikte keşfedin, hiçbir anı kaybolmasın.
-</p>
+## Uygulama
 
-<p align="center">
-  <img src="https://img.shields.io/badge/React_Native-0.79-61DAFB?logo=react&logoColor=white" alt="React Native" />
-  <img src="https://img.shields.io/badge/Expo-53-000020?logo=expo&logoColor=white" alt="Expo" />
-  <img src="https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
-  <img src="https://img.shields.io/badge/Supabase-PostgreSQL-3FCF8E?logo=supabase&logoColor=white" alt="Supabase" />
-</p>
+Çiftlere özel fotoğraf, video ve not zaman tüneli; anı haritası, bucket list, zaman kapsülleri, özel günler ve ilişki sayacı. Eşleşmeden önce kendi anılarınızı hazırlayabilir, partnerinizi 10 karakterli kod veya paylaşılabilir bağlantıyla davet edebilirsiniz. 26 yerel etkinlik fikri mevcut hedef formunu doldurur; kayıt için açık onay gerekir. Android geri sayım widget'ı isteğe bağlıdır.
 
----
+Bildirim altyapısı ve kategori tercihleri vardır; gerçek teslimat uygun build, sağlayıcı ayarları ve cihaz iznine bağlıdır. Mevcut yerel Android test APK'sında push kapalıdır.
 
-## Ne Bu?
+## Güncel altyapı
 
-**Bizim Anılarımız**, çiftlerin birlikte yaşadıkları anıları tek bir yerde toplaması, paylaşması ve birbirlerine küçük sürprizler bırakması için tasarlanmış bir mobil uygulamadır.
+Expo 54 / React Native 0.81 mobil istemci yalnız kendi FastAPI BFF API'mizle konuşur. Backend, VPS'teki PostgreSQL 17'ye `psycopg` ile bağlanır; JWT/yenilenen refresh token, imzalı disk deposu ve scheduler kendi kodumuzdadır. Yetki kontrolleri backend store katmanında kullanıcı/çift kapsamıyla uygulanır.
 
-Sosyal medya herkes için. Bu uygulama sadece ikiniz için.
+**Supabase ve Render çalışma bağımlılığı değildir.** `supabase/` eski şemanın dondurulmuş tarihçesidir; güncel migration'lar `backend/db/migrations/` altındadır. Eski bulut kaynaklarının abonelik/silme durumu ayrıca doğrulanmalıdır.
 
----
+| Katman | Hizmet |
+|---|---|
+| API, veritabanı, medya, scheduler | Kendi VPS'imiz, Docker; TLS için paylaşılan Caddy |
+| Web, hesap bağlantıları ve davet açılışı | `web/`, Cloudflare Pages |
+| İşlemsel e-posta | Resend |
+| Mobil push | Expo Push; Android/iOS sağlayıcı kimlik bilgileri gerekir |
 
-## Ne Yapabilirsiniz?
+API: [api.bizimanilarimiz.example.com](https://api.bizimanilarimiz.example.com). Web: [bizimanilarimiz.example.com](https://bizimanilarimiz.example.com).
 
-### Anı Zaman Tüneli
+## Yerel kurulum
 
-Birlikte yaşadığınız anları fotoğraf, video ve notlarla kaydedin. Her şey kronolojik bir zaman tünelinde toplanır — ilk kahvenizden bugüne kadar. Anılarınıza yorum bırakabilir, o güne dair hissettiklerinizi ekleyebilirsiniz.
-
-### Anı Haritası
-
-Tüm anılarınız harita üzerinde pinlerle görünür. Hangi şehirde ne yaşadığınızı, nerede kahvaltı ettiğinizi, tatilde hangi köşeleri keşfettiğinizi bir bakışta görün.
-
-### Bucket List
-
-Birlikte yapmak istediğiniz her şeyi listeleyin. Gidilecek yerler, deneyimler, hayaller... Bir hedefi tamamladığınızda fotoğraflı kanıtla işaretleyin — bucket list böylece aynı zamanda bir anı defterine dönüşür.
-
-### Zaman Kapsülü
-
-Geleceğe mesaj bırakın. Belirlediğiniz tarihe kadar kilitli kalır, kimse açamaz. Yıl dönümünüze, doğum gününe veya rastgele bir güne sürpriz mesajlar saklayın.
-
-### Özel Günler ve Geri Sayım
-
-Yıl dönümü, ilk öpücük, tanışma günü... Önemli tarihlerinizi ekleyin ve her birine geri sayım yapın. Dashboard'da en yaklaşan özel günleriniz her zaman görünür.
-
-### İlişki Sayacı
-
-Birlikte kaç gün, kaç saat, kaç yıl geçirdiğinizi anlık olarak görün. Küçük ama gülümseten bir detay.
-
-### "Seni Düşünüyorum"
-
-Tek dokunuşla partnerinize bir bildirim gönderin. Mesaj yok, açıklama yok — sadece _"Seni düşünüyorum"_. Bazen bu kadarı yeter.
-
-### Nostalji Bildirimleri
-
-Bir yıl önce bugün ne yaşamıştınız? Uygulama bunu hatırlar ve size bildirim olarak gönderir.
-
----
-
-## Nasıl Çalışır?
-
-1. **Hesap oluşturun** — Email adresiniz ve şifrenizle kayıt olun
-2. **Emailinizi doğrulayın** — Gelen doğrulama bağlantısına tıklayın, ardından uygulamada giriş yapın
-3. **Eşleşin** — 6 haneli bir davet kodu oluşturun, partneriniz bu kodu girerek eşleşsin
-4. **Başlayın** — Artık ikinize özel alanınız hazır, anı paylaşmaya başlayabilirsiniz
-
-Tüm verileriniz çift bazlı izole edilir. Kimse sizin anılarınıza erişemez.
-
----
-
-## Kurulum
-
-### Gereksinimler
-
-- Python 3.11+
-- Node.js 18+
-- Bir [Supabase](https://supabase.com) hesabı (ücretsiz plan yeterli)
-- Mobil test için [Expo Go](https://expo.dev/go) uygulaması veya emulator
-
-### 1. Projeyi indirin
+Python 3.11+, Node.js 20 (`mobile/.nvmrc`) ve PostgreSQL 17 gerekir. Docker ile veritabanı, migration, API ve scheduler birlikte başlatılabilir. Android native build için Android SDK ve JDK 17 gerekir. Expo Go özel native widget'ı içermez; widget için standalone veya geliştirme build'i kullanın.
 
 ```bash
-git clone https://github.com/<your-username>/Darling-Memory.git
+git clone https://github.com/BedirhanUYGUN/Darling-Memory.git
 cd Darling-Memory
-```
-
-### 2. Supabase'i hazırlayın
-
-Supabase'de yeni bir proje oluşturun. SQL Editor'a gidin ve `supabase/migrations/` altındaki dosyaları sırasıyla çalıştırın:
-
-```
-01_core_schema.sql
-02_scheduled_jobs.sql
-03_storage_policies.sql
-04_pair_invites_invitee_email.sql
-05_memory_delete_policies.sql
-06_solo_memories.sql
-07_drop_daily_questions.sql
-```
-
-Dashboard'dan **Project URL**, **anon key**, **service role key** ve **JWT secret** bilgilerini alın.
-
-### 3. Ortam değişkenlerini ayarlayın
-
-```bash
 cp .env.example .env
 ```
 
-`.env` dosyasını açıp Supabase bilgilerinizi girin. Hangi değişkenin ne olduğu `.env.example` içinde açıklanmıştır.
+`.env` geliştirme şablonudur. Docker için ayrıca `POSTGRES_PASSWORD` tanımlayın; `JWT_SECRET`, `STORAGE_SIGNING_SECRET` ve `INTERNAL_JOB_TOKEN` değerlerini yerel ortama uygun doldurun. Üretim sırlarını repoya koymayın.
 
-### 4. Backend'i çalıştırın
+```bash
+docker compose up --build
+```
+
+API varsayılan olarak `http://127.0.0.1:8000`, PostgreSQL yalnız yerelde `127.0.0.1:5433` üzerinden açılır. Compose API'nin veritabanı adresini iç ağdaki `db:5432` olarak kurar.
+
+Backend'i Docker dışında çalıştırmak için PostgreSQL'i hazırlayın ve `DATABASE_URL` ortam değişkenini o sunucuya ayarlayın:
 
 ```bash
 cd backend
 python -m venv .venv
-
-# macOS / Linux
-source .venv/bin/activate
-# Windows
-.venv\Scripts\activate
-
+# macOS/Linux: source .venv/bin/activate
+# Windows PowerShell: .venv/Scripts/Activate.ps1
 pip install -e ".[dev]"
+python scripts/migrate.py --dry-run
+python scripts/migrate.py
 uvicorn app.main:app --reload
 ```
 
-Backend `http://localhost:8000` adresinde çalışacaktır.
+Migration komutu `DATABASE_URL` değerini işlem ortamından okur. `DATABASE_URL` yoksa yalnız geliştirme/test ortamında bellek içi depo kullanılabilir; bu depo kalıcı değildir. Üretimde PostgreSQL zorunludur.
 
-Fiziksel telefonla test ederken backend'i LAN üzerinden erişilebilir başlatın:
-
-```bash
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-Bilgisayarınızın yerel IP adresini bulun ve `mobile/.env` içindeki API adresini buna göre ayarlayın:
+Mobil için `mobile/.env` içinde test edilecek API adresini tanımlayın:
 
 ```env
-EXPO_PUBLIC_API_URL=http://<bilgisayar-ip-adresi>:8000
+EXPO_PUBLIC_API_URL=https://api.bizimanilarimiz.example.com
 EXPO_PUBLIC_AUTH_WEB_BASE_URL=https://bizimanilarimiz.example.com
+EXPO_PUBLIC_AUTH_DEV_FALLBACK_ENABLED=false
+EXPO_PUBLIC_PUSH_NOTIFICATIONS_ENABLED=false
 ```
 
-Örnek: bilgisayar IP'niz `192.168.1.10` ise `EXPO_PUBLIC_API_URL=http://192.168.1.10:8000` kullanın. Telefon ve bilgisayar aynı Wi-Fi ağında olmalı. `.env` değiştikten sonra Expo dev server'ı yeniden başlatın; sorun devam ederse cache temizleyin:
-
-```bash
-npx expo start -c
-```
-
-Android native build (`npx expo run:android`) kullanıyorsanız `mobile/app.json` içindeki `android.usesCleartextTraffic` ayarı HTTP geliştirme backend'i için açık olmalıdır. Bu ayar değiştikten sonra uygulamayı yeniden build edin.
-
-> **Not:** Supabase bilgileri girilmezse backend otomatik olarak geliştirme modunda (in-memory) çalışır. Supabase hesabı olmadan da deneyebilirsiniz.
-
-### 5. Mobil uygulamayı çalıştırın
+Yerel API ile fiziksel telefon testi için API'yi LAN'da dinletmek, telefonla aynı ağı kullanmak ve geliştirme build'inde HTTP erişimini açıkça yapılandırmak gerekir. Mobil `EXPO_PUBLIC_API_URL` ile backend `PUBLIC_API_BASE_URL` aynı erişilebilir API adresini hedeflemelidir; imzalı medya bağlantıları ikinci değerden üretilir. Üretim build'i HTTPS kullanır. Ortam adresi değişince yeni bundle/build üretin; önbelleğin eski adresi taşımadığını doğrulayın.
 
 ```bash
 cd mobile
-npm install
+npm ci
 npm run start
+# Native Android kurulumu/build:
+npm run android
 ```
 
-Expo Go ile QR kodu okutun veya emulator kullanın:
+## Test ve yayın
 
 ```bash
-npm run android
-npm run ios
+# backend/ içinde
+python -m ruff check .
+python -m pytest -q
+# Gerçek PostgreSQL testleri için ayrı, silinebilir test DB'si:
+# TEST_DATABASE_URL=postgresql://.../darling_test
+
+# mobile/ içinde
+npm run ci
 ```
 
-### 6. Production'a almak istiyorsanız
+GitHub Actions PostgreSQL testlerini, mobil lint/typecheck/test/export ve Docker build doğrulamasını çalıştırır. `main` push'u başarılı kontrollerden sonra VPS dağıtımını tetikler; web Cloudflare Pages Git entegrasyonuyla yayımlanır.
 
-- `.env` dosyasında `AUTH_DEV_FALLBACK_ENABLED=false` yapın
-- `.env` dosyasında güçlü bir `INTERNAL_JOB_TOKEN` tanımlayın
-- Backend'i bir platforma deploy edin (Railway, Render, Fly.io vb.)
-- `EXPO_PUBLIC_API_URL`'i production backend adresinize güncelleyin
-- Push bildirimler için APNs/FCM sertifikalarını yapılandırın
-- Zamanlanmış bildirimler için Supabase tarafında `notification_dispatch_url` ve `notification_dispatch_token` Vault secret'larını tanımlayın; migration `20_schedule_notification_dispatch.sql` bu endpoint'i `pg_cron + pg_net` ile her 5 dakikada bir tetikler
-- `eas build` ile production build alın
-
----
-
-## Teknik Genel Bakış
-
-Monorepo yapısında üç katman:
-
-- **`mobile/`** — React Native + Expo + TypeScript ile yazılmış mobil istemci
-- **`backend/`** — FastAPI (Python) ile yazılmış BFF (Backend For Frontend) katmanı — mobil ile veritabanı arasındaki köprü
-- **`supabase/`** — PostgreSQL şeması, satır seviyesinde güvenlik politikaları (RLS) ve zamanlanmış görevler
-
-Mobil uygulama Supabase ile doğrudan konuşmaz, tüm iş mantığı backend'de merkezileştirilir. Veriler çift bazlı RLS ile izole edilir — bir çift yalnızca kendi verisini görebilir.
-
----
+25 Ekim 2026 teslimatı, kalan cihaz/yayın kontrolleri ve eski servis temizliği: [Güncel durum ve kalan işler](docs/release-readiness.md). Teknik ayrıntılar: [Akış güvenilirliği](docs/flow-reliability.md), [mimari](docs/architecture.md), [proje haritası](docs/project-map.md), [VPS runbook](docs/runbooks/self-host-vps.md).
 
 ## Lisans
 
-Bu proje [Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/) lisansı ile lisanslanmıştır.
-
-Kısaca:
-- **Kullanabilirsiniz** — kopyalayabilir, dağıtabilir, değiştirebilirsiniz
-- **Atıf verin** — orijinal projeye referans verin
-- **Ticari kullanım yasaktır** — bu projeyi ticari amaçla kullanamazsınız
-
-Detaylar için [LICENSE](LICENSE) dosyasına bakın.
+[Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/): atıfla kullanabilir, kopyalayabilir, dağıtabilir ve değiştirebilirsiniz; ticari kullanım yasaktır. Ayrıntılar: [LICENSE](LICENSE).
