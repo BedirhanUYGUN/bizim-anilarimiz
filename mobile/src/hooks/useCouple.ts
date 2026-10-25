@@ -14,6 +14,9 @@ export function useCoupleQuery() {
   return useQuery({
     queryKey: qk.couple(),
     queryFn: () => api.getOptionalCouple(),
+    // This read verifies the boundary that opens the private-query gate. An
+    // earlier observer must not leave its shared retryer waiting on that gate.
+    networkMode: "always",
     enabled: status === "authenticated",
     staleTime: 60_000,
   });
