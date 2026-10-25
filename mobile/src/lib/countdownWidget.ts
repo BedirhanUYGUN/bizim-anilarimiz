@@ -1,3 +1,5 @@
+import type { SpecialDateCategory } from "../types/api";
+
 export type CountdownWidgetScope = {
   userId: string;
   coupleId: string;
@@ -7,7 +9,7 @@ export type CountdownWidgetScope = {
 
 export type CountdownWidgetDashboard = {
   couple_id: string | null;
-  next_countdowns: { next_occurrence_date?: string | null }[];
+  next_countdowns: { next_occurrence_date?: string | null; category?: SpecialDateCategory; event_date?: string | null }[];
 };
 
 export type CountdownWidgetSnapshot = {
@@ -81,7 +83,9 @@ export function buildCountdownSnapshot(
 ): CountdownWidgetSnapshot | null {
   if (dashboard.couple_id !== scope.coupleId || !Array.isArray(dashboard.next_countdowns)) return null;
   const dates = dashboard.next_countdowns.flatMap((item) => {
-    const value = item.next_occurrence_date;
+    // One-time specials carry event_date; annual cards require the server's
+    // explicit next recurrence. Invalid provided dates must not be masked.
+    const value = item.next_occurrence_date ?? (item.category === "special" ? item.event_date : null);
     if (typeof value !== "string") return [];
     const days = countdownDays(value, scope.timeZone, nowMs);
     return days !== null && days >= 0 ? [value] : [];

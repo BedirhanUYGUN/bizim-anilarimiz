@@ -97,6 +97,72 @@ test("snapshot refuses other couple data, past dates and unknown recurrence", ()
   assert.equal(build({ couple_id: "couple-a", next_countdowns: [{ event_date: "2020-01-01" }] }, scope, now), null);
 });
 
+for (const [eventDate, daysUntil] of [["2026-11-01", 7], ["2026-10-25", 0]]) {
+  test(`one-time special API card uses its ${daysUntil ? "future" : "today"} event date when next occurrence is null`, () => {
+    const card = { title: "SECRET one-time special", event_date: eventDate, days_until: daysUntil,
+      category: "special", next_occurrence_date: null };
+    const snapshot = required("buildCountdownSnapshot")({ couple_id: scope.coupleId, next_countdowns: [card] }, scope, now);
+    assert.equal(snapshot?.targetDate, eventDate);
+    assert.deepEqual(Object.keys(snapshot).sort(), ["version", "targetDate", "timeZone", "issuedAtMs", "validUntilMs"].sort());
+  });
+}
+
+test("one-time fallback rejects past, invalid and missing event dates", () => {
+  const build = required("buildCountdownSnapshot");
+  for (const eventDate of ["2026-10-24", "2026-02-29", null]) {
+    const card = { title: "SECRET special", event_date: eventDate, days_until: 7,
+      category: "special", next_occurrence_date: null };
+    assert.equal(build({ couple_id: scope.coupleId, next_countdowns: [card] }, scope, now), null);
+  }
+});
+
+test("one-time special also accepts an omitted optional next-occurrence field", () => {
+  const card = { title: "SECRET special", event_date: "2026-11-01", days_until: 7, category: "special" };
+  const snapshot = required("buildCountdownSnapshot")({ couple_id: scope.coupleId, next_countdowns: [card] }, scope, now);
+  assert.equal(snapshot?.targetDate, "2026-11-01");
+});
+
+test("annual and unknown cards without a next occurrence never infer a date from event_date", () => {
+  const build = required("buildCountdownSnapshot");
+  for (const category of ["anniversary", "birthday", undefined, "unknown"]) {
+    const card = { title: "SECRET annual", event_date: "2026-11-01", days_until: 7,
+      category, next_occurrence_date: null };
+    assert.equal(build({ couple_id: scope.coupleId, next_countdowns: [card] }, scope, now), null);
+  }
+});
+
+test("an explicit invalid next occurrence is not masked by a valid special event date", () => {
+  const build = required("buildCountdownSnapshot");
+  for (const nextDate of ["", "not-a-date", "2026-02-29"]) {
+    const card = { title: "SECRET special", event_date: "2026-11-01", days_until: 7,
+      category: "special", next_occurrence_date: nextDate };
+    assert.equal(build({ couple_id: scope.coupleId, next_countdowns: [card] }, scope, now), null);
+  }
+});
+
+test("a valid next occurrence retains priority over a one-time event date", () => {
+  const card = { title: "SECRET special", event_date: "2026-11-01", days_until: 7,
+    category: "special", next_occurrence_date: "2026-11-03" };
+  const snapshot = required("buildCountdownSnapshot")({ couple_id: scope.coupleId, next_countdowns: [card] }, scope, now);
+  assert.equal(snapshot?.targetDate, "2026-11-03");
+});
+
+test("enabled widget publishes a real one-time special cached API card without another request", async () => {
+  const s = setup();
+  await s.controller.setScope(scope);
+  await s.controller.setEnabled(true);
+  let fetches = 0;
+  const card = { title: "SECRET one-time special", event_date: "2026-11-01", days_until: 7,
+    category: "special", next_occurrence_date: null };
+  await s.controller.refreshDashboard({ couple_id: scope.coupleId, next_countdowns: [card] }, async () => { fetches++; return dashboard(); }, 1);
+  assert.equal(fetches, 0);
+  assert.equal(s.controller.getState().hasSnapshot, true);
+  assert.equal(s.view()?.targetDate, "2026-11-01");
+  assert.equal(s.calls.update.length, 1);
+  assert.equal(s.calls.update[0].payload.includes("SECRET"), false);
+  assert.equal(s.calls.update[0].payload.includes("days_until"), false);
+});
+
 test("widget is disabled by default and performs zero dashboard queries while disabled", async () => {
   const s = setup();
   await s.controller.setScope(scope);
