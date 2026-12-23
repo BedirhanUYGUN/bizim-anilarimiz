@@ -21,6 +21,8 @@ NotificationType = Literal[
     "bucket_activity",
 ]
 SpecialDateCategory = Literal["anniversary", "birthday", "special"]
+RestoreRequestDirection = Literal["incoming", "outgoing"]
+RestoreRequestStatus = Literal["pending", "declined"]
 AuthMode = Literal["password", "development-fallback"]
 
 

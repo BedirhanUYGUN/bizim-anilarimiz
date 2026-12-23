@@ -35,6 +35,16 @@ class _StubSettings:
         self.auth_dev_fallback_enabled = dev_fallback
 
 
+class _StubStore:
+    """Kimlik çözümünün okuduğu tek metot."""
+
+    def __init__(self, **user) -> None:
+        self.user = {"id": USER_ID, "disabled_at": None, "session_version": 0, **user}
+
+    def get_user_by_id(self, user_id: str) -> dict | None:
+        return self.user if user_id == self.user["id"] else None
+
+
 @pytest.fixture
 def stub_settings(monkeypatch: pytest.MonkeyPatch):
     def _apply(**kwargs) -> _StubSettings:
@@ -201,39 +211,64 @@ def test_non_bearer_authorization_is_rejected(header: str) -> None:
 def test_valid_token_resolves_user(stub_settings) -> None:
     stub_settings()
     token = create_access_token(USER_ID, secret=SECRET, ttl_minutes=30)
-    assert security.resolve_current_user_id(f"Bearer {token}", None) == USER_ID
+    assert security.resolve_current_user_id(f"Bearer {token}", None, _StubStore()) == USER_ID
+
+
+@pytest.mark.parametrize(
+    "user",
+    [{"id": "baska-kullanici"}, {"disabled_at": utcnow()}, {"session_version": 1}],
+    ids=["silinmis", "kapatilmis", "surumu-artmis"],
+)
+def test_token_of_unusable_account_is_rejected(stub_settings, user: dict) -> None:
+    stub_settings()
+    token = create_access_token(USER_ID, secret=SECRET, ttl_minutes=30)
+    with pytest.raises(HTTPException) as exc:
+        security.resolve_current_user_id(f"Bearer {token}", None, _StubStore(**user))
+    assert exc.value.status_code == 401
+
+
+def test_token_without_session_version_counts_as_zero(stub_settings) -> None:
+    """Yayın anında elde olan token'larda `sv` yoktur; kimse düşmemeli."""
+    stub_settings()
+    legacy = decode_access_token(create_access_token(USER_ID, secret=SECRET, ttl_minutes=30), secret=SECRET)
+    del legacy["sv"]
+    header = f"Bearer {jwt.encode(legacy, SECRET, algorithm=JWT_ALGORITHM)}"
+    assert security.resolve_current_user_id(header, None, _StubStore()) == USER_ID
+    with pytest.raises(HTTPException) as exc:
+        security.resolve_current_user_id(header, None, _StubStore(session_version=1))
+    assert exc.value.status_code == 401
 
 
 def test_token_wins_over_dev_header(stub_settings) -> None:
     stub_settings(dev_fallback=True)
     token = create_access_token(USER_ID, secret=SECRET, ttl_minutes=30)
-    assert security.resolve_current_user_id(f"Bearer {token}", "sahte-kullanici") == USER_ID
+    assert security.resolve_current_user_id(f"Bearer {token}", "sahte-kullanici", _StubStore()) == USER_ID
 
 
 def test_missing_credentials_is_unauthorized(stub_settings) -> None:
     stub_settings()
     with pytest.raises(HTTPException) as exc:
-        security.resolve_current_user_id(None, None)
+        security.resolve_current_user_id(None, None, _StubStore())
     assert exc.value.status_code == 401
 
 
 def test_dev_header_ignored_when_fallback_disabled(stub_settings) -> None:
     stub_settings(dev_fallback=False)
     with pytest.raises(HTTPException) as exc:
-        security.resolve_current_user_id(None, USER_ID)
+        security.resolve_current_user_id(None, USER_ID, _StubStore())
     assert exc.value.status_code == 401
 
 
 def test_dev_header_accepted_when_fallback_enabled(stub_settings) -> None:
     stub_settings(dev_fallback=True, jwt_secret="")
-    assert security.resolve_current_user_id(None, USER_ID) == USER_ID
+    assert security.resolve_current_user_id(None, USER_ID, _StubStore()) == USER_ID
 
 
 def test_invalid_token_rejected_even_with_dev_header(stub_settings) -> None:
     """JWT doğrulaması yapılandırılmışsa bozuk token dev başlığıyla kurtarılamaz."""
     stub_settings(dev_fallback=True)
     with pytest.raises(HTTPException) as exc:
-        security.resolve_current_user_id("Bearer bozuk.token.degeri", USER_ID)
+        security.resolve_current_user_id("Bearer bozuk.token.degeri", USER_ID, _StubStore())
     assert exc.value.status_code == 401
 
 

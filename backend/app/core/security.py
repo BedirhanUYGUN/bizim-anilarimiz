@@ -1,7 +1,8 @@
 """İstek başına kimlik çözümü.
 
 Uygulama kendi access token'larını üretir (bkz. `app/services/auth.py`); burada
-yalnızca gelen isteğin sahibini belirleriz.
+gelen isteğin sahibini belirler ve oturumunun hâlâ geçerli olduğunu kullanıcı
+kaydından doğrularız.
 
 Geliştirme kolaylığı için `AUTH_DEV_FALLBACK_ENABLED=true` iken token yerine
 `X-User-Id` başlığı kabul edilir. Bu bayrak production'da açık olamaz —
@@ -11,11 +12,15 @@ Geliştirme kolaylığı için `AUTH_DEV_FALLBACK_ENABLED=true` iken token yerin
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, status
 
 from app.core.config import get_settings
 from app.services.auth import decode_access_token
+
+if TYPE_CHECKING:
+    from app.services.store import StoreProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +57,7 @@ def jwt_verification_configured(settings) -> bool:
 def resolve_current_user_id(
     authorization: str | None,
     x_user_id: str | None,
+    store: StoreProtocol,
 ) -> str:
     settings = get_settings()
     access_token = extract_bearer_token(authorization)
@@ -61,6 +67,14 @@ def resolve_current_user_id(
             payload = verify_access_token(access_token, settings)
             sub = payload.get("sub")
             if not sub:
+                raise _invalid_token_error()
+            user = store.get_user_by_id(str(sub))
+            # `sv` taşımayan token bu alan eklenmeden önce üretilmiştir: sürüm 0.
+            if (
+                user is None
+                or user.get("disabled_at") is not None
+                or payload.get("sv", 0) != user["session_version"]
+            ):
                 raise _invalid_token_error()
             return str(sub)
         # Dev fallback: JWT_SECRET yok ama dev mode + X-User-Id verilmiş.

@@ -17,9 +17,10 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 
-from app.api.deps import get_current_user_id, get_data_store
+from app.api.deps import get_current_user_id, get_data_store, get_mailer
 from app.api.rate_limit import limiter
 from app.core.config import get_settings
+from app.core.security import jwt_verification_configured
 from app.schemas.profile import (
     ChangePasswordRequest,
     ClaimByDeviceRequest,
@@ -32,6 +33,7 @@ from app.schemas.profile import (
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
+    SessionInfoResponse,
     SessionResponse,
     VerifyEmailRequest,
 )
@@ -64,10 +66,6 @@ _GENERIC_RESET_MESSAGE = (
 )
 
 
-def get_mailer() -> Mailer:
-    return Mailer(get_settings())
-
-
 def _issue_session(
     store: StoreProtocol,
     user: dict,
@@ -88,6 +86,7 @@ def _issue_session(
         secret=settings.jwt_secret,
         ttl_minutes=settings.access_token_ttl_minutes,
         email=user.get("email"),
+        session_version=user["session_version"],
     )
     refresh_token = generate_opaque_token()
     record = store.create_refresh_token(
@@ -95,6 +94,7 @@ def _issue_session(
         hash_opaque_token(refresh_token),
         utcnow() + timedelta(days=settings.refresh_token_ttl_days),
         user_agent,
+        session_version=user["session_version"],
     )
     session = SessionResponse(
         user_id=str(user["id"]),
@@ -150,6 +150,11 @@ async def register(
     mailer: Mailer = Depends(get_mailer),
 ) -> SessionResponse:
     settings = get_settings()
+    # Oturum üretilemeyecekse kullanıcı da yazılmaz: yarım hesap kalmasın.
+    if not jwt_verification_configured(settings):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="JWT secret is not configured."
+        )
     email = normalize_email(str(payload.email))
 
     # bcrypt bilinçli olarak yavaştır; event loop'u kilitlemesin.
@@ -349,6 +354,23 @@ async def verify_email(
     return MessageResponse(message="E-posta adresin doğrulandı.")
 
 
+@router.post("/resend-verification", response_model=MessageResponse)
+@limiter.limit("3/hour")
+async def resend_verification(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+    mailer: Mailer = Depends(get_mailer),
+) -> MessageResponse:
+    user = store.get_user_by_id(user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kullanıcı bulunamadı.")
+    if user.get("email_verified_at") is not None:
+        return MessageResponse(message="E-posta adresin zaten doğrulanmış.")
+    await run_in_threadpool(_send_email_token, store, mailer, user, purpose=_VERIFY_EMAIL)
+    return MessageResponse(message="Doğrulama e-postası gönderildi. Gelen kutunu kontrol et.")
+
+
 @router.post("/change-password", response_model=MessageResponse)
 @limiter.limit("10/hour")
 async def change_password(
@@ -361,33 +383,33 @@ async def change_password(
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kullanıcı bulunamadı.")
     if not await run_in_threadpool(verify_password, payload.current_password, user.get("password_hash")):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Mevcut şifre hatalı."
-        )
+        # 401 değil: istemci onu oturum kaybı sayıp kullanıcıyı çıkarır.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Mevcut şifre hatalı.")
     password_hash = await run_in_threadpool(hash_password, payload.new_password)
     store.update_user(user_id, {"password_hash": password_hash})
     store.revoke_user_refresh_tokens(user_id)
-    return MessageResponse(message="Şifren güncellendi. Diğer cihazlarda tekrar giriş yapman gerekecek.")
+    return MessageResponse(message="Şifren güncellendi. Tüm cihazlarda yeniden giriş yapman gerekecek.")
 
 
-@router.get("/session", response_model=SessionResponse)
+@router.get("/session", response_model=SessionInfoResponse)
 @limiter.limit("60/minute")
 async def current_session(
     request: Request,
-    user_agent: str | None = Header(default=None),
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
-) -> SessionResponse:
-    """Geçerli access token'la oturumu tazele (uygulama açılışında kullanılır)."""
-    user = store.get_user_by_id(user_id)
-    if user is None:
-        # Dev fallback modunda kullanıcı kaydı olmadan da profil oluşturulabilir.
-        settings = get_settings()
-        if not settings.auth_dev_fallback_enabled:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Oturum geçersiz.")
-        user = {"id": user_id, "email": None, "email_verified_at": None}
-    session, _ = _issue_session(store, user, user_agent=user_agent)
-    return session
+) -> SessionInfoResponse:
+    """Oturum bilgisini döndür. Yeni anahtar yalnızca giriş ve `/auth/refresh` ile üretilir."""
+    # Dev fallback modunda kullanıcı kaydı olmadan da profil oluşturulabilir.
+    user = store.get_user_by_id(user_id) or {}
+    profile = store.ensure_profile(user_id, user.get("email"))
+    return SessionInfoResponse(
+        user_id=user_id,
+        email=profile["email"],
+        profile_completed=bool(profile["full_name"]),
+        created_at=profile["created_at"],
+        email_verified=user.get("email_verified_at") is not None,
+        verification_required=get_settings().require_email_verification,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -474,7 +496,7 @@ async def claim_complete(
 
     password_hash = await run_in_threadpool(hash_password, payload.password)
     now = utcnow()
-    user = store.update_user(
+    store.update_user(
         str(user["id"]),
         {
             "password_hash": password_hash,
@@ -484,5 +506,8 @@ async def claim_complete(
             "last_login_at": now,
         },
     )
+    # Sahiplenme öncesinden kalan oturumlar kapanır; yenisi artan sürümle üretilir.
+    store.revoke_user_refresh_tokens(str(user["id"]))
+    user = store.get_user_by_id(str(user["id"]))
     session, _ = _issue_session(store, user, user_agent=user_agent)
     return session

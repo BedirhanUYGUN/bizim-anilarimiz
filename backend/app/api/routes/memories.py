@@ -4,15 +4,18 @@ import json
 import re
 import tempfile
 import zipfile
+from contextlib import suppress
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import UUID4
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_current_user_id, get_data_store
+from app.api.rate_limit import limiter
 from app.schemas.common import MemoryMediaFilter, MessageResponse
 from app.schemas.memory import (
     MemoryCommentCreateRequest,
@@ -26,6 +29,7 @@ from app.schemas.memory import (
     UploadPresignResponse,
 )
 from app.services.notifications import dispatch_push_notification
+from app.services.storage import CONTENT_TYPE_EXTENSIONS, upload_file_name
 from app.services.store import StoreProtocol
 
 _SAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -51,16 +55,7 @@ router = APIRouter(tags=["memories"])
 EXPORT_TOTAL_BYTES_LIMIT = 500 * 1024 * 1024
 
 
-ALLOWED_CONTENT_TYPES = {
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/heic",
-    "image/heif",
-    "video/mp4",
-    "video/quicktime",
-}
+ALLOWED_CONTENT_TYPES = set(CONTENT_TYPE_EXTENSIONS)
 
 MAX_FILE_SIZE_BYTES = {
     "image": 20 * 1024 * 1024,  # 20 MB
@@ -102,8 +97,43 @@ async def get_memory_map(
     return [MemoryMapPoint.model_validate(point) for point in store.memories_map(user_id)]
 
 
+def _build_export_zip(memories: list[dict[str, Any]], files: dict[str, Path]) -> tempfile.SpooledTemporaryFile:
+    """ZIP'i diskteki dosyalardan kur. Olay döngüsü dışında çalışır."""
+    entries: list[tuple[Path, str]] = []
+    total_bytes = 0
+    for memory in memories:
+        for media in memory.get("media", []):
+            path = files.get(media.get("storage_path"))
+            if path is None:
+                continue
+            with suppress(FileNotFoundError):
+                total_bytes += path.stat().st_size
+                entries.append((path, f"media/{memory['id']}/{_safe_filename(path.name)}"))
+
+    # A5 — Soft cap: hiçbir dosya okunmadan, toplam boyut üzerinden karar verilir.
+    if total_bytes > EXPORT_TOTAL_BYTES_LIMIT:
+        raise HTTPException(status_code=413, detail="Anılar çok büyük, parça parça ihraç gerekli.")
+
+    # B-034 / S-021: 50MB'a kadar RAM, üstünde disk. `ZipFile.write` kaynağı
+    # parça parça kopyalar; hiçbir medya bütünüyle belleğe alınmaz.
+    buf = tempfile.SpooledTemporaryFile(max_size=50 * 1024 * 1024)
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "memories.json",
+            json.dumps(memories, default=_json_default, ensure_ascii=False, indent=2),
+        )
+        for path, arcname in entries:
+            # Dışa aktarma sürerken silinen dosya atlanır.
+            with suppress(FileNotFoundError):
+                zf.write(path, arcname)
+    buf.seek(0)
+    return buf
+
+
 @router.get("/memories/export")
+@limiter.limit("5/hour")
 async def export_memories_zip(
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> StreamingResponse:
@@ -113,38 +143,8 @@ async def export_memories_zip(
       - memories.json — anı metadata listesi (Pydantic serialization)
       - media/{memory_id}/{filename} — her medya dosyasının binary'si (varsa)
     """
-    memories, media_bytes = store.export_memories(user_id)
-
-    # A5 — Soft cap kontrolü: toplam uncompressed boyut limiti aşıldıysa 413
-    # ile reddet. SpooledTemporaryFile (50MB RAM → disk) zaten OOM'i engelliyor;
-    # bu cap ek olarak disk dolması ve kötüye kullanım sınırı çiziyor.
-    total_uncompressed = sum(len(blob) for blob in media_bytes.values())
-    if total_uncompressed > EXPORT_TOTAL_BYTES_LIMIT:
-        raise HTTPException(
-            status_code=413,
-            detail="Anılar çok büyük, parça parça ihraç gerekli.",
-        )
-
-    # B-034 / S-021: BytesIO in-RAM yerine SpooledTemporaryFile — 50MB'a kadar RAM,
-    # üstünde disk'e taşar. Önceki yol tüm media binary'leri (couple başına 30+
-    # video) tek seferde RAM'e yüklüyordu → cihaz başına 5GB+ RAM riski.
-    buf = tempfile.SpooledTemporaryFile(max_size=50 * 1024 * 1024)
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(
-            "memories.json",
-            json.dumps(memories, default=_json_default, ensure_ascii=False, indent=2),
-        )
-        for memory in memories:
-            memory_id = memory.get("id") or "unknown"
-            for media in memory.get("media", []):
-                storage_path = media.get("storage_path")
-                if not storage_path or storage_path not in media_bytes:
-                    continue
-                raw_name = storage_path.rsplit("/", 1)[-1]
-                arcname = f"media/{memory_id}/{_safe_filename(raw_name)}"
-                zf.writestr(arcname, media_bytes[storage_path])
-
-    buf.seek(0)
+    memories, files = await run_in_threadpool(store.export_memories, user_id)
+    buf = await run_in_threadpool(_build_export_zip, memories, files)
     today = date.today().isoformat()
     return StreamingResponse(
         buf,
@@ -154,7 +154,9 @@ async def export_memories_zip(
 
 
 @router.post("/uploads/presign", response_model=UploadPresignResponse)
+@limiter.limit("300/hour")
 async def create_upload_presign(
+    request: Request,
     payload: UploadPresignRequest,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
@@ -179,7 +181,14 @@ async def create_upload_presign(
         )
 
     return UploadPresignResponse.model_validate(
-        store.create_upload_presign(user_id, payload.file_name, payload.folder)
+        await run_in_threadpool(
+            store.create_upload_presign,
+            user_id,
+            upload_file_name(payload.file_name, payload.content_type),
+            payload.folder,
+            content_type=payload.content_type,
+            content_length=payload.content_length,
+        )
     )
 
 

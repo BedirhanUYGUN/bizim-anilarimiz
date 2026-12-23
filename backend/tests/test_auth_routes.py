@@ -357,7 +357,7 @@ def test_change_password_requires_current_password(client: TestClient) -> None:
         json={"current_password": "yanlis", "new_password": "yeni-sifre-123"},
         headers=headers,
     )
-    assert wrong.status_code == 401
+    assert wrong.status_code == 400
 
     correct = client.post(
         "/auth/change-password",
@@ -376,11 +376,22 @@ def test_change_password_needs_authentication(client: TestClient) -> None:
     assert response.status_code == 401
 
 
-def test_session_endpoint_returns_fresh_tokens(client: TestClient) -> None:
+def test_session_endpoint_returns_info_without_tokens(client: TestClient, store: InMemoryStore) -> None:
     body = _register(client)
+    refresh_tokens = len(store.refresh_tokens)
     response = client.get("/auth/session", headers={"Authorization": f"Bearer {body['access_token']}"})
     assert response.status_code == 200
     assert response.json()["user_id"] == body["user_id"]
+    assert set(response.json()) == {
+        "user_id",
+        "email",
+        "profile_completed",
+        "created_at",
+        "auth_mode",
+        "email_verified",
+        "verification_required",
+    }
+    assert len(store.refresh_tokens) == refresh_tokens
 
 
 def test_protected_endpoint_rejects_missing_token(client: TestClient) -> None:

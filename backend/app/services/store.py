@@ -7,6 +7,7 @@ import threading
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,7 +17,23 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 from app.core.observability import trace_public_methods
 from app.schemas.common import CountdownCard, MemoryMediaFilter, RelationshipCounter
-from app.services.memory_operations import memory_request_hash, new_memory_media
+from app.services.memory_operations import (
+    archived_memory_error,
+    memory_request_hash,
+    new_memory_media,
+    proof_memory_error,
+)
+from app.services.restore_requests import (
+    RESTORE_REQUEST_TTL,
+    ensure_restore_request_allowed,
+    pending_restore_request,
+    restore_consent_not_needed_error,
+    restore_consent_required_error,
+    restore_request_not_found_error,
+    restore_request_stale_error,
+    restore_request_view,
+)
+from app.services.storage import avatar_storage_path, storage_object_id
 
 # S-005: 10 karakter, üst-case alfanumerik. 36^10 ≈ 3.6e15 — slowapi 5/min
 # brute-force koruması ile birlikte enumeration pratik dışı.
@@ -156,6 +173,25 @@ MEMORY_COMMENT_HOURLY_CAP = 50
 NUDGE_PER_SENDER_PER_MINUTE_CAP = 5
 NUDGE_PER_COUPLE_PER_MINUTE_CAP = 10
 NUDGE_DAILY_CAP_PER_COUPLE = 50
+
+
+# Bilet süresi kadar: bu sürede tamamlanmayan yükleme kotadan düşülmez.
+UPLOAD_RESERVATION_TTL = timedelta(minutes=15)
+
+
+def ensure_storage_quota(quota_mb: int, used_bytes: int, incoming_bytes: int) -> None:
+    """Kişi başına depolama kotası; 0 sınırsız demektir."""
+    quota_bytes = quota_mb * 1024 * 1024
+    if quota_bytes > 0 and used_bytes + incoming_bytes > quota_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail="Depolama alanın doldu. Yer açmak için eski anılarından bazılarını silebilirsin.",
+        )
+
+
+def upload_not_reserved_error() -> HTTPException:
+    """Ayırması silinmiş (ör. anısı silinmiş) bilet yeniden kullanılamaz."""
+    return HTTPException(status_code=403, detail="Bağlantı geçersiz ya da süresi dolmuş.")
 
 
 def relationship_breakdown(start_date: date, now_date: date) -> tuple[int, int, int]:
@@ -332,13 +368,19 @@ class StoreProtocol(Protocol):
         token_hash: str,
         expires_at: datetime,
         user_agent: str | None = None,
-    ) -> dict[str, Any]: ...
+        *,
+        session_version: int | None = None,
+    ) -> dict[str, Any]:
+        """`session_version` verilirse ve kullanıcının sürümü bu arada arttıysa 401."""
+        ...
 
     def get_refresh_token(self, token_hash: str) -> dict[str, Any] | None: ...
 
     def revoke_refresh_token(self, token_id: str, replaced_by: str | None = None) -> None: ...
 
-    def revoke_user_refresh_tokens(self, user_id: str) -> int: ...
+    def revoke_user_refresh_tokens(self, user_id: str) -> int:
+        """Kullanıcının bütün oturumlarını kapat; `session_version` artar, access token'lar da düşer."""
+        ...
 
     def create_email_token(
         self, user_id: str, purpose: str, token_hash: str, expires_at: datetime
@@ -398,6 +440,16 @@ class StoreProtocol(Protocol):
 
     def restore_couple(self, user_id: str) -> dict[str, Any]: ...
 
+    def create_restore_request(self, user_id: str) -> dict[str, Any]:
+        """İsteği aç. Dönen sözlüğün `_email` anahtarı alıcıya gidecek e-postanın verisidir."""
+        ...
+
+    def accept_restore_request(self, user_id: str, archived_couple_id: str) -> dict[str, Any]: ...
+
+    def decline_restore_request(self, user_id: str, archived_couple_id: str) -> dict[str, Any]: ...
+
+    def cancel_restore_request(self, user_id: str) -> dict[str, Any]: ...
+
     def create_memory(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
     def list_memories(
@@ -423,9 +475,21 @@ class StoreProtocol(Protocol):
 
     def memories_map(self, user_id: str) -> list[dict[str, Any]]: ...
 
-    def export_memories(self, user_id: str) -> tuple[list[dict[str, Any]], dict[str, bytes]]: ...
+    def export_memories(self, user_id: str) -> tuple[list[dict[str, Any]], dict[str, Path]]:
+        """Anılar ve `storage_path` → diskteki dosya eşlemesi; dosyalar okunmaz."""
+        ...
 
-    def create_upload_presign(self, user_id: str, file_name: str, folder: str) -> dict[str, Any]: ...
+    def create_upload_presign(
+        self, user_id: str, file_name: str, folder: str, *, content_type: str, content_length: int
+    ) -> dict[str, Any]: ...
+
+    def get_upload_owner(self, storage_path: str) -> str:
+        """Ayırmanın sahibi; ayırma yoksa 403."""
+        ...
+
+    def complete_upload(self, storage_path: str, size: int) -> None:
+        """Biten yüklemenin gerçek boyutunu kotaya yaz. Kota aşımında (413) kayıt silinir."""
+        ...
 
     def list_bucket_items(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]: ...
 
@@ -506,6 +570,8 @@ class InMemoryStore:
     refresh_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
     email_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
     memory_write_operations: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    restore_requests: dict[str, dict[str, Any]] = field(default_factory=dict)
+    storage_uploads: dict[str, dict[str, Any]] = field(default_factory=dict)
     _memory_write_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     # -- kimlik doğrulama -----------------------------------------------------
@@ -523,6 +589,7 @@ class InMemoryStore:
             "disabled_at": None,
             "last_login_at": None,
             "password_set_at": now,
+            "session_version": 0,
             "created_at": now,
             "updated_at": now,
         }
@@ -560,7 +627,11 @@ class InMemoryStore:
         token_hash: str,
         expires_at: datetime,
         user_agent: str | None = None,
+        *,
+        session_version: int | None = None,
     ) -> dict[str, Any]:
+        if session_version is not None and self.users[user_id]["session_version"] != session_version:
+            raise HTTPException(status_code=401, detail="Oturum geçersiz. Lütfen tekrar giriş yap.")
         record = {
             "id": generate_id(),
             "user_id": user_id,
@@ -590,6 +661,8 @@ class InMemoryStore:
     def revoke_user_refresh_tokens(self, user_id: str) -> int:
         now = utcnow()
         revoked = 0
+        if user_id in self.users:
+            self.users[user_id]["session_version"] += 1
         for record in self.refresh_tokens.values():
             if record["user_id"] == user_id and record["revoked_at"] is None:
                 record["revoked_at"] = now
@@ -783,6 +856,7 @@ class InMemoryStore:
         # F2: schema'yı bypass eden çağrılar email/created_at gibi alanları yazamasın.
         sanitized = {k: v for k, v in payload.items() if k in _ALLOWED_PROFILE_UPDATE_KEYS}
         profile = self.get_profile(user_id)
+        previous_avatar = avatar_storage_path(profile.get("avatar_url"))
         # bool prefs için None = "değiştirme"; nullable string'ler (full_name,
         # avatar_url, timezone) için explicit None = "temizle" demektir.
         _boolean_keys = {
@@ -797,6 +871,10 @@ class InMemoryStore:
                 continue
             profile[key] = value
         profile["updated_at"] = utcnow()
+        if previous_avatar != avatar_storage_path(profile.get("avatar_url")):
+            row = self.storage_uploads.get(storage_object_id(previous_avatar or "") or "")
+            if row is not None and row["profile_id"] == user_id:
+                self._release_upload(previous_avatar)
         return profile
 
     def delete_account(self, user_id: str) -> None:
@@ -834,6 +912,19 @@ class InMemoryStore:
         ]
         for mid in memory_ids_to_delete:
             del self.memories[mid]
+
+        # Üretimdeki cascade'lerin karşılığı: üyelik, geri açma istekleri, kota.
+        for couple in self.couples.values():
+            if user_id in couple["member_ids"]:
+                couple["member_ids"].remove(user_id)
+        self.restore_requests = {
+            key: row
+            for key, row in self.restore_requests.items()
+            if user_id not in (row["requester_profile_id"], row["responder_profile_id"])
+        }
+        self.storage_uploads = {
+            key: row for key, row in self.storage_uploads.items() if row["profile_id"] != user_id
+        }
 
         # 3) Bu kullanıcının yarattığı veya kabul ettiği davetleri sil.
         invite_ids_to_delete = [
@@ -1133,19 +1224,10 @@ class InMemoryStore:
                 self._attach_solo_memories_to_couple(invite["created_by"], couple_id)
             return self.get_couple(user_id)
 
-    def _attach_solo_memories_to_couple(
-        self, owner_id: str, couple_id: str, *, created_since: datetime | None = None
-    ) -> None:
+    def _attach_solo_memories_to_couple(self, owner_id: str, couple_id: str) -> None:
         now = utcnow()
         for memory in self.memories.values():
-            if (
-                memory.get("owner_id") == owner_id
-                and memory.get("couple_id") is None
-                and (
-                    created_since is None
-                    or (memory.get("created_at") is not None and memory["created_at"] >= created_since)
-                )
-            ):
+            if memory.get("owner_id") == owner_id and memory.get("couple_id") is None:
                 memory["couple_id"] = couple_id
                 memory["updated_at"] = now
 
@@ -1207,8 +1289,30 @@ class InMemoryStore:
         candidates.sort(key=lambda pair: pair[0], reverse=True)
         return candidates[0][1]
 
+    def _restore_rows(self, couple_id: str) -> list[dict[str, Any]]:
+        return [row for row in self.restore_requests.values() if row["couple_id"] == couple_id]
+
+    def _find_restorable_couple(self, user_id: str) -> dict[str, Any] | None:
+        """Bekleyen isteği olan çift (önce gelen istek), yoksa en son ayrılınan çift.
+
+        Alıcı arada başkasıyla eşleşip ayrılmışsa en son çifti isteğin çifti
+        değildir; istek yine de görünmeli ve yanıtlanabilmelidir.
+        """
+        now = utcnow()
+        pending = [
+            row
+            for row in self.restore_requests.values()
+            if user_id in (row["requester_profile_id"], row["responder_profile_id"])
+            and pending_restore_request([row], now)
+            and self.couples[row["couple_id"]]["status"] == "archived"
+        ]
+        if pending:
+            first = min(pending, key=lambda row: (row["responder_profile_id"] != user_id, row["created_at"]))
+            return self.couples[first["couple_id"]]
+        return self._find_most_recent_archived_couple(user_id)
+
     def get_restorable_couple(self, user_id: str) -> dict[str, Any] | None:
-        couple = self._find_most_recent_archived_couple(user_id)
+        couple = self._find_restorable_couple(user_id)
         if not couple:
             return {
                 "restorable": False,
@@ -1216,6 +1320,8 @@ class InMemoryStore:
                 "partner": None,
                 "archived_at": None,
                 "reason": "no_archived_couple",
+                "requires_consent": False,
+                "request": None,
             }
 
         memberships = couple.get("memberships", {})
@@ -1235,67 +1341,133 @@ class InMemoryStore:
         left_ats = [memberships.get(mid, {}).get("left_at") for mid in member_ids]
         archived_at = max((ts for ts in left_ats if ts is not None), default=None)
 
+        reason = None
         if self.get_active_couple_id(user_id) is not None:
-            return {
-                "restorable": False,
-                "archived_couple_id": couple["id"],
-                "partner": partner_public,
-                "archived_at": archived_at,
-                "reason": "self_re_paired",
-            }
-        if partner_id and self.get_active_couple_id(partner_id) is not None:
-            return {
-                "restorable": False,
-                "archived_couple_id": couple["id"],
-                "partner": partner_public,
-                "archived_at": archived_at,
-                "reason": "partner_re_paired",
-            }
+            reason = "self_re_paired"
+        elif partner_id and self.get_active_couple_id(partner_id) is not None:
+            reason = "partner_re_paired"
         return {
-            "restorable": True,
+            "restorable": reason is None,
             "archived_couple_id": couple["id"],
             "partner": partner_public,
             "archived_at": archived_at,
-            "reason": None,
+            "reason": reason,
+            "requires_consent": partner_id is not None,
+            "request": restore_request_view(self._restore_rows(couple["id"]), user_id, utcnow()),
         }
+
+    def _require_restorable_couple(self, user_id: str) -> tuple[dict[str, Any], str | None]:
+        couple = self._find_restorable_couple(user_id)
+        if not couple:
+            raise HTTPException(status_code=404, detail="Geri yüklenecek arşivlenmiş bağlantı yok.")
+        return couple, next((mid for mid in couple["member_ids"] if mid != user_id), None)
+
+    def _ensure_not_paired_elsewhere(self, user_id: str, partner_id: str | None) -> None:
+        if self.get_active_couple_id(user_id) is not None:
+            raise HTTPException(
+                status_code=409, detail="Şu an başka biriyle eşleşmişsin. Önce o bağlantıyı arşivle."
+            )
+        if partner_id and self.get_active_couple_id(partner_id) is not None:
+            raise HTTPException(
+                status_code=409, detail="Eski partnerin başka biriyle eşleşmiş, geri yüklenemez."
+            )
+
+    def _close_restore_request(self, couple_id: str, status: str, **actor: str) -> bool:
+        """Bekleyen isteği sonuçlandır; `actor` isteğin hangi tarafı olunması gerektiğidir."""
+        now = utcnow()
+        row = pending_restore_request(self._restore_rows(couple_id), now)
+        if row is None or any(row[key] != value for key, value in actor.items()):
+            return False
+        row.update(status=status, responded_at=now)
+        return True
+
+    def _reopen_couple(self, couple: dict[str, Any]) -> None:
+        # Kişisel anılar taşınmaz: ne ayrılık öncesi ne de ayrılık dönemi.
+        for member_id in couple["member_ids"]:
+            couple["memberships"][member_id]["left_at"] = None
+        couple["status"] = "active"
+        couple["updated_at"] = utcnow()
 
     def restore_couple(self, user_id: str) -> dict[str, Any]:
         # D3: redeem ile aynı lock'u paylaşarak iki concurrent restore/redeem
         # girişiminin partial unique index'i ihlal etmesini engelle.
         with self._redeem_lock:
-            couple = self._find_most_recent_archived_couple(user_id)
-            if not couple:
-                raise HTTPException(status_code=404, detail="Geri yüklenecek arşivlenmiş bağlantı yok.")
-            partner_id = next((mid for mid in couple["member_ids"] if mid != user_id), None)
-            if self.get_active_couple_id(user_id) is not None:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Şu an başka biriyle eşleşmişsin. Önce o bağlantıyı arşivle.",
-                )
-            if partner_id and self.get_active_couple_id(partner_id) is not None:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Eski partnerin başka biriyle eşleşmiş, geri yüklenemez.",
-                )
-            memberships = couple.setdefault("memberships", {})
-            archive_boundaries = {
-                member_id: memberships.get(member_id, {}).get("left_at") for member_id in couple["member_ids"]
-            }
-            for member_id in couple["member_ids"]:
-                membership = memberships.get(member_id) or {}
-                if membership.get("left_at") is not None:
-                    # joined_at korunur; yalnızca left_at sıfırlanır.
-                    membership["left_at"] = None
-                    membership.setdefault("joined_at", couple.get("created_at"))
-                    memberships[member_id] = membership
-            couple["status"] = "active"
-            couple["updated_at"] = utcnow()
-            # Preserve opted-out private history; only creations from this member's
-            # archive period join the restored couple. Unknown boundaries stay private.
-            for member_id, archived_at in archive_boundaries.items():
-                if archived_at is not None:
-                    self._attach_solo_memories_to_couple(member_id, couple["id"], created_since=archived_at)
+            couple, partner_id = self._require_restorable_couple(user_id)
+            self._ensure_not_paired_elsewhere(user_id, partner_id)
+            # Bu uç çift kimliği taşımaz: daha eski bir partnerin isteği, ekranda en son
+            # ayrıldığı kişiyi gören kullanıcı adına kabul edilmesin.
+            is_latest = couple is self._find_most_recent_archived_couple(user_id)
+            if not is_latest or (
+                partner_id
+                and not self._close_restore_request(couple["id"], "accepted", responder_profile_id=user_id)
+            ):
+                raise restore_consent_required_error()
+            self._reopen_couple(couple)
             return self.get_couple(user_id)
+
+    def create_restore_request(self, user_id: str) -> dict[str, Any]:
+        with self._redeem_lock:
+            couple, partner_id = self._require_restorable_couple(user_id)
+            self._ensure_not_paired_elsewhere(user_id, partner_id)
+            if partner_id is None:
+                raise restore_consent_not_needed_error()
+            now = utcnow()
+            rows = self._restore_rows(couple["id"])
+            ensure_restore_request_allowed(rows, user_id, now)
+            for row in rows:
+                if row["status"] == "pending":
+                    row["status"] = "expired"
+            request_id = generate_id()
+            self.restore_requests[request_id] = {
+                "id": request_id,
+                "couple_id": couple["id"],
+                "requester_profile_id": user_id,
+                "responder_profile_id": partner_id,
+                "status": "pending",
+                "created_at": now,
+                "expires_at": now + RESTORE_REQUEST_TTL,
+                "responded_at": None,
+            }
+            recipient = self.users.get(partner_id) or self.get_profile(partner_id)
+            return {
+                **self.get_restorable_couple(user_id),
+                "_email": {
+                    "to": recipient["email"],
+                    "requester_name": self.get_profile(user_id).get("full_name"),
+                },
+            }
+
+    def _require_incoming_request(self, user_id: str, couple_id: str) -> str:
+        """Bu çift için kullanıcıya gelmiş bekleyen isteğin göndereni."""
+        request = pending_restore_request(self._restore_rows(couple_id), utcnow())
+        if (
+            request is None
+            or request["responder_profile_id"] != user_id
+            or self.couples[couple_id]["status"] != "archived"
+        ):
+            raise restore_request_stale_error()
+        return request["requester_profile_id"]
+
+    def accept_restore_request(self, user_id: str, archived_couple_id: str) -> dict[str, Any]:
+        with self._redeem_lock:
+            requester_id = self._require_incoming_request(user_id, archived_couple_id)
+            self._ensure_not_paired_elsewhere(user_id, requester_id)
+            self._close_restore_request(archived_couple_id, "accepted", responder_profile_id=user_id)
+            self._reopen_couple(self.couples[archived_couple_id])
+            return self.get_couple(user_id)
+
+    def decline_restore_request(self, user_id: str, archived_couple_id: str) -> dict[str, Any]:
+        with self._redeem_lock:
+            self._require_incoming_request(user_id, archived_couple_id)
+            self._close_restore_request(archived_couple_id, "declined", responder_profile_id=user_id)
+            return self.get_restorable_couple(user_id)
+
+    def cancel_restore_request(self, user_id: str) -> dict[str, Any]:
+        with self._redeem_lock:
+            couple, _ = self._require_restorable_couple(user_id)
+            if not self._close_restore_request(couple["id"], "cancelled", requester_profile_id=user_id):
+                raise restore_request_not_found_error()
+            return self.get_restorable_couple(user_id)
 
     def create_memory(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         with self._memory_write_lock:
@@ -1365,6 +1537,7 @@ class InMemoryStore:
             "longitude": payload.get("longitude"),
             "media": media,
             "comments": [],
+            "archived": False,
             "created_at": now,
             "updated_at": now,
         }
@@ -1393,9 +1566,31 @@ class InMemoryStore:
         active_couple_id = self.get_active_couple_id(user_id)
         is_couple_memory = memory.get("couple_id") and memory["couple_id"] == active_couple_id
         is_solo_owner_memory = memory.get("couple_id") is None and memory.get("owner_id") == user_id
-        if not is_couple_memory and not is_solo_owner_memory:
+        if not (is_couple_memory or is_solo_owner_memory or self._is_own_archived_memory(user_id, memory)):
             raise HTTPException(status_code=403, detail="Bu anıya erişemezsin.")
         return memory
+
+    def _is_own_archived_memory(self, user_id: str, memory: dict[str, Any]) -> bool:
+        """Kullanıcının ayrıldığı bir çiftte kendisinin eklediği anı mı?"""
+        couple = self.couples.get(memory.get("couple_id") or "")
+        return (
+            couple is not None
+            and couple["status"] == "archived"
+            and memory["author_id"] == user_id
+            and (couple.get("memberships", {}).get(user_id) or {}).get("left_at") is not None
+        )
+
+    def _writable_memory(self, user_id: str, memory_id: str) -> dict[str, Any]:
+        memory = self._ensure_memory_access(user_id, memory_id)
+        if self._is_own_archived_memory(user_id, memory):
+            raise archived_memory_error()
+        return memory
+
+    def _memory_view(self, user_id: str, memory: dict[str, Any]) -> dict[str, Any]:
+        if not self._is_own_archived_memory(user_id, memory):
+            return memory
+        own_comments = [comment for comment in memory["comments"] if comment["author_id"] == user_id]
+        return {**memory, "comments": own_comments, "archived": True}
 
     def list_memories(
         self, user_id: str, limit: int, offset: int, *,
@@ -1407,6 +1602,7 @@ class InMemoryStore:
             for item in list(self.memories.values())
             if (couple_id and item.get("couple_id") == couple_id)
             or (item.get("couple_id") is None and item.get("owner_id") == user_id)
+            or self._is_own_archived_memory(user_id, item)
         ]
         search = normalize_memory_search(q)
         if search:
@@ -1419,18 +1615,16 @@ class InMemoryStore:
                 if any(media["media_type"] == media_type for media in item.get("media", []))
             ]
         memories.sort(key=lambda item: (item["happened_at"], item["id"]), reverse=True)
-        return memories[offset : offset + limit]
+        return [self._memory_view(user_id, item) for item in memories[offset : offset + limit]]
 
-    def export_memories(
-        self, user_id: str
-    ) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
+    def export_memories(self, user_id: str) -> tuple[list[dict[str, Any]], dict[str, Path]]:
         # InMemoryStore production'da kullanılmaz; export sadece metadata döner
         # (medya binary'leri dosya deposunda, dev modunda yok).
         memories = self.list_memories(user_id, limit=100_000, offset=0)
         return memories, {}
 
     def get_memory(self, user_id: str, memory_id: str) -> dict[str, Any]:
-        return self._ensure_memory_access(user_id, memory_id)
+        return self._memory_view(user_id, self._ensure_memory_access(user_id, memory_id))
 
     def delete_memory(self, user_id: str, memory_id: str) -> bool:
         try:
@@ -1448,7 +1642,16 @@ class InMemoryStore:
                 status_code=403,
                 detail="Bu anıyı sadece oluşturan kişi silebilir.",
             )
+        proven = [item for item in self.bucket_items.values() if item.get("proof_memory_id") == memory_id]
+        if proven and not self._is_own_archived_memory(user_id, memory):
+            raise proof_memory_error()
+        # Eski bağlantıda hedef artık geri alınamaz; kanıtıyla birlikte burada planlıya döner.
+        for item in proven:
+            item.update(status="planned", proof_memory_id=None, completed_at=None, updated_at=utcnow())
         del self.memories[memory_id]
+        for item in memory["media"]:
+            self._release_upload(item["storage_path"])
+            self._release_upload(item.get("thumbnail_path"))
         return True
 
     def update_memory(
@@ -1460,7 +1663,7 @@ class InMemoryStore:
         # delete_memory ile simetri: cross-couple / non-existent durumları 404'e
         # maskele ki erişim yetkisi olmayan kullanıcıya anı varlığı sızmasın.
         try:
-            memory = self._ensure_memory_access(user_id, memory_id)
+            memory = self._writable_memory(user_id, memory_id)
         except HTTPException as exc:
             if exc.status_code in {403, 404}:
                 raise HTTPException(status_code=404, detail="Anı bulunamadı.") from None
@@ -1479,7 +1682,7 @@ class InMemoryStore:
         return memory
 
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]:
-        memory = self._ensure_memory_access(user_id, memory_id)
+        memory = self._writable_memory(user_id, memory_id)
         # B-012: per-memory hourly comment cap. Son 1 saatte 50'den fazla yorum
         # girişi 429 ile reddedilir.
         window_start = utcnow() - timedelta(hours=1)
@@ -1510,7 +1713,7 @@ class InMemoryStore:
         """A9 — Yorum silme. Sadece yazarı silebilir; couple üyeliği erişimin
         gerek koşulu, yetkili silme için yeterli değildir.
         """
-        memory = self._ensure_memory_access(user_id, memory_id)
+        memory = self._writable_memory(user_id, memory_id)
         index = next(
             (i for i, c in enumerate(memory["comments"]) if c["id"] == comment_id),
             None,
@@ -1536,7 +1739,7 @@ class InMemoryStore:
                 replay = self._replay_memory_write(user_id, str(client_operation_id), request_hash)
                 if replay is not None:
                     return replay
-            memory = self._ensure_memory_access(user_id, memory_id)
+            memory = self._writable_memory(user_id, memory_id)
             previous_media, previous_updated = list(memory["media"]), memory["updated_at"]
             try:
                 result = self._add_memory_media(user_id, memory_id, media)
@@ -1580,7 +1783,7 @@ class InMemoryStore:
         return memory
 
     def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]:
-        memory = self._ensure_memory_access(user_id, memory_id)
+        memory = self._writable_memory(user_id, memory_id)
         media_index = next(
             (i for i, item in enumerate(memory["media"]) if item["id"] == media_id),
             None,
@@ -1624,14 +1827,64 @@ class InMemoryStore:
             if memory["latitude"] is not None and memory["longitude"] is not None
         ]
 
-    def create_upload_presign(self, user_id: str, file_name: str, folder: str) -> dict[str, Any]:
+    def _storage_usage(self, user_id: str, *, except_id: str | None = None) -> int:
+        cutoff = utcnow() - UPLOAD_RESERVATION_TTL
+        return sum(
+            row["bytes"]
+            for key, row in self.storage_uploads.items()
+            if row["profile_id"] == user_id
+            and key != except_id
+            and (row["completed_at"] is not None or row["created_at"] > cutoff)
+        )
+
+    def get_upload_owner(self, storage_path: str) -> str:
+        row = self.storage_uploads.get(storage_object_id(storage_path) or "")
+        if row is None:
+            raise upload_not_reserved_error()
+        return row["profile_id"]
+
+    def complete_upload(self, storage_path: str, size: int) -> None:
+        with self._memory_write_lock:
+            object_id = storage_object_id(storage_path)
+            row = self.storage_uploads.get(object_id or "")
+            if row is None:
+                raise upload_not_reserved_error()
+            used = self._storage_usage(row["profile_id"], except_id=object_id)
+            try:
+                ensure_storage_quota(get_settings().storage_quota_mb_per_user, used, size)
+            except HTTPException:
+                del self.storage_uploads[object_id]
+                raise
+            row.update(bytes=size, completed_at=utcnow())
+
+    def _release_upload(self, storage_path: str | None) -> None:
+        """Silinen nesnenin kotasını geri ver (üretimde dosya silinince yapılır)."""
+        object_id = storage_object_id(storage_path or "")
+        row = self.storage_uploads.get(object_id or "")
+        if row is not None and row["storage_path"] == storage_path:
+            del self.storage_uploads[object_id]
+
+    def create_upload_presign(
+        self, user_id: str, file_name: str, folder: str, *, content_type: str, content_length: int
+    ) -> dict[str, Any]:
         # InMemoryStore dev/test only; file_name Pydantic schema'sında zaten
         # whitelist'leniyor. Yine de path traversal'a karşı son kontrol.
         import re as _re
         if not _re.match(r"^[A-Za-z0-9._\-]{1,200}$", file_name):
             raise HTTPException(status_code=400, detail="Geçersiz dosya adı.")
         couple_id = self.get_active_couple_id(user_id) or user_id
-        storage_path = f"{folder}/{couple_id}/{generate_id()}-{file_name}"
+        object_id = generate_id()
+        storage_path = f"{folder}/{couple_id}/{object_id}-{file_name}"
+        with self._memory_write_lock:
+            quota_mb = get_settings().storage_quota_mb_per_user
+            ensure_storage_quota(quota_mb, self._storage_usage(user_id), content_length)
+            self.storage_uploads[object_id] = {
+                "profile_id": user_id,
+                "storage_path": storage_path,
+                "bytes": content_length,
+                "created_at": utcnow(),
+                "completed_at": None,
+            }
         return {
             # Dev/test deposu gerçek bir bilet üretmez; şeklen aynı yanıtı verir.
             "upload_url": f"http://127.0.0.1:8000/storage/{storage_path}?token=dev",
@@ -2027,6 +2280,7 @@ class InMemoryStore:
             raise HTTPException(status_code=403, detail="Bu kapsülü silemezsin.")
         self._assert_capsule_locked_for_mutation(capsule, viewer_id=user_id, action="delete")
         del self.future_capsules[capsule_id]
+        self._release_upload(capsule.get("media_path"))
 
     def create_nudge(self, user_id: str) -> dict[str, Any]:
         couple_id = self.get_active_couple_id(user_id)

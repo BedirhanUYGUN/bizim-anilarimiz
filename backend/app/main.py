@@ -6,7 +6,6 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -140,18 +139,20 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Pydantic'in `input` ve `ctx` alanları istemcinin yazdığı değeri (parola
+        # dahil) taşır: ne loga ne yanıta girer.
+        errors = exc.errors()
         logger.warning(
-            "API validation error %s %s errors=%s",
+            "API validation error %s %s count=%s errors=%s",
             request.method,
             request.url.path,
-            exc.errors(),
+            len(errors),
+            [{"loc": error["loc"], "type": error["type"]} for error in errors],
             extra=request_log_extra(request, method=request.method, path=request.url.path, status_code=422),
         )
-        # Pydantic v2 errors() ctx alani Exception object'i icerebilir; JSON'a
-        # serilesterilebilir hale getirmek icin jsonable_encoder kullan.
         response = JSONResponse(
             status_code=422,
-            content={"detail": jsonable_encoder(exc.errors())},
+            content={"detail": [{key: error[key] for key in ("loc", "msg", "type")} for error in errors]},
         )
         if request_id := getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID"):
             response.headers["X-Request-ID"] = request_id

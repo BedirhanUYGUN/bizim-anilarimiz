@@ -5,7 +5,8 @@ Bu modül saf mantıktır — veritabanına dokunmaz. Kalıcılık `StoreProtoco
 
 Token modeli:
   * **access token** — kısa ömürlü, imzalı JWT (HS256). Her istekte
-    `Authorization: Bearer` ile gelir, sunucuda durum tutulmaz.
+    `Authorization: Bearer` ile gelir. İçindeki `sv` (oturum sürümü) kullanıcı
+    kaydındakiyle eşleşmezse reddedilir; şifre değişince sürüm artar.
   * **refresh token** — uzun ömürlü, rastgele üretilmiş gizli dize.
     Veritabanında yalnızca SHA-256 özeti saklanır ve her kullanımda döndürülür
     (rotation): kullanılan token iptal edilir, yerine yenisi verilir. Aynı
@@ -113,7 +114,9 @@ def tokens_match(token: str, stored_hash: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def create_access_token(user_id: str, *, secret: str, ttl_minutes: int, email: str | None = None) -> str:
+def create_access_token(
+    user_id: str, *, secret: str, ttl_minutes: int, email: str | None = None, session_version: int = 0
+) -> str:
     if not secret:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -126,6 +129,7 @@ def create_access_token(user_id: str, *, secret: str, ttl_minutes: int, email: s
         "exp": issued_at + timedelta(minutes=ttl_minutes),
         "aud": JWT_AUDIENCE,
         "iss": JWT_ISSUER,
+        "sv": session_version,
     }
     if email:
         payload["email"] = email

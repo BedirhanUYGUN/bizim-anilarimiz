@@ -8,7 +8,7 @@ FastAPI, mobil istemciye BFF olarak hizmet verir. `DatabaseStore`, PostgreSQL 17
 
 ## Kimlik ve yetki
 
-`POST /auth/register` ve `POST /auth/login` kendi access/refresh oturumumuzu üretir. Access token HS256 JWT'dir; refresh token veritabanında özeti saklanarak döndürülür. Parolalar bcrypt ile özetlenir. `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email` ve `/auth/change-password` aynı API'nin parçalarıdır. E-posta doğrulamasının zorunluluğunu sunucu ayarı belirler.
+`POST /auth/register` ve `POST /auth/login` kendi access/refresh oturumumuzu üretir. Access token HS256 JWT'dir; refresh token veritabanında özeti saklanarak döndürülür. Access token oturum sürümünü (`users.session_version`) taşır; her istekte kullanıcı kaydıyla karşılaştırılır ve şifre değişince eski token'lar hemen geçersiz olur. Parolalar bcrypt ile özetlenir. `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email` ve `/auth/change-password` aynı API'nin parçalarıdır. E-posta doğrulamasının zorunluluğunu sunucu ayarı belirler.
 
 Mobil oturumu mevcut şifreli saklama soyutlaması korur. Aktif kullanıcı/çift kapsamı değişince özel query cache, taslak ve widget nesilleri kapanır. Auth yanıtı daha yeni bir hesap veya kurtarma akışını ezemez. Dev fallback üretimde kapalıdır; üretimde geçerli Bearer oturumu gerekir.
 
@@ -16,9 +16,9 @@ Veritabanına yalnız backend bağlanır. Yetki kararları store katmanında kul
 
 ## Şema, dosyalar ve işler
 
-Güncel şema `backend/db/migrations/` altındadır. `scripts/migrate.py` uygulanmış dosyaların checksum'ını kontrol eder; yeni değişiklik yeni dosya olur. `supabase/migrations/` uygulanmayan tarihçedir. `0003` anı yazma işlem kimliklerini, `0004` arama/sıralama indekslerini ve `pg_trgm` uzantısını ekler.
+Güncel şema `backend/db/migrations/` altındadır. `scripts/migrate.py` uygulanmış dosyaların checksum'ını kontrol eder; yeni değişiklik yeni dosya olur. `supabase/migrations/` uygulanmayan tarihçedir. `0003` anı yazma işlem kimliklerini, `0004` arama/sıralama indekslerini ve `pg_trgm` uzantısını, `0005` oturum sürümünü, geri bağlanma isteklerini ve kişi başına depolama kaydını ekler.
 
-Dosyalar `STORAGE_ROOT` altında bucket/kapsam/yol düzeninde saklanır. Backend süreli, işleme ve yola bağlı HMAC bileti üretir. Özel medya için imzalı erişim gerekir; avatarların herkese açık okuma sözleşmesi korunur. GET indirme `FileResponse` ve byte-range kullanır; HEAD desteklenmez. Upload gövdesi hâlen RAM'de tamponlanır.
+Dosyalar `STORAGE_ROOT` altında bucket/kapsam/yol düzeninde saklanır. Backend süreli, işleme ve yola bağlı HMAC bileti üretir. Özel medya için imzalı erişim gerekir; avatarların herkese açık okuma sözleşmesi korunur. GET indirme `FileResponse` ve byte-range kullanır; HEAD desteklenmez. Yükleme bileti bayt sınırını ve içerik türünü de imzalar; gövde parça parça `.part` dosyasına yazılır, ilk baytlardan tür denetlenir. Kişi başına kota ve en az boş disk alanı bilet verilirken ve yükleme sırasında uygulanır. Eşzamanlı yükleme sınırı API süreci içinde tutulur; uvicorn birden fazla süreçle çalıştırılacaksa veritabanına taşınmalıdır.
 
 Scheduler container'ı `backend/scripts/scheduler.py` ile iç uçları tetikler; pg_cron/pg_net yoktur. Bildirim dağıtımı, kapsül açma, nostalji, yetim dosya, davet ve token temizliği buradadır. İşler `INTERNAL_JOB_TOKEN` ile korunur.
 

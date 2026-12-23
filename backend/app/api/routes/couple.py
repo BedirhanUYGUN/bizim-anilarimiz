@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import logging
 
-from app.api.deps import get_current_user_id, get_data_store
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
+
+from app.api.deps import get_current_user_id, get_data_store, get_mailer
 from app.api.rate_limit import limiter
 from app.schemas.couple import (
     CoupleResponse,
@@ -13,8 +16,12 @@ from app.schemas.couple import (
     PairInviteRedeemRequest,
     PairInviteResponse,
     RestorableCoupleResponse,
+    RestoreRequestAnswer,
 )
+from app.services.mail import Mailer
 from app.services.store import StoreProtocol
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["couple"])
 
@@ -37,20 +44,27 @@ async def create_pair_invite(
 
 
 @router.post("/pair-invites/recover", response_model=PairInviteRecoverResponse)
+@limiter.limit("5/minute")
 async def recover_pair_invite(
+    request: Request,
     payload: PairInviteRecoverRequest,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> PairInviteRecoverResponse:
-    profile = store.get_profile(user_id)
-    profile_email = (profile.get("email") or "").lower().strip()
-    request_email = payload.email.lower().strip()
-    if not profile_email or profile_email != request_email:
+    # Adresin sahipliği kanıtlanmadan davet gösterilmez: aksi halde başkasının
+    # e-postasıyla kaydolan biri ona gönderilen daveti kullanabilirdi.
+    user = store.get_user_by_id(user_id)
+    if user is None or user.get("email_verified_at") is None:
         raise HTTPException(
-            status_code=403,
-            detail="You can only recover invites sent to your own email.",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Davetini e-postayla bulmak için önce e-posta adresini doğrula.",
         )
-    return PairInviteRecoverResponse.model_validate(store.recover_pair_invite(payload.email))
+    if user["email"].lower().strip() != payload.email.lower().strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yalnızca kendi e-posta adresine gönderilen davetleri bulabilirsin.",
+        )
+    return PairInviteRecoverResponse.model_validate(store.recover_pair_invite(user["email"]))
 
 
 @router.post("/pair-invites/redeem", response_model=CoupleResponse)
@@ -84,7 +98,9 @@ async def update_couple(
 
 
 @router.get("/couple/restorable", response_model=RestorableCoupleResponse)
+@limiter.limit("20/minute")
 async def get_restorable_couple(
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> RestorableCoupleResponse:
@@ -92,8 +108,68 @@ async def get_restorable_couple(
 
 
 @router.post("/couple/restore", response_model=CoupleResponse)
+@limiter.limit("20/minute")
 async def restore_couple(
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     store: StoreProtocol = Depends(get_data_store),
 ) -> CoupleResponse:
-    return CoupleResponse.model_validate(store.restore_couple(user_id))
+    return CoupleResponse.model_validate(await run_in_threadpool(store.restore_couple, user_id))
+
+
+def _send_restore_request_email(mailer: Mailer, email: dict[str, str | None]) -> None:
+    """İstek kaydedildikten sonra çalışır; gönderim hatası isteği etkilemez."""
+    try:
+        mailer.send_couple_restore_request(**email)
+    except Exception:
+        logger.exception("couple_restore_request_mail_failed")
+
+
+@router.post(
+    "/couple/restore-requests", response_model=RestorableCoupleResponse, status_code=status.HTTP_201_CREATED
+)
+@limiter.limit("5/hour")
+async def create_restore_request(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+    mailer: Mailer = Depends(get_mailer),
+) -> RestorableCoupleResponse:
+    result = await run_in_threadpool(store.create_restore_request, user_id)
+    background_tasks.add_task(_send_restore_request_email, mailer, result["_email"])
+    return RestorableCoupleResponse.model_validate(result)
+
+
+@router.post("/couple/restore-requests/accept", response_model=CoupleResponse)
+@limiter.limit("20/minute")
+async def accept_restore_request(
+    request: Request,
+    payload: RestoreRequestAnswer,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> CoupleResponse:
+    couple = await run_in_threadpool(store.accept_restore_request, user_id, str(payload.archived_couple_id))
+    return CoupleResponse.model_validate(couple)
+
+
+@router.post("/couple/restore-requests/decline", response_model=RestorableCoupleResponse)
+@limiter.limit("20/minute")
+async def decline_restore_request(
+    request: Request,
+    payload: RestoreRequestAnswer,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> RestorableCoupleResponse:
+    result = await run_in_threadpool(store.decline_restore_request, user_id, str(payload.archived_couple_id))
+    return RestorableCoupleResponse.model_validate(result)
+
+
+@router.delete("/couple/restore-requests", response_model=RestorableCoupleResponse)
+@limiter.limit("20/minute")
+async def cancel_restore_request(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+    store: StoreProtocol = Depends(get_data_store),
+) -> RestorableCoupleResponse:
+    return RestorableCoupleResponse.model_validate(await run_in_threadpool(store.cancel_restore_request, user_id))

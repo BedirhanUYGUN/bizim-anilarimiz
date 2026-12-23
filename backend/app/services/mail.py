@@ -1,8 +1,9 @@
 """E-posta gönderimi (Resend).
 
-Yalnızca iki işlemsel e-posta var: hesap doğrulama ve şifre sıfırlama.
-Gönderim yapılandırılmamışsa (dev ortamı) hata verilmez — bağlantı loglanır ve
-akış devam eder; böylece yerelde e-posta sağlayıcısı olmadan da çalışılabilir.
+İşlemsel e-postalar: hesap doğrulama, şifre sıfırlama ve bağlantıyı geri açma
+isteği. Gönderim yapılandırılmamışsa (dev ortamı) hata verilmez — uyarı loglanır
+ve akış devam eder; böylece yerelde e-posta sağlayıcısı olmadan da çalışılabilir.
+Loglara konu satırı değil gönderim türü yazılır.
 
 Gönderim başarısızlığı çağıranı bloke etmez: kullanıcıya her durumda aynı yanıt
 döner, aksi halde "bu e-posta kayıtlı mı" bilgisi sızardı.
@@ -11,6 +12,7 @@ döner, aksi halde "bu e-posta kayıtlı mı" bilgisi sızardı.
 from __future__ import annotations
 
 import logging
+from html import escape
 
 import httpx
 
@@ -23,12 +25,12 @@ class Mailer:
     def __init__(self, settings) -> None:
         self.settings = settings
 
-    def _send(self, *, to: str, subject: str, html: str, text: str) -> bool:
+    def _send(self, *, kind: str, to: str, subject: str, html: str, text: str) -> bool:
         if not self.settings.mail_enabled:
             logger.warning(
-                "mail_not_configured to=%s subject=%s — gonderim atlandi (icerik loglanmaz)",
+                "mail_not_configured to=%s kind=%s — gonderim atlandi (icerik loglanmaz)",
                 to,
-                subject,
+                kind,
             )
             return False
         try:
@@ -48,24 +50,25 @@ class Mailer:
                 timeout=self.settings.mail_timeout_seconds,
             )
         except httpx.HTTPError as exc:
-            logger.warning("mail_send_failed to=%s subject=%s error=%s", to, subject, exc)
+            logger.warning("mail_send_failed to=%s kind=%s error=%s", to, kind, exc)
             return False
         if not response.is_success:
             logger.warning(
-                "mail_send_failed to=%s subject=%s status=%s body=%s",
+                "mail_send_failed to=%s kind=%s status=%s body=%s",
                 to,
-                subject,
+                kind,
                 response.status_code,
                 response.text[:200],
             )
             return False
-        logger.info("mail_sent to=%s subject=%s", to, subject)
+        logger.info("mail_sent to=%s kind=%s", to, kind)
         return True
 
     # -- işlemsel e-postalar --------------------------------------------------
 
     def send_email_verification(self, *, to: str, link: str) -> bool:
         return self._send(
+            kind="email_verification",
             to=to,
             subject="Bizim Anılarımız — e-posta adresini doğrula",
             html=_layout(
@@ -80,6 +83,7 @@ class Mailer:
 
     def send_password_reset(self, *, to: str, link: str) -> bool:
         return self._send(
+            kind="password_reset",
             to=to,
             subject="Bizim Anılarımız — şifre sıfırlama",
             html=_layout(
@@ -93,8 +97,29 @@ class Mailer:
             text=f"Sifreni sifirlamak icin: {link}",
         )
 
+    def send_couple_restore_request(self, *, to: str, requester_name: str | None) -> bool:
+        # Ad kullanıcı girdisidir: mesaj taşımaya elverişli olmasın diye konuya hiç
+        # girmez, gövdede kısaltılır ve HTML'e kaçışlanarak yazılır.
+        name = " ".join((requester_name or "").split())[:40] or "Eski partnerin"
+        body = (
+            "Bizim Anılarımız'da seninle yeniden bağlanmak istiyor. İsteği kabul etmek ya da reddetmek "
+            "için uygulamaya giriş yap. İstek 14 gün geçerlidir; cevap vermezsen bağlantı kurulmaz."
+        )
+        footer = "Yeniden bağlanmak istemiyorsan bir şey yapman gerekmez."
+        return self._send(
+            kind="couple_restore_request",
+            to=to,
+            subject="Bizim Anılarımız — yeniden bağlanma isteği",
+            html=_layout(
+                title="Yeniden bağlanma isteği",
+                body=f"<strong>{escape(name)}</strong>, {body}",
+                footer=footer,
+            ),
+            text=f"{name}, {body}\n\n{footer}",
+        )
 
-def _layout(*, title: str, body: str, cta_label: str, cta_link: str, footer: str) -> str:
+
+def _layout(*, title: str, body: str, footer: str, cta_label: str | None = None, cta_link: str | None = None) -> str:
     page_style = (
         "margin:0;background:#faf7f5;color:#241c22;"
         "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif"
@@ -109,11 +134,17 @@ def _layout(*, title: str, body: str, cta_label: str, cta_link: str, footer: str
         '  <div style="max-width:520px;margin:0 auto;padding:32px 24px">',
         f'    <h1 style="font-size:20px;margin:0 0 16px">{title}</h1>',
         f'    <p style="font-size:15px;line-height:1.6;margin:0 0 24px">{body}</p>',
-        f'    <a href="{cta_link}" style="{button_style}">{cta_label}</a>',
+        *([f'    <a href="{cta_link}" style="{button_style}">{cta_label}</a>'] if cta_link else []),
         '    <p style="font-size:13px;line-height:1.6;color:#6d6069;margin:28px 0 0">'
         f'{footer}</p>',
-        '    <p style="font-size:12px;color:#6d6069;margin:16px 0 0;word-break:break-all">'
-        f'{cta_link}</p>',
+        *(
+            [
+                '    <p style="font-size:12px;color:#6d6069;margin:16px 0 0;word-break:break-all">'
+                f'{cta_link}</p>'
+            ]
+            if cta_link
+            else []
+        ),
         "  </div>",
         "</body></html>",
     ]
