@@ -10,6 +10,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import type { Palette } from "../constants/theme";
 import { useTheme, useThemedStyles } from "../context/ThemeContext";
+import { mapsConfigured } from "../lib/maps";
 import { AnimatedPressable } from "./AnimatedPressable";
 
 let MapView: React.ComponentType<any> | null = null;
@@ -78,14 +79,27 @@ export function LocationPicker({ value, onChange }: Props) {
     ? { ...value, latitudeDelta: 0.02, longitudeDelta: 0.02 }
     : ISTANBUL_REGION;
 
-  // No react-native-maps fallback
-  if (!MapView || !Marker) {
+  // Harita yokken yeni konum seçilemez; kayıtlı konum görünür ve kaldırılabilir.
+  if (!mapsConfigured || !MapView || !Marker) {
     return (
       <View style={styles.fallback}>
         <Ionicons name="map-outline" size={20} color={colors.muted} />
         <Text style={styles.fallbackText}>
-          Harita kütüphanesi yüklü değil. Konum eklemek için react-native-maps gerekli.
+          {value ? `Kayıtlı konum: ${value.latitude.toFixed(4)}, ${value.longitude.toFixed(4)}. ` : ""}
+          {mapsConfigured
+            ? "Harita kütüphanesi yüklü değil. Konum eklemek için react-native-maps gerekli."
+            : "Harita bu sürümde kapalı, haritadan konum seçilemez."}
         </Text>
+        {value ? (
+          <AnimatedPressable
+            onPress={handleRemove}
+            style={[styles.previewButton, styles.fallbackRemove]}
+            accessibilityRole="button"
+            accessibilityLabel="Konumu kaldır"
+          >
+            <Text style={styles.previewButtonLabel}>Kaldır</Text>
+          </AnimatedPressable>
+        ) : null}
       </View>
     );
   }
@@ -320,6 +334,11 @@ const makeStyles = (t: Palette) => {
     color: colors.muted,
     fontSize: 13,
     flex: 1,
+  },
+  fallbackRemove: {
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: "center",
   },
   });
 };

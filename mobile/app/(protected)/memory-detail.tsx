@@ -36,6 +36,7 @@ import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
 import { uploadMemoryAsset } from "../../src/utils/uploadMemoryAsset";
 import { createMemorySubmission, createOperationId, type SubmissionAsset } from "../../src/utils/memorySubmission";
 import { useMemoryDraft } from "../../src/hooks/useMemoryDraft";
+import { mapsConfigured } from "../../src/lib/maps";
 import { getPrivateCacheEpoch } from "../../src/lib/relationshipCache";
 import { extractDetail } from "../../src/utils/extractDetail";
 import { safeBack } from "../../src/utils/safeBack";
@@ -597,7 +598,7 @@ export default function MemoryDetailScreen() {
 
         {memory.latitude != null && memory.longitude != null ? (
           <View style={styles.locationSection}>
-            {MapView && RNMarker ? (
+            {mapsConfigured && MapView && RNMarker ? (
               <MapView
                 style={styles.miniMap}
                 initialRegion={{

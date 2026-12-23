@@ -27,6 +27,7 @@ import { extractDetail } from "../../../src/utils/extractDetail";
 import { hasCoordinatePair, parseCoordinatePair } from "../../../src/utils/validation";
 import { withDeadline } from "../../../src/utils/retry";
 import { useMemoryMapQuery, useMemoriesQuery } from "../../../src/hooks/useMemories";
+import { mapsConfigured } from "../../../src/lib/maps";
 import { getPrivateCacheEpoch } from "../../../src/lib/relationshipCache";
 import { useBucketListQuery } from "../../../src/hooks/useBucketList";
 import { useCoupleQuery } from "../../../src/hooks/useCouple";
@@ -361,18 +362,26 @@ export default function MapScreen() {
 
   const ActiveMapView = ClusterMapView ?? MapView;
 
-  // ─── Harita kütüphanesi yoksa fallback render ──────────────────────────────
+  // ─── Harita anahtarı ya da kütüphanesi yoksa fallback render ───────────────
 
-  if (!MapView || !Marker || !ActiveMapView) {
+  if (!mapsConfigured || !MapView || !Marker || !ActiveMapView) {
     return (
       <View style={styles.screen}>
-        <View style={styles.fallback}>
+        <ScrollView contentContainerStyle={[styles.fallback, { paddingTop: insets.top + 24, paddingBottom: tabBarHeight + 24 }]}>
           <Ionicons name="map" size={48} color={colors.secondary} />
           <Text style={styles.fallbackTitle}>Anı Haritası</Text>
-          <Text style={styles.fallbackText}>
-            Harita kütüphanesi yüklü değil. Yüklemek için:
-          </Text>
-          <Text style={styles.codeText}>npx expo install react-native-maps</Text>
+          {mapsConfigured ? (
+            <>
+              <Text style={styles.fallbackText}>
+                Harita kütüphanesi yüklü değil. Yüklemek için:
+              </Text>
+              <Text style={styles.codeText}>npx expo install react-native-maps</Text>
+            </>
+          ) : (
+            <Text style={styles.fallbackText}>
+              Harita bu sürümde kapalı. Açmak için Google Maps anahtarı ekleyip uygulamayı yeniden derle.
+            </Text>
+          )}
           {mapQuery.isLoading ? (
             <ActivityIndicator size="large" color={colors.primary} />
           ) : mapQuery.isError ? (
@@ -401,7 +410,7 @@ export default function MapScreen() {
               ))}
             </>
           )}
-        </View>
+        </ScrollView>
       </View>
     );
   }
@@ -1231,7 +1240,7 @@ function makeStyles(t: Palette) {
     // ─── Fallback ekran ───────────────────────────────────────────
     mutedText: { color: colors.muted },
     fallback: {
-      flex: 1,
+      flexGrow: 1,
       padding: 24,
       gap: 12,
       justifyContent: "center",

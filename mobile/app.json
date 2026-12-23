@@ -37,13 +37,7 @@
       "typedRoutes": true
     },
     "android": {
-      "googleServicesFile": "./google-services.json",
       "package": "com.novagraph.bizimanilarimiz",
-      "config": {
-        "googleMaps": {
-          "apiKey": ""
-        }
-      },
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/app-icon.png",
         "backgroundColor": "#fff7f1"
@@ -51,10 +45,7 @@
     },
     "extra": {
       "router": {},
-      "expo-navigation-bar": {},
-      "eas": {
-        "projectId": "00000000-0000-0000-0000-000000000000"
-      }
+      "expo-navigation-bar": {}
     }
   }
 }

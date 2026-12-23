@@ -9,5 +9,8 @@ expo-env.d.ts
 /android
 /ios
 
+# Firebase ayarı — isteğe bağlı, herkes kendi dosyasını koyar
+/google-services.json
+
 # expo export (CI build doğrulaması) çıktısı
 /dist
