@@ -38,8 +38,8 @@ from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
-#: Bucket başına boyut ve MIME kısıtları. Değerler Supabase'deki bucket
-#: tanımlarıyla (migration 03) birebir aynıdır; istemci davranışı değişmesin.
+#: Bucket başına boyut ve MIME kısıtları. Değerler Supabase
+#: dönemindeki bucket tanımlarıyla birebir aynıdır; istemci davranışı değişmesin.
 BUCKET_RULES: dict[str, "BucketRule"] = {}
 
 

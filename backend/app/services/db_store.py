@@ -581,7 +581,7 @@ class DatabaseStore:
            Karşı taraf restore_couple ile geri alabilir.
         3. Bu kullanıcının yazdığı tüm memories'i sil — DB cascade:
               memories → memory_media (cascade), memory_comments (cascade),
-              notifications_log.related_memory_id (cascade, mig 18).
+              notifications_log.related_memory_id (cascade).
            ÖNEMLI: bucket_list_completions.proof_memory_id `on delete restrict`
            olduğu için önce ilişkili completion'ları silmek gerek.
         4. Pair invites (yarattığı/kabul ettiği): cascade `on delete cascade`
@@ -624,7 +624,7 @@ class DatabaseStore:
             in_filter = list(memory_ids)
             self._delete("bucket_list_completions", filters={"proof_memory_id": In(in_filter)})
             # 3b) Memory'leri sil. DB cascade memory_media, memory_comments,
-            # notifications_log.related_memory_id (mig 18) ile beraber temizler.
+            # notifications_log.related_memory_id ile beraber temizler.
             self._delete("memories", filters={"id": In(in_filter)})
 
         # 4) Pair invites — kullanıcının yarattığı veya kabul ettiği.
@@ -781,7 +781,7 @@ class DatabaseStore:
         related_id = related_memory_id or related_resource_id or "none"
         dedupe_key = f"{notification_type}:{couple_id}:{related_id}"
         # Application-level idempotency check. DB'de `dedupe_key` UNIQUE constraint
-        # var (migration 01); yarış durumunda benzersizlik ihlali sessizce yutulur.
+        # var; yarış durumunda benzersizlik ihlali sessizce yutulur.
         existing = self._find_one("notifications_log", filters={"dedupe_key": dedupe_key}, select="id")
         if existing:
             return None
@@ -870,9 +870,9 @@ class DatabaseStore:
 
         # B-010 idempotency: aynı kullanıcı için kabul edilmemiş davet varsa onu
         # tazele. B-030: `expires_at gte now` filtresi KALDIRILDI; süresi dolmuş
-        # ama kabul edilmemiş davet de bulunmalı. Aksi halde migration 18'deki
-        # partial unique index (accepted_by_profile_id IS NULL, expiry koşulu yok)
-        # yeni INSERT'i engeller → PostgREST 23505 → HTTP 409 ve kullanıcı temizlik
+        # ama kabul edilmemiş davet de bulunmalı. Aksi halde `idx_pair_invites_one_active_per_creator`
+        # partial unique index'i (accepted_by_profile_id IS NULL, expiry koşulu yok)
+        # yeni INSERT'i engeller → PostgreSQL 23505 → HTTP 409 ve kullanıcı temizlik
         # cron'una kadar yeni davet oluşturamaz. Satırı reuse edip code + expires_at
         # resetleyerek unique index çakışması olmadan taze geçerli kod üretilir.
         existing = self._find_one(
@@ -892,7 +892,7 @@ class DatabaseStore:
             # tazelenir. Hâlâ geçerli davette kodu yeniden üretmek, kullanıcının
             # zaten paylaştığı kodu geçersiz kılar → eşleşme akışında regresyon.
             # B-030: süresi dolmuş kabul edilmemiş davet bu dalda reuse edilir;
-            # böylece migration 18'deki partial unique index INSERT'i engellemez.
+            # böylece partial unique index INSERT'i engellemez.
             existing_expires_at = as_datetime(existing["expires_at"])
             if existing_expires_at <= utcnow():
                 patch_payload["code"] = generate_invite_code()
@@ -1010,8 +1010,8 @@ class DatabaseStore:
             # B-021 / S-018: solo anıların couple'a iliştirilmesi opt-in.
             # Davet sahibi create_pair_invite sırasında attach_existing_memories=True
             # set ettiyse aktarılır; aksi halde anılar kişisel kalır. InMemoryStore
-            # ile parite (store.py:redeem_pair_invite). Migration 17 kolonu
-            # default false ile sağlar; eski kayıtlar otomatik opt-out.
+            # ile parite (store.py:redeem_pair_invite). Kolon
+            # default false ile gelir; eski kayıtlar otomatik opt-out.
             if invite.get("attach_existing_memories"):
                 self._attach_solo_memories_to_couple(invite["created_by_profile_id"], couple["id"])
         return self.get_couple(user_id)
@@ -1760,9 +1760,8 @@ class DatabaseStore:
                 if exc.status_code in {403, 404}:
                     return False
                 raise
-            # RLS migration 06 ile simetri: silme yetkisi yalnızca yazara aittir.
-            # Service role RLS'i bypass ettiği için bu kontrolü uygulama katmanında
-            # tekrar uyguluyoruz; aksi halde herhangi bir couple üyesi silebilir.
+            # Silme yetkisi yalnızca yazara aittir. Veritabanında RLS olmadığı için
+            # kontrol burada yapılır; aksi halde herhangi bir couple üyesi silebilir.
             if memory["author_id"] != user_id:
                 raise HTTPException(
                     status_code=403,
@@ -1882,9 +1881,8 @@ class DatabaseStore:
 
     def delete_memory_comment(self, user_id: str, memory_id: str, comment_id: str) -> None:
         """A9 — Yorum silme. Couple üyeliği erişim için gerek, ama yazar dışında
-        kimse silemez. RLS şu an memory_comments için DELETE policy'si tanımlı
-        değil (mig 13 missing_delete_rls); service role bypass eder. Bu yüzden
-        app-layer authorisation kritik.
+        kimse silemez. Veritabanında RLS olmadığı için bu kuralı yalnızca
+        buradaki kontrol uygular.
         """
         # Erişim kontrolü (404 cross-couple, 403 solo memory).
         self._writable_memory(user_id, memory_id)
@@ -2554,9 +2552,8 @@ class DatabaseStore:
             or len(couple_recent) >= NUDGE_PER_COUPLE_PER_MINUTE_CAP
         ):
             raise HTTPException(status_code=429, detail="Çok sık dürtüyorsun, biraz bekle.")
-        # B-026: 24 saatlik couple başına dürtme tavanı. count exact endpoint
-        # yerine PostgREST Range header'ı kullanılır; düşük trafikte tek round-trip
-        # idiomatic kalıyor.
+        # B-026: 24 saatlik couple başına dürtme tavanı. Düşük trafikte
+        # tek sorgu yeterli.
         daily_threshold = utcnow() - timedelta(hours=24)
         daily = self._get_many(
             "notifications_log",
@@ -2618,8 +2615,8 @@ class DatabaseStore:
         )
 
     def claim_notification(self, notification_id: str) -> bool:
-        """At-most-once CLAIM: `PATCH ... delivered_at=now() WHERE id=X AND
-        delivered_at IS NULL`. PostgREST etkilenen satırları döndürür; dönen
+        """At-most-once CLAIM: `UPDATE ... delivered_at=now() WHERE id=X AND
+        delivered_at IS NULL`. Sorgu etkilenen satırları döndürür; dönen
         liste boşsa bildirim zaten claim'lenmiş (başka dispatch aldı) → False.
         Bu, uzun dispatch sırasında ikinci cron'un aynı bildirimi yeniden
         göndermesini engeller (çift push koruması).

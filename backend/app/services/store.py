@@ -1101,7 +1101,7 @@ class InMemoryStore:
         # B-010 idempotency: aynı kullanıcı için kabul edilmemiş davet varsa onu
         # yeniden kullan. Birden fazla davet üretmek partner bağlama akışını
         # karıştırır. B-030: süresi dolmuş ama kabul edilmemiş davet de bulunur
-        # (expiry filtresi yok); aksi halde production'da migration 18'deki partial
+        # (expiry filtresi yok); aksi halde production'da partial
         # unique index INSERT'i engeller, InMemory tarafında da gereksiz duplicate
         # satır kalırdı.
         existing = next(
@@ -1635,7 +1635,7 @@ class InMemoryStore:
             if exc.status_code in {403, 404}:
                 return False
             raise
-        # RLS migration 06 ile simetri: silme yetkisi yalnızca yazara aittir.
+        # Silme yetkisi yalnızca yazara aittir.
         # Couple üyeliği erişim için yeterli ama silme için değildir.
         if memory["author_id"] != user_id:
             raise HTTPException(

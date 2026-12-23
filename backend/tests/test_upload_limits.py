@@ -137,7 +137,7 @@ def test_sniff_content_type(head: bytes, expected: str | None) -> None:
     "name,declared,body,status",
     [
         ("a.jpg", "image/jpeg", JPEG, 200),
-        # Android seçici WebP'yi JPEG'e çevirip eski türü bildirebiliyor (Karar 1).
+        # Android seçici WebP'yi JPEG'e çevirip eski türü bildirebiliyor.
         ("a.webp", "image/webp", JPEG, 200),
         ("a.mov", "video/quicktime", MP4, 200),
         ("a.jpg", "image/jpeg", MP4, 400),

@@ -30,8 +30,8 @@ class PairInviteResponse(APIModel):
 
 class PairInviteRedeemRequest(APIModel):
     # S-005: Davet kodu 10 karakter alfanumerik (upper). 36^10 ≈ 3.6e15 olasılık;
-    # 6 karakter (2.1e9) brute-force'a açıktı. PostgREST eq.{code} filtresine
-    # güvenle aktarılır.
+    # 6 karakter (2.1e9) brute-force'a açıktı. Yalnız bu
+    # karakterler kabul edilir.
     code: str = Field(..., min_length=10, max_length=10, pattern=r"^[A-Z0-9]{10}$")
 
 

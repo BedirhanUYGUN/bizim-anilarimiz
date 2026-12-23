@@ -170,7 +170,7 @@ class MemoryMapPoint(APIModel):
 
 
 class UploadPresignRequest(APIModel):
-    # S-007: file_name PostgREST storage path'inde kullanılır; sadece güvenli karakter
+    # S-007: file_name depolama yolunda kullanılır; sadece güvenli karakter
     # seti kabul edilir. Aksi halde traversal/injection riski.
     file_name: str = Field(..., min_length=1, max_length=200)
     content_type: str = Field(..., min_length=3, max_length=100)

@@ -115,10 +115,10 @@ def create_app() -> FastAPI:
 
     @app.get("/health/version")
     async def version() -> dict[str, str]:
-        """Calisan surumun commit'i. CI, deploy'un gercekten dondugunu bununla dogrular.
+        """Çalışan sürümün commit'i (`GIT_COMMIT` ortam değişkeninden gelir).
 
-        Commit SHA gizli bilgi degil (depo zaten GitHub'da); yayilan surumu
-        disaridan dogrulayabilmek operasyonel olarak daha degerli.
+        Commit SHA gizli bilgi değildir; yayındaki sürümü dışarıdan
+        doğrulamaya yarar.
         """
         return {"commit": os.getenv("GIT_COMMIT", "unknown")}
 

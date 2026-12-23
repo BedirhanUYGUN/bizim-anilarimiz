@@ -1,10 +1,8 @@
-# Gelistirme yigini: veritabani + API + scheduler.
+# Geliştirme yığını: veritabanı + migration + API + scheduler.
 #
-# Kullanim:
-#   cp .env.example .env   (degerleri doldur)
+# Kullanım:
+#   cp .env.example .env   (sırları üretme komutu dosyanın başında)
 #   docker compose up --build
-#
-# Uretim icin deploy/vps/docker-compose.prod.yml overlay'i ile birlikte kosulur.
 
 x-api-build: &api-build
   context: ./backend
@@ -16,7 +14,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-darling}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD zorunlu. .env.example dosyasini .env olarak kopyalayip doldurun.}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD zorunlu. .env.example dosyasını .env olarak kopyalayıp doldurun.}
       POSTGRES_DB: ${POSTGRES_DB:-darling}
       TZ: UTC
     ports:
@@ -35,7 +33,7 @@ services:
       timeout: 3s
       retries: 10
 
-  # Sema migrationlari. API ancak bu is basariyla bitince baslar.
+  # Şema migration'ları. API ancak bu iş başarıyla bitince başlar.
   migrate:
     build: *api-build
     image: darling-api:local
@@ -63,18 +61,25 @@ services:
       BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-}
       DATABASE_URL: postgresql://${POSTGRES_USER:-darling}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD zorunlu}@db:5432/${POSTGRES_DB:-darling}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_TIMEOUT_SECONDS: ${DB_TIMEOUT_SECONDS:-15}
       JWT_SECRET: ${JWT_SECRET:-}
       ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-30}
       REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-60}
+      EMAIL_TOKEN_TTL_MINUTES: ${EMAIL_TOKEN_TTL_MINUTES:-60}
       REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-false}
       STORAGE_ROOT: /data/storage
       STORAGE_SIGNING_SECRET: ${STORAGE_SIGNING_SECRET:-}
+      STORAGE_BUCKET_MEMORIES: ${STORAGE_BUCKET_MEMORIES:-memories}
+      STORAGE_BUCKET_AVATARS: ${STORAGE_BUCKET_AVATARS:-avatars}
+      STORAGE_BUCKET_CAPSULES: ${STORAGE_BUCKET_CAPSULES:-capsules}
+      STORAGE_BUCKET_BUCKET_PROOFS: ${STORAGE_BUCKET_BUCKET_PROOFS:-bucket-proofs}
       STORAGE_QUOTA_MB_PER_USER: ${STORAGE_QUOTA_MB_PER_USER:-1024}
       STORAGE_MIN_FREE_MB: ${STORAGE_MIN_FREE_MB:-2048}
       PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-http://127.0.0.1:8000}
       PUBLIC_WEB_BASE_URL: ${PUBLIC_WEB_BASE_URL:-http://127.0.0.1:8000}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_TIMEOUT_SECONDS: ${MAIL_TIMEOUT_SECONDS:-10}
       INTERNAL_JOB_TOKEN: ${INTERNAL_JOB_TOKEN:-}
       MEMORY_FEED_PAGE_SIZE: ${MEMORY_FEED_PAGE_SIZE:-20}
       INVITE_TTL_HOURS: ${INVITE_TTL_HOURS:-24}
@@ -94,7 +99,7 @@ services:
       timeout: 5s
       retries: 6
 
-  # pg_cron'un yerini alan zamanlayici. API ile ayni imaj, farkli komut.
+  # Zamanlanmış işleri tetikler. API ile aynı imaj, farklı komut.
   scheduler:
     build: *api-build
     image: darling-api:local

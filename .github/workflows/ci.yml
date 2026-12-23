@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  # main'e ard arda gelen push'larda son deploy kazanir ve deploylar ust uste
-  # binmez. PR kosumlari ise iptal edilir, runner bosa harcanmaz.
+  # PR'a yeni commit gelince eski koşum iptal edilir, runner boşa harcanmaz.
+  # main koşumları yarıda kesilmez.
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -29,7 +29,7 @@ jobs:
 
     services:
       postgres:
-        # Entegrasyon testleri uretimdeki surumun aynisina karsi kosar.
+        # Entegrasyon testleri docker-compose.yml'deki sürümün aynısına karşı koşar.
         image: postgres:17-alpine
         env:
           POSTGRES_USER: darling
@@ -95,87 +95,27 @@ jobs:
       - name: Lint, typecheck, and test mobile
         run: npm run ci
 
-      - name: Expo Doctor (proje ve bagimlilik sagligi)
+      - name: Expo Doctor (proje ve bağımlılık sağlığı)
         run: npx expo-doctor
 
-      - name: Build dogrulamasi (Metro bundle - android + ios)
+      - name: Build doğrulaması (Metro bundle - android + ios)
         run: |
           npx expo export --platform android --output-dir dist/android
           npx expo export --platform ios --output-dir dist/ios
 
   image:
-    name: Docker imaji derlenebiliyor mu
+    name: Docker imajı derlenebiliyor mu
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
-      # Sunucudaki deploy ayni Dockerfile'i kullanir; yerelde gecen ama imaja
-      # girmeyen dosyalar burada, deploy'dan once yakalanir.
+      # Yerelde geçen ama imaja girmeyen dosyalar burada yakalanır.
       - name: Build API image
         run: docker build -t darling-api:ci ./backend
 
-      - name: Compose dosyalari gecerli mi
-        run: |
-          docker compose -f docker-compose.yml \
-            -f deploy/vps/docker-compose.prod.yml config --quiet
+      - name: Compose dosyası geçerli mi
+        run: docker compose -f docker-compose.yml config --quiet
         env:
           POSTGRES_PASSWORD: ci-placeholder
-          ACME_EMAIL: ci@example.com
-
-  deploy:
-    name: VPS'e deploy
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Yalnizca main'e push'ta ve testler gectikten sonra.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [backend, mobile, image]
-    environment: production
-
-    steps:
-      # deploy.sh runner'dan stdin ile besleniyor; dosyanin calisma dizininde
-      # olmasi icin depo checkout edilmeli.
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: SSH anahtarini hazirla
-        run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          printf '%s\n' "${{ secrets.VPS_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
-          chmod 644 ~/.ssh/known_hosts
-
-      - name: Deploy
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          GIT_COMMIT: ${{ github.sha }}
-        run: |
-          # Betik stdin ile beslenmez: sunucuda stdin okuyan bir komut
-          # (docker compose exec gibi) betigin geri kalanini yutar ve betik
-          # sessizce erken biter. Once kopyalanir, sonra dosyadan calistirilir.
-          scp -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes \
-            deploy/vps/deploy.sh "$VPS_USER@$VPS_HOST:/tmp/darling-deploy.sh"
-          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes "$VPS_USER@$VPS_HOST" \
-            "GIT_COMMIT=$GIT_COMMIT bash /tmp/darling-deploy.sh; rc=\$?; rm -f /tmp/darling-deploy.sh; exit \$rc"
-
-      - name: Yayin dogrulamasi
-        env:
-          HEALTH_URL: ${{ secrets.PRODUCTION_HEALTH_URL }}
-          EXPECTED_COMMIT: ${{ github.sha }}
-        run: |
-          # Deploy betigi zaten ic agdan sagligi dogruladi; burada disaridan,
-          # gercek alan adi ve TLS uzerinden calisan surumu kontrol ediyoruz.
-          for attempt in $(seq 1 20); do
-            body="$(curl -fsS "$HEALTH_URL/health/version" || true)"
-            echo "deneme $attempt: $body"
-            if [ "$body" = "{\"commit\":\"$EXPECTED_COMMIT\"}" ]; then
-              echo "Yayin dogrulandi: $EXPECTED_COMMIT"
-              exit 0
-            fi
-            sleep 6
-          done
-          echo "Canli surum beklenen commit'e ulasmadi: $EXPECTED_COMMIT"
-          exit 1

@@ -1,11 +1,10 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
-# Sunucuda kosan dosyalar her zaman LF ile checkout edilir; Windows'ta CRLF ile
-# yazilirlarsa Linux'ta "bad interpreter" ya da bozuk yapilandirma hatasi verirler.
+# Linux container'ında koşan dosyalar her zaman LF ile checkout edilir; Windows'ta
+# CRLF ile yazılırlarsa "bad interpreter" ya da bozuk yapılandırma hatası verirler.
 *.sh        text eol=lf
 Dockerfile  text eol=lf
-Caddyfile   text eol=lf
 *.yml       text eol=lf
 *.yaml      text eol=lf
 *.sql       text eol=lf

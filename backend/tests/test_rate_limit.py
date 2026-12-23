@@ -28,6 +28,8 @@ def app_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv("AUTH_DEV_FALLBACK_ENABLED", "true")
     # Production guard'ları gevşetmek için APP_ENV=development.
     monkeypatch.setenv("APP_ENV", "development")
+    # Kökteki .env dolu olsa da bellek içi depo kullanılsın.
+    monkeypatch.setenv("DATABASE_URL", "")
 
     # Settings singleton'ı sıfırla — env değişiklikleri devreye girsin.
     from app.core.config import get_settings

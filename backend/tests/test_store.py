@@ -158,7 +158,7 @@ def test_create_pair_invite_refreshes_expired_unaccepted_invite(store: InMemoryS
     """B-030 — Süresi dolmuş ama kabul edilmemiş davet varken create_pair_invite
     hata vermeden mevcut satırı tazeler: yeni kod, yeni geçerlilik, duplicate yok.
 
-    DatabaseStore tarafında migration 18'deki partial unique index süresi dolmuş
+    DatabaseStore tarafında partial unique index süresi dolmuş
     kabul edilmemiş daveti reuse zorunlu kılar; InMemoryStore de aynı semantiğe
     hizalanır (yeni satır yerine satır yeniden kullanılır)."""
     bootstrap_profiles(store)
@@ -2412,7 +2412,7 @@ def test_restore_couple_does_not_touch_other_users_memories(store: InMemoryStore
 # ---------------------------------------------------------------------------
 
 def test_delete_memory_by_partner_forbidden(store: InMemoryStore) -> None:
-    """A1 — Couple üyesi de olsa, yalnızca yazar silebilir (RLS migration 06 simetrisi)."""
+    """A1 — Couple üyesi de olsa, yalnızca yazar silebilir."""
     bootstrap_couple(store)
     memory = store.create_memory("alice", {"text": "Alice'in anısı", "media": []})
 

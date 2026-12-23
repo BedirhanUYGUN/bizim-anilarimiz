@@ -18,7 +18,6 @@ coverage/
 *.pyd
 *.log
 *.egg-info/
-supabase/.temp/
 expo-env.d.ts
 
 # Preserve the mobile/.gitignore CNG and export exclusions.

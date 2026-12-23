@@ -17,21 +17,20 @@ coverage/
 *.pyd
 *.log
 
-# Codex review transient output
-.claude/codex-review-*.md
-
-# Local Claude Code settings (may contain tokens/keys)
-.claude/settings.local.json
-
-# Team mode runtime artifacts (contracts, phase logs)
-.claude/team-runs/
-
 # Python build artifacts
 *.egg-info/
 
-# Supabase local temp
-supabase/.temp/
+# API compose dışında çalışınca yüklenen dosyalar
+backend/var/
 
-# MCP sunucu ayarı (credential içerebilir, lokal tutulur)
+# İmza ve kimlik dosyaları
+credentials.json
+*.jks
+*.keystore
+*.p8
+*.p12
+
+# Yerel araç ayarları (kimlik bilgisi içerebilir)
+.claude/
 .mcp.json
 

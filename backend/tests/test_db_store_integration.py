@@ -683,7 +683,7 @@ def test_dashboard_shape(store) -> None:
 
 
 def test_notifications_are_recipient_scoped(store) -> None:
-    """A1 denetim bulgusu: panel yalnızca kullanıcının kendi bildirimlerini göstermeli."""
+    """Panel yalnızca kullanıcının kendi bildirimlerini göstermeli."""
     alice = _make_user(store, "alice")
     bob = _make_user(store, "bob")
     _pair(store, alice, bob)
