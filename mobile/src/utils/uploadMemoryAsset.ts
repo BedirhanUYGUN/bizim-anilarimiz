@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import { compressImage } from "./imageCompression";
 import { retryWithBackoff } from "./retry";
 import { UploadError, uploadFile } from "./upload";
+import { readImageType, uploadFileName } from "./uploadFormat";
 import type { SubmissionAsset } from "./memorySubmission";
 
 /** Native file uploads keep binary bytes outside the JS heap. */
@@ -11,20 +12,16 @@ export async function uploadMemoryAsset(asset: SubmissionAsset, getScope: () => 
   function assertScope() { if (!scope || getScope() !== scope) throw new Error("Oturum veya partner değişti."); }
   assertScope();
   progress(`${asset.fileName} hazırlanıyor…`);
-  let uri = asset.uri; let mimeType = asset.mimeType; let name = asset.fileName;
+  let uri = asset.uri; let mimeType = asset.mimeType;
   if (asset.type === "photo") {
-    const compressed = await compressImage(uri, mimeType);
-    assertScope(); uri = compressed.uri;
-    if (compressed.mimeType !== mimeType) {
-      mimeType = compressed.mimeType;
-      name = name.replace(/\.[^.]+$/, "") + (mimeType === "image/png" ? ".png" : ".jpg");
-    }
+    const compressed = await compressImage(uri, await readImageType(uri) ?? mimeType);
+    assertScope(); uri = compressed.uri; mimeType = compressed.mimeType;
   }
   const info = await FileSystem.getInfoAsync(uri);
   assertScope();
   if (!info.exists) throw new Error("Taslak dosyası cihazda bulunamadı.");
   const size = typeof info.size === "number" ? info.size : asset.fileSize ?? 0;
-  const presign = await api.createUploadPresign({ file_name: name, content_type: mimeType, folder: "memories", content_length: size });
+  const presign = await api.createUploadPresign({ file_name: uploadFileName(asset.fileName, mimeType), content_type: mimeType, folder: "memories", content_length: size });
   assertScope();
   await retryWithBackoff(() => {
     assertScope();

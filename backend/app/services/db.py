@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -30,10 +31,10 @@ logger = logging.getLogger(__name__)
 
 
 # Veritabanı kısıtları, uygulamanın iş kurallarının bir parçasıdır: benzersizlik
-# ihlali "bu kayıt zaten var" demektir, trigger'daki `raise exception` ise
-# doğrudan kullanıcıya gösterilecek bir doğrulama mesajıdır. Sürücü hatalarını
-# burada HTTP sözleşmesine çeviriyoruz ki store katmanı tek bir hata tipiyle
-# çalışsın (Supabase/PostgREST döneminde de sözleşme buydu).
+# ihlali "bu kayıt zaten var" demektir. Sürücü hatalarını burada HTTP
+# sözleşmesine çeviriyoruz ki store katmanı tek bir hata tipiyle çalışsın.
+# Veritabanının kendi metni (trigger mesajları dahil) İngilizcedir ya da kayıt
+# değeri taşır; kullanıcıya dönmez, değerleri çıkarılıp loglanır.
 _ERROR_STATUS: dict[type[Exception], int] = {
     pg_errors.UniqueViolation: 409,
     pg_errors.ForeignKeyViolation: 409,
@@ -47,13 +48,31 @@ _ERROR_STATUS: dict[type[Exception], int] = {
 }
 
 
+_ERROR_DETAIL = {
+    400: "Gönderilen bilgi geçerli değil. Kontrol edip tekrar dene.",
+    409: "Bu işlem mevcut kayıtlarla çakışıyor. Yenileyip tekrar dene.",
+}
+
+# Tırnak içi ve `anahtar=değer` parçaları satır değeri taşıyabilir.
+_LOGGED_VALUES = re.compile(r'".*"|=\S+', re.DOTALL)
+
+
 def _translate(exc: psycopg.Error) -> HTTPException:
-    for error_type, status in _ERROR_STATUS.items():
-        if isinstance(exc, error_type):
-            detail = (getattr(exc, "diag", None) and exc.diag.message_primary) or str(exc)
-            return HTTPException(status_code=status, detail=detail.strip())
-    logger.exception("Beklenmeyen veritabani hatasi", exc_info=exc)
-    return HTTPException(status_code=500, detail="Veritabanı hatası.")
+    status = next((code for error_type, code in _ERROR_STATUS.items() if isinstance(exc, error_type)), None)
+    # `exc_info` verilmez: sürücünün DETAIL satırı bütün satır değerlerini yazar.
+    logger.log(
+        logging.ERROR if status is None else logging.WARNING,
+        "database_error type=%s sqlstate=%s table=%s constraint=%s message=%s",
+        type(exc).__name__,
+        exc.sqlstate,
+        exc.diag.table_name,
+        exc.diag.constraint_name,
+        _LOGGED_VALUES.sub("…", exc.diag.message_primary or str(exc)),
+        stack_info=status is None,
+    )
+    if status is None:
+        return HTTPException(status_code=500, detail="Veritabanı hatası.")
+    return HTTPException(status_code=status, detail=_ERROR_DETAIL[status])
 
 
 # ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ from app.services.storage import ObjectStorage
 def downloads(tmp_path, monkeypatch):
     storage = ObjectStorage(SimpleNamespace(
         storage_root=str(tmp_path), storage_signing_secret="storage-test-" + "x" * 32,
-        public_api_base_url="http://testserver",
+        public_api_base_url="http://testserver", storage_min_free_mb=0,
     ))
     path = f"memories/{uuid4()}/clip.mp4"
     storage.write(path, b"0123456789abcdef", content_type="video/mp4")

@@ -155,6 +155,8 @@ class MemoryResponse(APIModel):
     longitude: float | None = None
     media: list[MemoryMediaResponse]
     comments: list[MemoryCommentResponse]
+    # Kullanıcının ayrıldığı bir bağlantıda eklediği anı: yalnız kendisi görür, salt okunur.
+    archived: bool = False
     created_at: datetime
     updated_at: datetime
 

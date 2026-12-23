@@ -32,6 +32,8 @@ export type Memory = {
   comments: MemoryComment[];
   created_at: string;
   updated_at: string;
+  /** Ayrılınan bağlantıdan kalan, yalnız yazarının gördüğü salt okunur anı. Eski sunucu göndermez. */
+  archived?: boolean;
 };
 
 export type MemoryMediaInput = {
@@ -347,12 +349,23 @@ export type CoupleUpdate = {
 // Couple restore (D3)
 export type RestorableReason = "no_archived_couple" | "partner_re_paired" | "self_re_paired";
 
+export type RestoreRequest = {
+  direction: "incoming" | "outgoing";
+  status: "pending" | "declined";
+  created_at: string;
+  expires_at: string;
+  retry_after: string | null;
+};
+
 export type RestorableCouple = {
   restorable: boolean;
   archived_couple_id: string | null;
   partner: PublicCoupleMember | null;
   archived_at: string | null;
   reason: RestorableReason | null;
+  /** true ise bağlantı ancak karşı tarafın onayıyla açılır. */
+  requires_consent: boolean;
+  request: RestoreRequest | null;
 };
 
 // Device Token (F3.4)

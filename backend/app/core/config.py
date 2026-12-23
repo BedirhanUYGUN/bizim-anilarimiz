@@ -77,6 +77,9 @@ class Settings:
         self.storage_bucket_avatars = os.getenv("STORAGE_BUCKET_AVATARS", "avatars")
         self.storage_bucket_capsules = os.getenv("STORAGE_BUCKET_CAPSULES", "capsules")
         self.storage_bucket_bucket_proofs = os.getenv("STORAGE_BUCKET_BUCKET_PROOFS", "bucket-proofs")
+        # Kişi başına kota ve diskte her zaman boş kalacak alan. 0 = kapalı.
+        self.storage_quota_mb_per_user = _int_env("STORAGE_QUOTA_MB_PER_USER", 1024)
+        self.storage_min_free_mb = _int_env("STORAGE_MIN_FREE_MB", 2048)
 
         # -- dış adresler ve e-posta ------------------------------------------
         # İmzalı dosya bağlantıları bu adres üzerinden üretilir; mobil istemci

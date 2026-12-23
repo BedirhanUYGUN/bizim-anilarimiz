@@ -1,5 +1,5 @@
 import { usePrivateMutation } from "./usePrivateMutation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -52,14 +52,23 @@ export function useRecoverInvite() {
   });
 }
 
+// ─── Resend verification mutation ─────────────────────────────────────────────
+// Invite recovery needs a verified address; this sends the missing e-mail.
+
+export function useResendVerification() {
+  return usePrivateMutation({
+    mutationFn: () => api.resendVerification(),
+  });
+}
+
 // ─── Restorable couple query ──────────────────────────────────────────────────
 
-export function useRestorableCouple() {
+export function useRestorableCouple(enabled = true) {
   const { status } = useAuth();
   return useQuery<RestorableCouple>({
     queryKey: qk.coupleRestorable(),
     queryFn: () => api.getRestorableCouple(),
-    enabled: status === "authenticated",
+    enabled: enabled && status === "authenticated",
     staleTime: 30_000,
   });
 }
@@ -73,5 +82,54 @@ export function useRestoreCouple() {
   return usePrivateMutation({
     mutationFn: () => api.restoreCouple(),
     onSuccess: (couple: Couple) => resetRelationshipCache(queryClient, couple),
+    onError: () => refreshRestoreState(queryClient),
+  }, { changesPrivateScope: true });
+}
+
+// ─── Restore request mutations ────────────────────────────────────────────────
+// Not optimistic: the other person can answer, withdraw or re-pair at any time.
+// A rejected action therefore also re-reads both the request and the couple.
+
+function refreshRestoreState(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: qk.couple() });
+}
+
+function useRestoreRequestMutation<TVariables = void>(
+  mutationFn: (variables: TVariables) => Promise<RestorableCouple>,
+) {
+  const queryClient = useQueryClient();
+  return usePrivateMutation({
+    mutationFn,
+    onSuccess: (restorable: RestorableCouple) => {
+      // A read that started before this action must not bring the old state back.
+      void queryClient.cancelQueries({ queryKey: qk.coupleRestorable() });
+      queryClient.setQueryData(qk.coupleRestorable(), restorable);
+    },
+    onError: () => refreshRestoreState(queryClient),
+  });
+}
+
+export function useCreateRestoreRequest() {
+  return useRestoreRequestMutation(() => api.createRestoreRequest());
+}
+
+export function useDeclineRestoreRequest() {
+  return useRestoreRequestMutation(
+    (archivedCoupleId: RestorableCouple["archived_couple_id"]) => api.declineRestoreRequest(archivedCoupleId),
+  );
+}
+
+export function useCancelRestoreRequest() {
+  return useRestoreRequestMutation(() => api.cancelRestoreRequest());
+}
+
+/** Accepting reopens the couple, so it replaces the private scope like a restore. */
+export function useAcceptRestoreRequest() {
+  const queryClient = useQueryClient();
+  return usePrivateMutation({
+    mutationFn: (archivedCoupleId: RestorableCouple["archived_couple_id"]) =>
+      api.acceptRestoreRequest(archivedCoupleId),
+    onSuccess: (couple: Couple) => resetRelationshipCache(queryClient, couple),
+    onError: () => refreshRestoreState(queryClient),
   }, { changesPrivateScope: true });
 }

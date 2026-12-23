@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -34,8 +35,22 @@ from app.services.db import (
     build_select_list,
     build_where,
 )
-from app.services.memory_operations import memory_request_hash, new_memory_media
-from app.services.storage import ObjectStorage
+from app.services.memory_operations import (
+    archived_memory_error,
+    memory_request_hash,
+    new_memory_media,
+    proof_memory_error,
+)
+from app.services.restore_requests import (
+    RESTORE_REQUEST_TTL,
+    ensure_restore_request_allowed,
+    restore_consent_not_needed_error,
+    restore_consent_required_error,
+    restore_request_not_found_error,
+    restore_request_stale_error,
+    restore_request_view,
+)
+from app.services.storage import ObjectStorage, StorageFullError, avatar_storage_path, storage_object_id
 from app.services.store import (
     _ALLOWED_BUCKET_UPDATE_FIELDS,
     _ALLOWED_PROFILE_UPDATE_KEYS,
@@ -45,14 +60,17 @@ from app.services.store import (
     NUDGE_DAILY_CAP_PER_COUPLE,
     NUDGE_PER_COUPLE_PER_MINUTE_CAP,
     NUDGE_PER_SENDER_PER_MINUTE_CAP,
+    UPLOAD_RESERVATION_TTL,
     build_relationship_counter,
     compute_countdown,
     ensure_couple_storage_path,
     ensure_memory_media_paths,
+    ensure_storage_quota,
     generate_invite_code,
     normalize_capsule_open_at,
     normalize_memory_search,
     public_member_view,
+    upload_not_reserved_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -282,6 +300,21 @@ class DatabaseStore:
         query = sql.SQL("select count(*) as n from {table}").format(table=sql.Identifier(table)) + where
         return int(self.db.fetch_value(query, params) or 0)
 
+    def _db_now(self) -> datetime:
+        """Süre kararlarının tek saati: API sunucusunun saati kaysa da tutarlıdır."""
+        return self.db.fetch_value(sql.SQL("select clock_timestamp()"))
+
+    def _lock_profiles(self, *profile_ids: str) -> None:
+        """Kişileri transaction sonuna kadar kilitle; eşleşme ve kota kararları sıraya girer.
+
+        Sıralı kilit kilitlenmeyi (deadlock) önler. `no key update`, bu kişilere
+        FK ile bağlı yeni satırların yazılmasını engellemez.
+        """
+        self.db.fetch_all(
+            sql.SQL("select id from profiles where id = any(%s) order by id for no key update"),
+            [list(profile_ids)],
+        )
+
     # -----------------------------------------------------------------------
     # Kimlik doğrulama
     #
@@ -328,16 +361,27 @@ class DatabaseStore:
         token_hash: str,
         expires_at: datetime,
         user_agent: str | None = None,
+        *,
+        session_version: int | None = None,
     ) -> dict[str, Any]:
-        return self._insert_one(
-            "refresh_tokens",
-            {
-                "user_id": user_id,
-                "token_hash": token_hash,
-                "expires_at": expires_at,
-                "user_agent": user_agent,
-            },
-        )
+        with self.db.transaction():
+            if session_version is not None:
+                # Paylaşımlı kilit, şifre değişikliğiyle aynı anda süren bir girişin
+                # iptalden sonra yeni oturum yazmasını engeller.
+                current = self.db.fetch_value(
+                    sql.SQL("select session_version from users where id = %s for share"), [user_id]
+                )
+                if current != session_version:
+                    raise HTTPException(status_code=401, detail="Oturum geçersiz. Lütfen tekrar giriş yap.")
+            return self._insert_one(
+                "refresh_tokens",
+                {
+                    "user_id": user_id,
+                    "token_hash": token_hash,
+                    "expires_at": expires_at,
+                    "user_agent": user_agent,
+                },
+            )
 
     def get_refresh_token(self, token_hash: str) -> dict[str, Any] | None:
         return self._find_one("refresh_tokens", filters={"token_hash": token_hash})
@@ -351,12 +395,18 @@ class DatabaseStore:
         )
 
     def revoke_user_refresh_tokens(self, user_id: str) -> int:
-        rows = self._update(
-            "refresh_tokens",
-            filters={"user_id": user_id, "revoked_at": IsNull},
-            payload={"revoked_at": utcnow()},
-            select="id",
-        )
+        with self.db.transaction():
+            # Önce kullanıcı satırı: bekleyen `create_refresh_token` bitince yazdığı
+            # satır aşağıdaki güncellemede görünür.
+            self.db.execute(
+                sql.SQL("update users set session_version = session_version + 1 where id = %s"), [user_id]
+            )
+            rows = self._update(
+                "refresh_tokens",
+                filters={"user_id": user_id, "revoked_at": IsNull},
+                payload={"revoked_at": utcnow()},
+                select="id",
+            )
         return len(rows)
 
     def create_email_token(self, user_id: str, purpose: str, token_hash: str, expires_at: datetime) -> dict[str, Any]:
@@ -452,9 +502,15 @@ class DatabaseStore:
             for storage_path, modified_at in list(self.storage.iter_objects(bucket)):
                 if storage_path in referenced or modified_at > cutoff:
                     continue
-                if self.storage.delete(storage_path):
+                if self._delete_storage_object(storage_path):
                     removed += 1
                     logger.info("orphan_storage_removed path=%s", storage_path)
+        # Hiç yüklenmemiş ayırmaların dosyası yoktur; satırları burada toplanır.
+        self._delete(
+            "storage_uploads",
+            filters={"completed_at": IsNull, "created_at": Lte(self._db_now() - timedelta(hours=older_than_hours))},
+            select="object_id",
+        )
         return removed
 
     def ensure_profile(self, user_id: str, email: str | None = None, full_name: str | None = None) -> dict[str, Any]:
@@ -493,7 +549,27 @@ class DatabaseStore:
         sanitized = {k: v for k, v in payload.items() if k in _ALLOWED_PROFILE_UPDATE_KEYS}
         if not sanitized:
             raise HTTPException(status_code=400, detail="Güncellenecek alan yok.")
-        return self._patch_one("profiles", filters={"id": user_id}, payload=sanitized)
+        previous_avatar = None
+        with self.db.transaction():
+            if "avatar_url" in sanitized:
+                # Eşzamanlı iki değişiklik aynı önceki fotoğrafı okumasın.
+                self._lock_profiles(user_id)
+                previous_avatar = avatar_storage_path(self.get_profile(user_id)["avatar_url"])
+            profile = self._patch_one("profiles", filters={"id": user_id}, payload=sanitized)
+        if previous_avatar and previous_avatar != avatar_storage_path(profile["avatar_url"]):
+            self._delete_own_avatar(user_id, previous_avatar)
+        return profile
+
+    def _delete_own_avatar(self, user_id: str, storage_path: str) -> None:
+        """Bırakılan profil fotoğrafını sil.
+
+        Sahiplik kota kaydından okunur: `avatar_url` serbest metindir ve çift
+        klasörü ortaktır, yol tek başına dosyanın bu kişiye ait olduğunu göstermez.
+        Kaydı olmayan (0005 öncesi) dosyalara dokunulmaz.
+        """
+        filters = {"object_id": storage_object_id(storage_path), "profile_id": user_id}
+        if self._find_one("storage_uploads", filters=filters, select="object_id"):
+            self._delete_storage_object(storage_path)
 
     def delete_account(self, user_id: str) -> None:
         """F5 / KVKK — Hesap silme. Cascade temizlik (DatabaseStore).
@@ -562,8 +638,22 @@ class DatabaseStore:
         # 5) Push token'ları sil.
         self._delete("device_tokens", filters={"profile_id": user_id})
 
+        # Kendi yüklediği profil fotoğrafları. Yetim dosya temizliği avatarları kapsamaz;
+        # sahiplik kota kaydından okunur, o da birazdan cascade ile gider.
+        own_uploads = {
+            row["object_id"]
+            for row in self._get_many("storage_uploads", filters={"profile_id": user_id}, select="object_id")
+        }
+        avatar_paths = [
+            path
+            for path, _ in self.storage.iter_objects(self.settings.storage_bucket_avatars)
+            if storage_object_id(path) in own_uploads
+        ]
+
         # 6) Kimlik kaydını sil; profiles ve ona bağlı her şey cascade ile gider.
         self._delete("users", filters={"id": user_id})
+        for path in avatar_paths:
+            self.storage.delete(path)
 
     def register_device(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # NOTE: Token formatı Pydantic DeviceTokenRequest pattern'i tarafından
@@ -882,50 +972,54 @@ class DatabaseStore:
         if self.get_active_couple_id(invite["created_by_profile_id"]):
             raise generic_invalid
 
-        # D4: Conditional PATCH'i atomic lock olarak kullan. Filtre
-        # accepted_by_profile_id=is.null; iki concurrent çağrıdan yalnızca biri
-        # boş satır görür. Boş array dönerse race kaybedilmiş demektir.
-        claimed = self._update(
-            "pair_invites",
-            filters={"id": invite["id"], "accepted_by_profile_id": IsNull},
-            payload={
-                "accepted_by_profile_id": user_id,
-                "accepted_at": utcnow(),
-            },
-        )
-        if not claimed:
-            # PATCH race kaybedildi: başka bir redeem bu davet üzerinde
-            # accepted_by_profile_id'yi az önce doldurdu. S-005 maskeleme
-            # gereği tek generic 400 mesajına döndürülür.
-            raise generic_invalid
+        with self.db.transaction():
+            # Kilit, aynı kişiyi içeren geri açma kabulüyle sıraya sokar; yukarıdaki
+            # kontrolden sonra kurulmuş bir bağlantı burada görülür.
+            self._lock_profiles(user_id, invite["created_by_profile_id"])
+            if self.get_active_couple_id(user_id):
+                raise HTTPException(status_code=400, detail="Zaten aktif bir bağlantın var.")
+            if self.get_active_couple_id(invite["created_by_profile_id"]):
+                raise generic_invalid
 
-        couple = self._insert_one("couples", {"status": "active"})
-        self._insert_many(
-            "couple_members",
-            [
-                {"couple_id": couple["id"], "profile_id": invite["created_by_profile_id"]},
-                {"couple_id": couple["id"], "profile_id": user_id},
-            ],
-            select="id,couple_id,profile_id",
-        )
-        # B-021 / S-018: solo anıların couple'a iliştirilmesi opt-in.
-        # Davet sahibi create_pair_invite sırasında attach_existing_memories=True
-        # set ettiyse aktarılır; aksi halde anılar kişisel kalır. InMemoryStore
-        # ile parite (store.py:redeem_pair_invite). Migration 17 kolonu
-        # default false ile sağlar; eski kayıtlar otomatik opt-out.
-        if invite.get("attach_existing_memories"):
-            self._attach_solo_memories_to_couple(invite["created_by_profile_id"], couple["id"])
+            # D4: Conditional PATCH'i atomic lock olarak kullan. Filtre
+            # accepted_by_profile_id=is.null; iki concurrent çağrıdan yalnızca biri
+            # boş satır görür. Boş array dönerse race kaybedilmiş demektir.
+            claimed = self._update(
+                "pair_invites",
+                filters={"id": invite["id"], "accepted_by_profile_id": IsNull},
+                payload={
+                    "accepted_by_profile_id": user_id,
+                    "accepted_at": utcnow(),
+                },
+            )
+            if not claimed:
+                # PATCH race kaybedildi: başka bir redeem bu davet üzerinde
+                # accepted_by_profile_id'yi az önce doldurdu. S-005 maskeleme
+                # gereği tek generic 400 mesajına döndürülür.
+                raise generic_invalid
+
+            couple = self._insert_one("couples", {"status": "active"})
+            self._insert_many(
+                "couple_members",
+                [
+                    {"couple_id": couple["id"], "profile_id": invite["created_by_profile_id"]},
+                    {"couple_id": couple["id"], "profile_id": user_id},
+                ],
+                select="id,couple_id,profile_id",
+            )
+            # B-021 / S-018: solo anıların couple'a iliştirilmesi opt-in.
+            # Davet sahibi create_pair_invite sırasında attach_existing_memories=True
+            # set ettiyse aktarılır; aksi halde anılar kişisel kalır. InMemoryStore
+            # ile parite (store.py:redeem_pair_invite). Migration 17 kolonu
+            # default false ile sağlar; eski kayıtlar otomatik opt-out.
+            if invite.get("attach_existing_memories"):
+                self._attach_solo_memories_to_couple(invite["created_by_profile_id"], couple["id"])
         return self.get_couple(user_id)
 
-    def _attach_solo_memories_to_couple(
-        self, owner_id: str, couple_id: str, *, created_since: datetime | None = None
-    ) -> None:
-        filters: dict[str, Any] = {"owner_profile_id": owner_id, "couple_id": IsNull}
-        if created_since is not None:
-            filters["created_at"] = Gte(created_since)
+    def _attach_solo_memories_to_couple(self, owner_id: str, couple_id: str) -> None:
         self._update(
             "memories",
-            filters=filters,
+            filters={"owner_profile_id": owner_id, "couple_id": IsNull},
             payload={"couple_id": couple_id, "updated_at": utcnow()},
         )
 
@@ -1014,8 +1108,28 @@ class DatabaseStore:
         )
         return bool(rows)
 
+    def _restore_rows(self, couple_id: str) -> list[dict[str, Any]]:
+        return self._get_many("couple_restore_requests", filters={"couple_id": couple_id})
+
+    def _find_restorable_couple(self, user_id: str) -> dict[str, Any] | None:
+        """Bekleyen isteği olan çift (önce gelen istek), yoksa en son ayrılınan çift.
+
+        Alıcı arada başkasıyla eşleşip ayrılmışsa en son çifti isteğin çifti
+        değildir; istek yine de görünmeli ve yanıtlanabilmelidir.
+        """
+        couple = self.db.fetch_one(
+            sql.SQL(
+                "select c.* from couple_restore_requests r join couples c on c.id = r.couple_id "
+                "where r.status = 'pending' and r.expires_at > clock_timestamp() and c.status = 'archived' "
+                "  and %s in (r.requester_profile_id, r.responder_profile_id) "
+                "order by (r.responder_profile_id = %s) desc, r.created_at limit 1"
+            ),
+            [user_id, user_id],
+        )
+        return couple or self._find_most_recent_archived_couple(user_id)
+
     def get_restorable_couple(self, user_id: str) -> dict[str, Any] | None:
-        couple = self._find_most_recent_archived_couple(user_id)
+        couple = self._find_restorable_couple(user_id)
         if not couple:
             return {
                 "restorable": False,
@@ -1023,6 +1137,8 @@ class DatabaseStore:
                 "partner": None,
                 "archived_at": None,
                 "reason": "no_archived_couple",
+                "requires_consent": False,
+                "request": None,
             }
         couple_id = couple["id"]
         members = self._archived_couple_members(couple_id)
@@ -1037,101 +1153,156 @@ class DatabaseStore:
         left_ats = [m.get("left_at") for m in members]
         archived_at = max((ts for ts in left_ats if ts), default=None)
 
+        reason = None
         if self._profile_is_actively_paired_elsewhere(user_id):
-            return {
-                "restorable": False,
-                "archived_couple_id": couple_id,
-                "partner": partner_public,
-                "archived_at": archived_at,
-                "reason": "self_re_paired",
-            }
-        if partner_row and self._profile_is_actively_paired_elsewhere(partner_row["profile_id"]):
-            return {
-                "restorable": False,
-                "archived_couple_id": couple_id,
-                "partner": partner_public,
-                "archived_at": archived_at,
-                "reason": "partner_re_paired",
-            }
+            reason = "self_re_paired"
+        elif partner_row and self._profile_is_actively_paired_elsewhere(partner_row["profile_id"]):
+            reason = "partner_re_paired"
         return {
-            "restorable": True,
+            "restorable": reason is None,
             "archived_couple_id": couple_id,
             "partner": partner_public,
             "archived_at": archived_at,
-            "reason": None,
+            "reason": reason,
+            # Üyelik satırı hesapla birlikte silinir: satır varsa hesap da vardır.
+            "requires_consent": partner_row is not None,
+            "request": restore_request_view(self._restore_rows(couple_id), user_id, self._db_now()),
         }
 
-    def restore_couple(self, user_id: str) -> dict[str, Any]:
-        couple = self._find_most_recent_archived_couple(user_id)
+    def _lock_restorable_couple(self, user_id: str) -> tuple[str, str | None]:
+        """Çiftin üyelerini kilitle; `(couple_id, partner_id)` döndür. Transaction içinde çağrılır."""
+        not_found = HTTPException(status_code=404, detail="Geri yüklenecek arşivlenmiş bağlantı yok.")
+        couple = self._find_restorable_couple(user_id)
         if not couple:
-            raise HTTPException(status_code=404, detail="Geri yüklenecek arşivlenmiş bağlantı yok.")
+            raise not_found
         couple_id = couple["id"]
+        self._lock_profiles(*(member["profile_id"] for member in self._archived_couple_members(couple_id)))
+        # Kilidi beklerken başka bir istek bağlantıyı açmış ya da hesap silinmiş olabilir.
+        if self._get_one("couples", filters={"id": couple_id}, select="status")["status"] != "archived":
+            raise not_found
         members = self._archived_couple_members(couple_id)
-        archive_boundaries = {member["profile_id"]: member.get("left_at") for member in members}
-        partner_row = next((m for m in members if m["profile_id"] != user_id), None)
+        return couple_id, next((m["profile_id"] for m in members if m["profile_id"] != user_id), None)
 
+    def _ensure_not_paired_elsewhere(self, user_id: str, partner_id: str | None) -> None:
         if self._profile_is_actively_paired_elsewhere(user_id):
             raise HTTPException(
-                status_code=409,
-                detail="Şu an başka biriyle eşleşmişsin. Önce o bağlantıyı arşivle.",
+                status_code=409, detail="Şu an başka biriyle eşleşmişsin. Önce o bağlantıyı arşivle."
             )
-        if partner_row and self._profile_is_actively_paired_elsewhere(partner_row["profile_id"]):
+        if partner_id and self._profile_is_actively_paired_elsewhere(partner_id):
             raise HTTPException(
-                status_code=409,
-                detail="Eski partnerin başka biriyle eşleşmiş, geri yüklenemez.",
+                status_code=409, detail="Eski partnerin başka biriyle eşleşmiş, geri yüklenemez."
             )
 
-        # Üyeleri yeniden aktifleştir. couple_members(profile_id) where left_at is null
-        # partial unique index'i ihlal edilirse (eski partner aramız sırasında pair'a
-        # girdiyse) PostgREST 409 döner; temiz mesaja çeviriyoruz.
-        try:
+    def _close_restore_request(self, couple_id: str, status: str, **actor: str) -> bool:
+        """Bekleyen isteği sonuçlandır; `actor` isteğin hangi tarafı olunması gerektiğidir."""
+        now = self._db_now()
+        return bool(
             self._update(
-                "couple_members", filters={"couple_id": couple_id, "left_at": NotNull}, payload={"left_at": None}
+                "couple_restore_requests",
+                filters={"couple_id": couple_id, "status": "pending", "expires_at": Gt(now), **actor},
+                payload={"status": status, "responded_at": now},
+                select="id",
             )
-        except HTTPException as exc:
-            if exc.status_code == 409:
-                # Race-loss mesajını netleştir: 23505 partial unique index ihlali
-                # hem partnerin hem de kullanıcının microsaniye penceresi içinde
-                # yeni bir aktif satıra sahip olması durumunda tetiklenebilir.
-                # get_restorable_couple ile yeniden değerlendirerek doğru tarafı
-                # bildiriyoruz; eligibility yeniden çekilemezse nötr mesajla bitir.
-                try:
-                    eligibility = self.get_restorable_couple(user_id)
-                except Exception:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Bağlantı geri yüklenemedi. Lütfen tekrar dene.",
-                    ) from exc
-                if (
-                    eligibility
-                    and eligibility.get("restorable") is False
-                    and eligibility.get("reason") == "self_re_paired"
-                ):
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Şu an başka biriyle eşleşmişsin. Önce o bağlantıyı arşivle.",
-                    ) from exc
-                raise HTTPException(
-                    status_code=409,
-                    detail="Eski partnerin başka biriyle eşleşmiş, geri yüklenemez.",
-                ) from exc
-            raise
-
-        self._patch_one(
-            "couples",
-            filters={"id": couple_id},
-            payload={"status": "active"},
         )
+
+    def _reopen_couple(self, couple_id: str) -> None:
+        # Kişisel anılar taşınmaz: ne ayrılık öncesi ne de ayrılık dönemi.
+        self._update("couple_members", filters={"couple_id": couple_id}, payload={"left_at": None}, select="id")
+        self._patch_one("couples", filters={"id": couple_id}, payload={"status": "active"}, select="id")
+
+    def _restored_couple(self, user_id: str, couple_id: str) -> dict[str, Any]:
         # S-009 Faz 4: archive sırasında `archived-{couple_id}` prefix'ine
-        # taşınmış storage path'leri ters yönde rename et. Best-effort: storage
-        # hatası restore akışını yarıda kesmez.
+        # taşınmış storage path'leri ters yönde rename et. Dosya taşıma geri
+        # alınamadığı için transaction bittikten sonra çalışır; best-effort'tur.
         self._rename_couple_storage_paths(couple_id, archive=False)
-        # Preserve opted-out private history; only creations from this member's
-        # archive period join the restored couple. Unknown boundaries stay private.
-        for member_id, archived_at in archive_boundaries.items():
-            if archived_at is not None:
-                self._attach_solo_memories_to_couple(member_id, couple_id, created_since=archived_at)
         return self.get_couple(user_id)
+
+    def restore_couple(self, user_id: str) -> dict[str, Any]:
+        with self.db.transaction():
+            couple_id, partner_id = self._lock_restorable_couple(user_id)
+            self._ensure_not_paired_elsewhere(user_id, partner_id)
+            # Bu uç çift kimliği taşımaz: daha eski bir partnerin isteği, ekranda en son
+            # ayrıldığı kişiyi gören kullanıcı adına kabul edilmesin.
+            latest = self._find_most_recent_archived_couple(user_id)
+            is_latest = latest is not None and latest["id"] == couple_id
+            if not is_latest or (
+                partner_id and not self._close_restore_request(couple_id, "accepted", responder_profile_id=user_id)
+            ):
+                raise restore_consent_required_error()
+            self._reopen_couple(couple_id)
+        return self._restored_couple(user_id, couple_id)
+
+    def create_restore_request(self, user_id: str) -> dict[str, Any]:
+        with self.db.transaction():
+            couple_id, partner_id = self._lock_restorable_couple(user_id)
+            self._ensure_not_paired_elsewhere(user_id, partner_id)
+            if partner_id is None:
+                raise restore_consent_not_needed_error()
+            now = self._db_now()
+            ensure_restore_request_allowed(self._restore_rows(couple_id), user_id, now)
+            # Geriye kalan `pending` satırın süresi dolmuştur.
+            self._update(
+                "couple_restore_requests",
+                filters={"couple_id": couple_id, "status": "pending"},
+                payload={"status": "expired"},
+                select="id",
+            )
+            self._insert_one(
+                "couple_restore_requests",
+                {
+                    "couple_id": couple_id,
+                    "requester_profile_id": user_id,
+                    "responder_profile_id": partner_id,
+                    "created_at": now,
+                    "expires_at": now + RESTORE_REQUEST_TTL,
+                },
+            )
+            return {
+                **self.get_restorable_couple(user_id),
+                "_email": {
+                    "to": self._get_one("users", filters={"id": partner_id}, select="email")["email"],
+                    "requester_name": self.get_profile(user_id).get("full_name"),
+                },
+            }
+
+    def _close_incoming_request(self, user_id: str, couple_id: str, status: str) -> str:
+        """Kullanıcıya bu çift için gelen isteği sonuçlandır; göndereni döndür. Transaction içinde çağrılır."""
+        request = self._find_one(
+            "couple_restore_requests",
+            filters={"couple_id": couple_id, "responder_profile_id": user_id, "status": "pending"},
+            select="requester_profile_id",
+        )
+        if request is None:
+            raise restore_request_stale_error()
+        requester_id = request["requester_profile_id"]
+        self._lock_profiles(user_id, requester_id)
+        # Kilidi beklerken istek kapanmış ya da bağlantı açılmış olabilir.
+        couple = self._get_one("couples", filters={"id": couple_id}, select="status")
+        if couple["status"] != "archived" or not self._close_restore_request(
+            couple_id, status, requester_profile_id=requester_id, responder_profile_id=user_id
+        ):
+            raise restore_request_stale_error()
+        return requester_id
+
+    def accept_restore_request(self, user_id: str, archived_couple_id: str) -> dict[str, Any]:
+        with self.db.transaction():
+            requester_id = self._close_incoming_request(user_id, archived_couple_id, "accepted")
+            # Hata, yukarıdaki kabulü de geri alır.
+            self._ensure_not_paired_elsewhere(user_id, requester_id)
+            self._reopen_couple(archived_couple_id)
+        return self._restored_couple(user_id, archived_couple_id)
+
+    def decline_restore_request(self, user_id: str, archived_couple_id: str) -> dict[str, Any]:
+        with self.db.transaction():
+            self._close_incoming_request(user_id, archived_couple_id, "declined")
+            return self.get_restorable_couple(user_id)
+
+    def cancel_restore_request(self, user_id: str) -> dict[str, Any]:
+        with self.db.transaction():
+            couple_id, _ = self._lock_restorable_couple(user_id)
+            if not self._close_restore_request(couple_id, "cancelled", requester_profile_id=user_id):
+                raise restore_request_not_found_error()
+            return self.get_restorable_couple(user_id)
 
     def _normalize_memory(
         self,
@@ -1139,8 +1310,14 @@ class DatabaseStore:
         media: list[dict[str, Any]],
         comments: list[dict[str, Any]],
         signed_urls: dict[str, str | None] | None = None,
+        *,
+        viewer_id: str,
+        active_couple_id: str | None,
     ) -> dict[str, Any]:
         memory_id = row["id"]
+        # Çağıranlar yalnızca yetkili satırları verir: aktif çifte ait olmayan bir
+        # çift anısı, görüntüleyenin eski bağlantısında kendi eklediği anıdır.
+        archived = row.get("couple_id") is not None and row["couple_id"] != active_couple_id
 
         # B-018: signed_urls önceden batch oluşturulduysa lookup yap; aksi halde
         # geriye dönük uyumluluk için per-item çağrı (tek anı sorgusunda etkisiz).
@@ -1182,8 +1359,9 @@ class DatabaseStore:
                     "created_at": item["created_at"],
                 }
                 for item in comments
-                if item["memory_id"] == memory_id
+                if item["memory_id"] == memory_id and (not archived or item["author_profile_id"] == viewer_id)
             ],
+            "archived": archived,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -1331,17 +1509,22 @@ class DatabaseStore:
                 "exists (select 1 from memory_media mm where mm.memory_id = m.id and mm.media_type::text = %s)"
             ))
             filter_params.append(media_type)
-        scopes = [(sql.SQL("m.couple_id is null and m.owner_profile_id = %s"), user_id)]
+        scopes: list[tuple[sql.Composable, list[Any]]] = [
+            (sql.SQL("m.couple_id is null and m.owner_profile_id = %s"), [user_id])
+        ]
         if couple_id:
-            scopes.append((sql.SQL("m.couple_id = %s"), couple_id))
+            scopes.append((sql.SQL("m.couple_id = %s"), [couple_id]))
+        if archived_couple_ids := self._archived_couple_ids(user_id):
+            own_archived = sql.SQL("m.author_profile_id = %s and m.couple_id = any(%s)")
+            scopes.append((own_archived, [user_id, archived_couple_ids]))
         branches: list[sql.Composable] = []
         params: list[Any] = []
-        for scope, scope_id in scopes:
+        for scope, scope_params in scopes:
             branch = sql.SQL("select m.* from memories m where ") + sql.SQL(" and ").join([scope, *conditions])
             # Each branch is disjoint. Its first limit+offset rows contain every possible
             # result in the merged page, and matching indexes can stop the scan early.
             branches.append(sql.SQL("({} order by m.happened_at desc, m.id desc limit %s)").format(branch))
-            params.extend([scope_id, *filter_params, limit + offset])
+            params.extend([*scope_params, *filter_params, limit + offset])
         query = (
             sql.SQL("select m.* from ({}) m order by m.happened_at desc, m.id desc limit %s offset %s")
             .format(sql.SQL(" union all ").join(branches))
@@ -1359,23 +1542,33 @@ class DatabaseStore:
                 if path:
                     all_paths.append(path)
         signed_urls = self._create_signed_urls_batch(all_paths)
-        return [self._normalize_memory(row, media, comments, signed_urls) for row in rows]
+        return [
+            self._normalize_memory(
+                row, media, comments, signed_urls, viewer_id=user_id, active_couple_id=couple_id
+            )
+            for row in rows
+        ]
 
-    def export_memories(self, user_id: str) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
+    def _archived_couple_ids(self, user_id: str) -> list[str]:
+        """Kullanıcının ayrıldığı çiftler. Bunlarda yalnızca kendi eklediği anıları görür."""
+        rows = self.db.fetch_all(
+            sql.SQL(
+                "select cm.couple_id from couple_members cm join couples c on c.id = cm.couple_id "
+                "where cm.profile_id = %s and cm.left_at is not null and c.status = 'archived'"
+            ),
+            [user_id],
+        )
+        return [row["couple_id"] for row in rows]
+
+    def export_memories(self, user_id: str) -> tuple[list[dict[str, Any]], dict[str, Path]]:
         memories = self.list_memories(user_id, limit=100_000, offset=0)
-        media_bytes: dict[str, bytes] = {}
+        files: dict[str, Path] = {}
         for memory in memories:
-            for item in memory.get("media", []):
-                path = item.get("storage_path")
-                if not path or path in media_bytes:
-                    continue
-                data = self._download_storage_object(path)
-                if data is not None:
-                    media_bytes[path] = data
-        return memories, media_bytes
-
-    def _download_storage_object(self, storage_path: str) -> bytes | None:
-        return self.storage.read(storage_path)
+            for item in memory["media"]:
+                path = self.storage.file_path(item["storage_path"])
+                if path is not None:
+                    files[item["storage_path"]] = path
+        return memories, files
 
     def _move_storage_object(self, bucket: str, from_path: str, to_path: str) -> bool:
         """Nesneyi bucket içinde taşı; `from_path`/`to_path` bucket'a görecelidir.
@@ -1530,7 +1723,12 @@ class DatabaseStore:
         active_couple_id = self.get_active_couple_id(user_id)
         is_couple_memory = row.get("couple_id") and row["couple_id"] == active_couple_id
         is_solo_owner_memory = row.get("couple_id") is None and row.get("owner_profile_id") == user_id
-        if not is_couple_memory and not is_solo_owner_memory:
+        is_own_archived_memory = (
+            not is_couple_memory
+            and row["author_profile_id"] == user_id
+            and row.get("couple_id") in self._archived_couple_ids(user_id)
+        )
+        if not (is_couple_memory or is_solo_owner_memory or is_own_archived_memory):
             raise HTTPException(status_code=403, detail="Bu anıya erişemezsin.")
         media, comments = self._memory_related([memory_id])
         # B-018: tek anı için bile batch kullan — storage/thumbnail aynı çağrıda.
@@ -1541,24 +1739,47 @@ class DatabaseStore:
                 if path:
                     all_paths.append(path)
         signed_urls = self._create_signed_urls_batch(all_paths)
-        return self._normalize_memory(row, media, comments, signed_urls)
+        return self._normalize_memory(
+            row, media, comments, signed_urls, viewer_id=user_id, active_couple_id=active_couple_id
+        )
+
+    def _writable_memory(self, user_id: str, memory_id: str) -> dict[str, Any]:
+        memory = self.get_memory(user_id, memory_id)
+        if memory["archived"]:
+            raise archived_memory_error()
+        return memory
 
     def delete_memory(self, user_id: str, memory_id: str) -> bool:
-        try:
-            memory = self.get_memory(user_id, memory_id)
-        except HTTPException as exc:
-            if exc.status_code in {403, 404}:
-                return False
-            raise
-        # RLS migration 06 ile simetri: silme yetkisi yalnızca yazara aittir.
-        # Service role RLS'i bypass ettiği için bu kontrolü uygulama katmanında
-        # tekrar uyguluyoruz; aksi halde herhangi bir couple üyesi silebilir.
-        if memory["author_id"] != user_id:
-            raise HTTPException(
-                status_code=403,
-                detail="Bu anıyı sadece oluşturan kişi silebilir.",
-            )
-        # B-019: GDPR uyumluluğu — DB satırını silmeden önce storage objelerini
+        with self.db.transaction():
+            # Kilit, bağlantının bu sırada geri açılmasını bekletir: `archived` kararı
+            # silme bitene kadar geçerli kalır.
+            self._lock_profiles(user_id)
+            try:
+                memory = self.get_memory(user_id, memory_id)
+            except HTTPException as exc:
+                if exc.status_code in {403, 404}:
+                    return False
+                raise
+            # RLS migration 06 ile simetri: silme yetkisi yalnızca yazara aittir.
+            # Service role RLS'i bypass ettiği için bu kontrolü uygulama katmanında
+            # tekrar uyguluyoruz; aksi halde herhangi bir couple üyesi silebilir.
+            if memory["author_id"] != user_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Bu anıyı sadece oluşturan kişi silebilir.",
+                )
+            if memory["archived"]:
+                # Eski bağlantıda hedef artık geri alınamaz; kanıt satırı burada silinir,
+                # trigger hedefi "planned" durumuna döndürür.
+                self._delete("bucket_list_completions", filters={"proof_memory_id": memory_id}, select="id")
+            try:
+                deleted = self._delete("memories", filters={"id": memory_id}, select="id")
+            except HTTPException as exc:
+                # Anıya `on delete restrict` ile bağlı tek kayıt hedef kanıtıdır.
+                if exc.status_code == 409:
+                    raise proof_memory_error() from exc
+                raise
+        # B-019: GDPR uyumluluğu — DB satırı silindikten sonra storage objelerini
         # de temizle. Best-effort: storage hatası DB silmeyi engellemez (DB-first
         # tutarlılık; orphan storage cleanup cron'u nightly olarak çalışır).
         storage_paths: list[str] = []
@@ -1567,15 +1788,24 @@ class DatabaseStore:
                 path = item.get(column)
                 if path:
                     storage_paths.append(path)
-        deleted = self._delete("memories", filters={"id": memory_id}, select="*")
         if deleted:
             for storage_path in storage_paths:
                 self._delete_storage_object(storage_path)
         return bool(deleted)
 
     def _delete_storage_object(self, storage_path: str) -> bool:
-        """B-019 — best-effort nesne silme. Hata durumunda False döner ve loglanır."""
-        return self.storage.delete(storage_path)
+        """B-019 — best-effort nesne silme. Hata durumunda False döner ve loglanır.
+
+        Kota satırı yalnızca dosya gerçekten vardıysa silinir: aynı UUID'yi taşıyan
+        uydurma bir yol, duran bir dosyayı kotadan düşüremez.
+        """
+        existed = self.storage.exists(storage_path)
+        if not self.storage.delete(storage_path):
+            return False
+        object_id = storage_object_id(storage_path)
+        if existed and object_id:
+            self._delete("storage_uploads", filters={"object_id": object_id}, select="object_id")
+        return True
 
     def update_memory(self, user_id: str, memory_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # J1: boş PATCH no-op.
@@ -1584,7 +1814,7 @@ class DatabaseStore:
         # delete_memory ile simetri: cross-couple / non-existent durumları 404'e
         # maskele ki erişim yetkisi olmayan kullanıcıya anı varlığı sızmasın.
         try:
-            memory = self.get_memory(user_id, memory_id)
+            memory = self._writable_memory(user_id, memory_id)
         except HTTPException as exc:
             if exc.status_code in {403, 404}:
                 raise HTTPException(status_code=404, detail="Anı bulunamadı.") from None
@@ -1617,7 +1847,7 @@ class DatabaseStore:
         return self.get_memory(user_id, memory_id)
 
     def add_comment(self, user_id: str, memory_id: str, body: str) -> dict[str, Any]:
-        self.get_memory(user_id, memory_id)
+        self._writable_memory(user_id, memory_id)
         # B-012: per-memory hourly comment cap (InMemoryStore parite).
         threshold = utcnow() - timedelta(hours=1)
         recent = self._get_many(
@@ -1657,7 +1887,7 @@ class DatabaseStore:
         app-layer authorisation kritik.
         """
         # Erişim kontrolü (404 cross-couple, 403 solo memory).
-        self.get_memory(user_id, memory_id)
+        self._writable_memory(user_id, memory_id)
         comment = self._find_one(
             "memory_comments",
             filters={"id": comment_id, "memory_id": memory_id},
@@ -1693,7 +1923,7 @@ class DatabaseStore:
             return result
 
     def _add_memory_media(self, user_id: str, memory_id: str, media: list[dict[str, Any]]) -> dict[str, Any]:
-        memory = self.get_memory(user_id, memory_id)  # access check + 403/404
+        memory = self._writable_memory(user_id, memory_id)  # access check + 403/404
         storage_scope_ids = [memory["couple_id"]] if memory.get("couple_id") else [user_id]
         ensure_memory_media_paths(media, scope_ids=storage_scope_ids)
         media = new_memory_media(memory.get("media", []), media)
@@ -1716,7 +1946,7 @@ class DatabaseStore:
         return self.get_memory(user_id, memory_id)
 
     def delete_memory_media(self, user_id: str, memory_id: str, media_id: str) -> dict[str, Any]:
-        self.get_memory(user_id, memory_id)
+        self._writable_memory(user_id, memory_id)
 
         # Issue 10 guard: bu memory bir bucket_list_completions kanıtı mı?
         # Eğer öyleyse ve silinmek istenen photo bu memory'nin son photo'su ise → 409.
@@ -1745,16 +1975,17 @@ class DatabaseStore:
         return {"message": "Media deleted."}
 
     def memories_map(self, user_id: str) -> list[dict[str, Any]]:
-        # Couple ve solo anılar tek sorguda birleşir:
+        # Couple, solo ve eski bağlantı anıları tek sorguda birleşir:
         #   - couple dalı: couple_id = aktif couple
         #   - solo dalı:   owner = kullanıcı ve couple_id null
+        #   - eski dal:    ayrıldığı couple'larda yazar = kullanıcı
         # Konumu olmayan anılar elenir; sıralama birleşimin tamamına uygulanır.
         couple_id = self.get_active_couple_id(user_id)
-        scope = sql.SQL("(owner_profile_id = %s and couple_id is null)")
-        params: list[Any] = [user_id]
-        if couple_id:
-            scope = sql.SQL("(couple_id = %s or (owner_profile_id = %s and couple_id is null))")
-            params = [couple_id, user_id]
+        scope = sql.SQL(
+            "(couple_id = %s or (owner_profile_id = %s and couple_id is null) "
+            "or (author_profile_id = %s and couple_id = any(%s)))"
+        )
+        params: list[Any] = [couple_id, user_id, user_id, self._archived_couple_ids(user_id)]
         rows = self.db.fetch_all(
             sql.SQL(
                 "select id, body, happened_at, latitude, longitude from memories "
@@ -1798,13 +2029,72 @@ class DatabaseStore:
         # geçersizleştirir. İki katman birlikte çalışır.
         return self.storage.download_url(storage_path, expires_in)
 
-    def create_upload_presign(self, user_id: str, file_name: str, folder: str) -> dict[str, Any]:
+    def _storage_usage(self, user_id: str, *, except_id: str | None = None) -> int:
+        """Tamamlanmış yüklemeler ile bileti hâlâ geçerli ayırmaların toplam baytı."""
+        return self.db.fetch_value(
+            sql.SQL(
+                "select coalesce(sum(bytes), 0)::bigint from storage_uploads "
+                "where profile_id = %s and object_id is distinct from %s "
+                "  and (completed_at is not null or created_at > clock_timestamp() - %s)"
+            ),
+            [user_id, except_id, UPLOAD_RESERVATION_TTL],
+        )
+
+    def get_upload_owner(self, storage_path: str) -> str:
+        row = self._find_one(
+            "storage_uploads", filters={"object_id": storage_object_id(storage_path)}, select="profile_id"
+        )
+        if row is None:
+            raise upload_not_reserved_error()
+        return row["profile_id"]
+
+    def complete_upload(self, storage_path: str, size: int) -> None:
+        object_id = storage_object_id(storage_path)
+        owner_id = self.get_upload_owner(storage_path)
+        try:
+            with self.db.transaction():
+                self._lock_profiles(owner_id)
+                # Süresi dolan ayırma kotadan düştüğü için geç biten yükleme yeniden denetlenir.
+                used = self._storage_usage(owner_id, except_id=object_id)
+                ensure_storage_quota(self.settings.storage_quota_mb_per_user, used, size)
+                completed = self._update(
+                    "storage_uploads",
+                    filters={"object_id": object_id},
+                    payload={"bytes": size, "completed_at": self._db_now()},
+                    select="object_id",
+                )
+                if not completed:
+                    raise upload_not_reserved_error()
+        except HTTPException as exc:
+            if exc.status_code == 413:
+                # Dosya da silinecek; aynı biletin önceki yüklemesi kotada kalmasın.
+                self._delete("storage_uploads", filters={"object_id": object_id}, select="object_id")
+            raise
+
+    def create_upload_presign(
+        self, user_id: str, file_name: str, folder: str, *, content_type: str, content_length: int
+    ) -> dict[str, Any]:
         # S-007: file_name storage path'inde kullanılır; whitelist regex'e uy.
         safe_name = _safe_file_name(file_name)
         bucket = self._bucket_for_folder(folder)
         couple_id = self.get_active_couple_id(user_id) or user_id
-        storage_path = f"{bucket}/{couple_id}/{uuid4()}-{safe_name}"
-        ticket = self.storage.upload_ticket(storage_path)
+        object_id = str(uuid4())
+        storage_path = f"{bucket}/{couple_id}/{object_id}-{safe_name}"
+        try:
+            self.storage.ensure_free_space(content_length)
+        except StorageFullError as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from exc
+        with self.db.transaction():
+            self._lock_profiles(user_id)
+            ensure_storage_quota(
+                self.settings.storage_quota_mb_per_user, self._storage_usage(user_id), content_length
+            )
+            self._insert_one(
+                "storage_uploads",
+                {"object_id": object_id, "profile_id": user_id, "bytes": content_length},
+                select="object_id",
+            )
+        ticket = self.storage.upload_ticket(storage_path, max_bytes=content_length, content_type=content_type)
         return {
             "upload_url": ticket["upload_url"],
             "storage_path": storage_path,

@@ -23,6 +23,7 @@ function setup(apiOverrides = {}) {
   const api = {
     redeemInvite: async () => couple,
     restoreCouple: async () => couple,
+    acceptRestoreRequest: async () => couple,
     updateCouple: async (data) => ({ ...couple, ...data }),
     login: async ({ email }) => ({ user: { id: email }, access_token: "new-access", refresh_token: "new-refresh" }),
     logout: async () => {},
@@ -237,6 +238,7 @@ test("auth cache clearing forgets the previous couple baseline", async () => {
 for (const [name, variables, expectedCouple] of [
   ["useRedeemInvite", "code", couple],
   ["useRestoreCouple", undefined, couple],
+  ["useAcceptRestoreRequest", "old-couple", couple],
   ["useUpdateCouple", { status: "archived" }, null],
 ]) {
   test(`${name} removes previous relationship data from every private cache`, async () => {
@@ -286,6 +288,47 @@ test("late previous-scope response cannot repopulate cache after disband", async
   assert.equal(client.getQueryData(["memories", "map"]), undefined);
   client.clear();
 });
+
+for (const [hook, method] of [
+  ["useCreateRestoreRequest", "createRestoreRequest"],
+  ["useDeclineRestoreRequest", "declineRestoreRequest"],
+  ["useCancelRestoreRequest", "cancelRestoreRequest"],
+]) {
+  test(`${hook} stores the server's answer over an older read and keeps private data`, async () => {
+    const answer = { restorable: true, request: { status: "pending" } };
+    const { client, mutate, seed, load } = setup({ [method]: async () => answer });
+    seed();
+    const epoch = load("./relationshipCache.ts").getPrivateCacheEpoch();
+    let finishOld;
+    const oldRead = client.fetchQuery({
+      queryKey: ["couple", "restorable"], queryFn: () => new Promise((resolveRequest) => { finishOld = resolveRequest; }),
+    }).catch(() => {});
+    await mutate(hook);
+    finishOld({ restorable: true, request: null });
+    await oldRead; await tick();
+    assert.deepEqual(client.getQueryData(["couple", "restorable"]), answer);
+    assert.equal(client.getQueryData(["memories"]).secret, "old-relationship");
+    assert.equal(load("./relationshipCache.ts").getPrivateCacheEpoch(), epoch);
+    client.clear();
+  });
+}
+
+for (const [hook, method] of [
+  ["useAcceptRestoreRequest", "acceptRestoreRequest"],
+  ["useDeclineRestoreRequest", "declineRestoreRequest"],
+]) {
+  test(`${hook} sends the given request id; a rejection re-reads the state without dropping private data`, async () => {
+    const sent = [];
+    const { client, mutate, seed } = setup({ [method]: async (...args) => { sent.push(args); throw new Error("withdrawn"); } });
+    seed();
+    await assert.rejects(mutate(hook, "old-couple"), /withdrawn/);
+    assert.deepEqual(sent, [["old-couple"]]);
+    assert.equal(client.getQueryState(["couple"]).isInvalidated, true);
+    assert.equal(client.getQueryState(["couple", "restorable"]).isInvalidated, true);
+    assert.equal(client.getQueryData(["memories"]).secret, "old-relationship");
+    client.clear();
+  });
+}
 
 test("failed pairing keeps the current relationship data", async () => {
   const { client, mutate, seed } = setup({ redeemInvite: async () => { throw new Error("invalid invite"); } });

@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import UUID4, EmailStr, Field, field_validator
 
-from app.schemas.common import APIModel, CoupleStatus
+from app.schemas.common import APIModel, CoupleStatus, RestoreRequestDirection, RestoreRequestStatus
 from app.schemas.profile import PublicCoupleMember
 
 RestorableReason = Literal["no_archived_couple", "partner_re_paired", "self_re_paired"]
@@ -70,6 +70,21 @@ class CoupleUpdateRequest(APIModel):
         return v
 
 
+class RestoreRequestAnswer(APIModel):
+    """Kabul/ret: kullanıcının ekranda gördüğü isteğin çifti."""
+
+    archived_couple_id: UUID4
+
+
+class RestoreRequestResponse(APIModel):
+    direction: RestoreRequestDirection
+    status: RestoreRequestStatus
+    created_at: datetime
+    expires_at: datetime
+    # Yalnızca `declined` durumunda dolu: yeniden istek gönderilebilecek an.
+    retry_after: datetime | None = None
+
+
 class RestorableCoupleResponse(APIModel):
     restorable: bool
     archived_couple_id: UUID4 | None = None
@@ -77,4 +92,7 @@ class RestorableCoupleResponse(APIModel):
     partner: PublicCoupleMember | None = None
     archived_at: datetime | None = None
     reason: RestorableReason | None = None
+    # Karşı tarafın hesabı duruyorsa bağlantı yalnızca onun onayıyla geri açılır.
+    requires_consent: bool = False
+    request: RestoreRequestResponse | None = None
 

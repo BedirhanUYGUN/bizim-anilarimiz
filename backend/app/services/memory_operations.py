@@ -10,6 +10,17 @@ from typing import Any
 from fastapi import HTTPException
 
 
+def archived_memory_error() -> HTTPException:
+    """Ayrılınan çiftteki anı yazarı için salt okunurdur; yalnızca silinebilir."""
+    return HTTPException(
+        status_code=409, detail="Bu anı eski bağlantına ait. Yalnız görüntüleyebilir ve silebilirsin."
+    )
+
+
+def proof_memory_error() -> HTTPException:
+    return HTTPException(status_code=409, detail="Bu anı bir hedefin kanıtı. Önce hedefi geri al.")
+
+
 def normalize_media(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "storage_path": item["storage_path"],

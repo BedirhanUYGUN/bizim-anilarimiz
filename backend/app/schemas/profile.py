@@ -77,7 +77,21 @@ class ClaimCompleteRequest(APIModel):
     password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=72)
 
 
-class SessionResponse(APIModel):
+class SessionInfoResponse(APIModel):
+    """Geçerli oturumun bilgisi; anahtar (token) taşımaz."""
+
+    user_id: UUID4
+    email: str | None = None
+    profile_completed: bool
+    created_at: datetime
+    auth_mode: AuthMode = "password"
+    email_verified: bool = False
+    #: Sunucu e-posta doğrulaması zorunlu tutuyor mu? İstemci, kayıt sonrası
+    #: "posta kutunu kontrol et" mesajını buna bakarak gösterir.
+    verification_required: bool = False
+
+
+class SessionResponse(SessionInfoResponse):
     """Giriş / kayıt / yenileme yanıtı.
 
     `access_token` her istekte `Authorization: Bearer` ile gönderilir;
@@ -85,19 +99,10 @@ class SessionResponse(APIModel):
     kullanımda yenisiyle değiştirilir.
     """
 
-    user_id: UUID4
-    email: str | None = None
-    profile_completed: bool
-    created_at: datetime
-    auth_mode: AuthMode = "password"
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
     expires_in: int
-    email_verified: bool = False
-    #: Sunucu e-posta doğrulaması zorunlu tutuyor mu? İstemci, kayıt sonrası
-    #: "posta kutunu kontrol et" mesajını buna bakarak gösterir.
-    verification_required: bool = False
 
 
 class MessageResponse(APIModel):

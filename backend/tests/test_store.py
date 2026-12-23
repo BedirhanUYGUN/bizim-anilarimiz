@@ -54,6 +54,12 @@ def bootstrap_couple(store: InMemoryStore) -> None:
     store.redeem_pair_invite("bob", invite["code"])
 
 
+def reopen_couple(store: InMemoryStore, requester: str = "alice", responder: str = "bob") -> dict:
+    """Bağlantı yalnızca karşı tarafın kabulüyle geri açılır."""
+    couple_id = store.create_restore_request(requester)["archived_couple_id"]
+    return store.accept_restore_request(responder, couple_id)
+
+
 # ---------------------------------------------------------------------------
 # 1. Pair Invite / Couple
 # ---------------------------------------------------------------------------
@@ -584,7 +590,9 @@ def test_create_memory_respects_partner_memory_notification_preference(store: In
 
 def test_create_upload_presign_uses_user_scope_for_solo_memory_media(store: InMemoryStore) -> None:
     store.ensure_profile("loner", "loner@example.com", "Loner")
-    presign = store.create_upload_presign("loner", "photo.jpg", "memories")
+    presign = store.create_upload_presign(
+        "loner", "photo.jpg", "memories", content_type="image/jpeg", content_length=1024
+    )
 
     assert presign["storage_path"].startswith("memories/loner/")
     memory = store.create_memory(
@@ -923,7 +931,9 @@ def test_media_validation_rejects_unsupported_content_type(store: InMemoryStore)
     bootstrap_profiles(store)
     invite = store.create_pair_invite("alice", "bob@example.com")
     store.redeem_pair_invite("bob", invite["code"])
-    presign = store.create_upload_presign("alice", "photo.jpg", "memories")
+    presign = store.create_upload_presign(
+        "alice", "photo.jpg", "memories", content_type="image/jpeg", content_length=1024
+    )
 
     assert "upload_url" in presign
     assert "storage_path" in presign
@@ -2279,7 +2289,7 @@ def test_restore_couple_success(store: InMemoryStore) -> None:
     archived_couple_id = store.get_active_couple_id("alice")
     store.update_couple("alice", {"status": "archived"})
 
-    restored = store.restore_couple("alice")
+    restored = reopen_couple(store)
     assert restored["id"] == archived_couple_id
     assert restored["status"] == "active"
     assert {m["id"] for m in restored["members"]} == {"alice", "bob"}
@@ -2341,33 +2351,14 @@ def test_restore_couple_allowed_again_after_partner_re_archives(store: InMemoryS
     # left_at'i carol couple'ından gelse de Alice'in left_at'i hâlâ Alice+Bob'ta).
     result = store.get_restorable_couple("alice")
     assert result["restorable"] is True
-    restored = store.restore_couple("alice")
+    restored = reopen_couple(store)
     assert restored["status"] == "active"
     assert {m["id"] for m in restored["members"]} == {"alice", "bob"}
 
 
-def test_restore_couple_attaches_solo_memories(store: InMemoryStore) -> None:
-    """Arşiv süresince her iki tarafın oluşturduğu solo anılar restore sonrası
-    couple'a iliştirilmeli (redeem_pair_invite simetrisi)."""
-    bootstrap_couple(store)
-    archived_couple_id = store.get_active_couple_id("alice")
-    store.update_couple("alice", {"status": "archived"})
-
-    alice_memory = store.create_memory("alice", {"text": "Alice solo", "media": []})
-    bob_memory = store.create_memory("bob", {"text": "Bob solo", "media": []})
-    assert alice_memory["couple_id"] is None
-    assert bob_memory["couple_id"] is None
-
-    restored = store.restore_couple("alice")
-    assert restored["id"] == archived_couple_id
-
-    assert store.memories[alice_memory["id"]]["couple_id"] == archived_couple_id
-    assert store.memories[bob_memory["id"]]["couple_id"] == archived_couple_id
-
-
-@pytest.mark.parametrize("restoring_user", ["alice", "bob"])
-def test_restore_keeps_pre_archive_private_history_and_attaches_only_archive_period(
-    store: InMemoryStore, monkeypatch: pytest.MonkeyPatch, restoring_user: str
+@pytest.mark.parametrize("requester,responder", [("alice", "bob"), ("bob", "alice")])
+def test_restore_moves_no_private_memory(
+    store: InMemoryStore, monkeypatch: pytest.MonkeyPatch, requester: str, responder: str
 ) -> None:
     clock = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
     monkeypatch.setattr("app.services.store.utcnow", lambda: clock[0])
@@ -2383,7 +2374,6 @@ def test_restore_keeps_pre_archive_private_history_and_attaches_only_archive_per
     couple_id = store.redeem_pair_invite("bob", invite["code"])["id"]
     clock[0] += timedelta(seconds=1)
     store.update_couple("alice", {"status": "archived"})
-    # A creation at the archive boundary counts; the event date must not decide sharing.
     during = {
         owner: store.create_memory(
             owner, {"text": f"{owner} archive period", "happened_at": clock[0] - timedelta(days=30)}
@@ -2392,20 +2382,19 @@ def test_restore_keeps_pre_archive_private_history_and_attaches_only_archive_per
     }
     clock[0] += timedelta(seconds=1)
 
-    store.restore_couple(restoring_user)
+    assert reopen_couple(store, requester, responder)["id"] == couple_id
 
     for owner, partner in (("alice", "bob"), ("bob", "alice")):
-        assert store.get_memory(owner, private[owner]["id"])["couple_id"] is None
-        with pytest.raises(HTTPException) as exc_info:
-            store.get_memory(partner, private[owner]["id"])
-        assert exc_info.value.status_code == 403
-        assert store.get_memory(partner, during[owner]["id"])["couple_id"] == couple_id
-        assert private[owner]["id"] not in {row["id"] for row in store.list_memories(partner, 20, 0)}
+        for memory in (private[owner], during[owner]):
+            assert store.get_memory(owner, memory["id"])["couple_id"] is None
+            with pytest.raises(HTTPException) as exc_info:
+                store.get_memory(partner, memory["id"])
+            assert exc_info.value.status_code == 403
+            assert memory["id"] not in {row["id"] for row in store.list_memories(partner, 20, 0)}
 
 
 def test_restore_couple_does_not_touch_other_users_memories(store: InMemoryStore) -> None:
-    """Restore yalnızca couple üyelerinin solo anılarını taşımalı; bağlantısız
-    üçüncü kullanıcıların anıları etkilenmemeli."""
+    """Restore, bağlantısız üçüncü kullanıcıların anılarını etkilememeli."""
     bootstrap_couple(store)
     store.update_couple("alice", {"status": "archived"})
 
@@ -2413,7 +2402,7 @@ def test_restore_couple_does_not_touch_other_users_memories(store: InMemoryStore
     carol_memory = store.create_memory("carol", {"text": "Carol solo", "media": []})
     assert carol_memory["couple_id"] is None
 
-    store.restore_couple("alice")
+    reopen_couple(store)
 
     assert store.memories[carol_memory["id"]]["couple_id"] is None
 

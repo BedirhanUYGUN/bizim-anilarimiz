@@ -70,7 +70,8 @@ async function listProofMemories(): Promise<Memory[]> {
   for (;;) {
     const page = await api.listMemoriesPaged(PROOF_MEMORY_PAGE_SIZE, offset);
     proofMemories.push(
-      ...page.filter((memory) => memory.media.some((media) => media.media_type === "photo")),
+      // Eski bağlantıdan kalan anı bu çiftin hedefine kanıt olamaz.
+      ...page.filter((memory) => !memory.archived && memory.media.some((media) => media.media_type === "photo")),
     );
     if (page.length < PROOF_MEMORY_PAGE_SIZE) break;
     offset += page.length;

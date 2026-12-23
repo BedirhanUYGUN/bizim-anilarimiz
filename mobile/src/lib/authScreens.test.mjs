@@ -4,13 +4,16 @@ import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 
-function screen(path, auth) {
+function screen(path, auth, mocks = {}) {
   const state = [];
   const refs = [];
   let stateIndex = 0;
   let refIndex = 0;
   const requireLocal = (name) => {
+    const mock = Object.keys(mocks).find((suffix) => name.endsWith(suffix));
+    if (mock) return mocks[mock];
     if (name === "react") return {
+      useEffect() {}, useMemo: () => ({}),
       useState: (initial) => { const i = stateIndex++; if (!(i in state)) state[i] = initial; return [state[i], (next) => { state[i] = next; }]; },
       useRef: (initial) => refs[refIndex++] ??= { current: initial },
     };
@@ -84,4 +87,38 @@ test("a rejected reset keeps its recovery form and error instead of navigating t
   assert.equal(s.find(s.render(), (props) => props.href === "/(auth)/auth"), null);
   assert.ok(s.find(s.render(), (props) => props.children === "Bağlantının süresi dolmuş."));
   assert.equal(auth.recoveryToken, "reset");
+});
+test("a wrong current password keeps the profile password sheet open with the server's text", async () => {
+  const toasts = [];
+  const answers = [async () => { throw new Error("Mevcut şifre hatalı."); }, async () => {}];
+  const sent = [];
+  const query = () => ({ data: null, isLoading: false, isError: false, refetch() {} });
+  const s = screen("../../app/(protected)/profile.tsx", {
+    signOut() {}, changePassword: (...args) => { sent.push(args); return answers.shift()(); },
+  }, {
+    "/useToast": { useToast: () => ({ show: (value) => toasts.push(value) }) },
+    "/DialogProvider": { useDialog: () => ({}) },
+    "/ThemeContext": { useTheme: () => ({ colors: {}, mode: "light", setMode() {} }) },
+    "react-native": { useWindowDimensions: () => ({ height: 800 }), StyleSheet: { create: (value) => value } },
+    "/useProfile": { useMeQuery: query, useUpdateProfile: () => ({}), useUpdateCouple: () => ({}) },
+    "/useSpecialDates": { useSpecialDatesQuery: query },
+    "/useCouple": { useCoupleQuery: query },
+  });
+  const sheet = () => s.find(s.render(), (props) => props.title === "Şifreyi Değiştir");
+  const field = (placeholder) => s.find({ props: sheet() }, (props) => props.placeholder === placeholder);
+  const pressable = (tree, label) => s.find(tree, (props) => props.onPress
+    && [props.children].flat(Infinity).some((child) => child?.props?.children === label));
+  pressable(s.render(), "Şifreyi Değiştir").onPress();
+  field("Şu anki şifren").onChangeText("wrong-password");
+  field("En az 8 karakter").onChangeText("new-password");
+  field("Tekrar gir").onChangeText("new-password");
+  await pressable({ props: sheet() }, "Kaydet").onPress();
+  assert.deepEqual(sent, [["wrong-password", "new-password"]]);
+  assert.equal(sheet().isOpen, true);
+  assert.ok(s.find({ props: sheet() }, (props) => props.children === "Mevcut şifre hatalı."));
+  assert.equal(field("En az 8 karakter").value, "new-password", "only the wrong field needs retyping");
+  assert.deepEqual(toasts, []);
+  await pressable({ props: sheet() }, "Kaydet").onPress();
+  assert.equal(sheet().isOpen, false, "the sheet closes once the change succeeds");
+  assert.equal(toasts.length, 1);
 });

@@ -116,6 +116,16 @@ def _make_user(store, name: str) -> str:
     return str(user["id"])
 
 
+def _reopen(store, requester: str, responder: str) -> dict:
+    couple_id = store.create_restore_request(requester)["archived_couple_id"]
+    return store.accept_restore_request(responder, couple_id)
+
+
+def _presign(store, user_id: str, file_name: str, bucket: str = "memories") -> dict:
+    content_type = "image/png" if file_name.endswith(".png") else "image/jpeg"
+    return store.create_upload_presign(user_id, file_name, bucket, content_type=content_type, content_length=1024)
+
+
 def _pair(store, first: str, second: str) -> str:
     invite = store.create_pair_invite(first, store.get_profile(second)["email"])
     store.redeem_pair_invite(second, invite["code"])
@@ -291,7 +301,7 @@ def test_couple_archive_and_restore(store) -> None:
 
     restorable = store.get_restorable_couple(alice)
     assert restorable is not None
-    store.restore_couple(alice)
+    _reopen(store, alice, bob)
     assert store.get_active_couple_id(alice) is not None
 
 
@@ -301,12 +311,12 @@ def test_couple_archive_restore_preserves_media_bytes_and_scope(store, resource_
     bob = _make_user(store, "bob")
     couple_id = _pair(store, alice, bob)
     bucket = "memories" if resource_kind == "memory" else "capsules"
-    original_path = store.create_upload_presign(alice, "foto.png", bucket)["storage_path"]
+    original_path = _presign(store, alice, "foto.png", bucket)["storage_path"]
     original_thumbnail = None
     expected_bytes = b"arsivlenip-geri-gelen-fotograf"
     store.storage.write(original_path, expected_bytes, content_type="image/png")
     if resource_kind == "memory":
-        original_thumbnail = store.create_upload_presign(alice, "kucuk.png", bucket)["storage_path"]
+        original_thumbnail = _presign(store, alice, "kucuk.png", bucket)["storage_path"]
         store.storage.write(original_thumbnail, b"kucuk-resim", content_type="image/png")
         memory = store.create_memory(
             alice,
@@ -326,7 +336,7 @@ def test_couple_archive_restore_preserves_media_bytes_and_scope(store, resource_
         row_id, table, path_column = capsule["id"], "future_capsules", "media_path"
     # A separate solo scope must stay byte-for-byte intact through both moves.
     outsider = _make_user(store, "outside")
-    outside_path = store.create_upload_presign(outsider, "ayri.png", "memories")["storage_path"]
+    outside_path = _presign(store, outsider, "ayri.png")["storage_path"]
     store.storage.write(outside_path, b"baska-kullanicinin-verisi", content_type="image/png")
     store.create_memory(outsider, {"media": [{"storage_path": outside_path, "media_type": "photo"}]})
 
@@ -345,7 +355,7 @@ def test_couple_archive_restore_preserves_media_bytes_and_scope(store, resource_
         assert store.storage.read(archived_thumbnail) == b"kucuk-resim"
     assert store.storage.read(outside_path) == b"baska-kullanicinin-verisi"
 
-    restored = store.restore_couple(alice)
+    restored = _reopen(store, alice, bob)
 
     assert restored["id"] == couple_id
     assert restored["status"] == "active"
@@ -360,61 +370,42 @@ def test_couple_archive_restore_preserves_media_bytes_and_scope(store, resource_
     assert store.storage.read(outside_path) == b"baska-kullanicinin-verisi"
 
 
-@pytest.mark.parametrize("restoring_member", [0, 1])
-def test_restore_keeps_pre_archive_private_history_and_attaches_only_archive_period(
-    store, restoring_member: int
-) -> None:
+@pytest.mark.parametrize("requester", [0, 1])
+def test_restore_moves_no_private_memory(store, requester: int) -> None:
     from fastapi import HTTPException
 
     members = [_make_user(store, "alice"), _make_user(store, "bob")]
-    private = {
-        owner: store.create_memory(
-            owner, {"text": "private history", "happened_at": utcnow() + timedelta(days=30)}
-        )
-        for owner in members
-    }
+    private = {owner: store.create_memory(owner, {"text": "private history"}) for owner in members}
     couple_id = _pair(store, *members)
     store.update_couple(members[0], {"status": "archived"})
-    boundaries = {row["profile_id"]: row["left_at"] for row in store._archived_couple_members(couple_id)}
-    during = {
-        owner: store.create_memory(
-            owner, {"text": "archive period", "happened_at": utcnow() - timedelta(days=30)}
-        )
-        for owner in members
-    }
-    for owner in members:
-        # Exercise the inclusive creation boundary independently of happened_at.
-        store._update("memories", filters={"id": during[owner]["id"]}, payload={"created_at": boundaries[owner]})
+    during = {owner: store.create_memory(owner, {"text": "archive period"}) for owner in members}
 
-    store.restore_couple(members[restoring_member])
+    assert _reopen(store, members[requester], members[1 - requester])["id"] == couple_id
 
     for owner, partner in (members, members[::-1]):
-        assert store.get_memory(owner, private[owner]["id"])["couple_id"] is None
-        with pytest.raises(HTTPException) as exc_info:
-            store.get_memory(partner, private[owner]["id"])
-        assert exc_info.value.status_code == 403
-        assert store.get_memory(partner, during[owner]["id"])["couple_id"] == couple_id
-        assert private[owner]["id"] not in {row["id"] for row in store.list_memories(partner, 20, 0)}
+        for memory in (private[owner], during[owner]):
+            assert store.get_memory(owner, memory["id"])["couple_id"] is None
+            with pytest.raises(HTTPException) as exc_info:
+                store.get_memory(partner, memory["id"])
+            assert exc_info.value.status_code == 403
+            assert memory["id"] not in {row["id"] for row in store.list_memories(partner, 20, 0)}
 
 
 @pytest.mark.parametrize("client_clock_offset", [-300, 300])
-def test_archive_privacy_boundary_uses_database_creation_clock(store, monkeypatch, client_clock_offset: int) -> None:
+def test_separation_and_restore_requests_use_database_clock(store, monkeypatch, client_clock_offset: int) -> None:
     from psycopg import sql
 
     alice, bob = _make_user(store, "alice"), _make_user(store, "bob")
-    private = store.create_memory(alice, {"text": "before archive, stays private"})
     couple_id = _pair(store, alice, bob)
     shifted_client_time = utcnow() + timedelta(seconds=client_clock_offset)
     monkeypatch.setattr("app.services.db_store.utcnow", lambda: shifted_client_time)
     database_before = store.db.fetch_value(sql.SQL("select clock_timestamp()"))
     store.update_couple(alice, {"status": "archived"})
+    request = store.create_restore_request(alice)["request"]
     database_after = store.db.fetch_value(sql.SQL("select clock_timestamp()"))
     memberships = store._archived_couple_members(couple_id)
     assert all(database_before <= row["left_at"] <= database_after for row in memberships)
-    during = store.create_memory(alice, {"text": "created during archive"})
-    store.restore_couple(bob)
-    assert store.get_memory(alice, private["id"])["couple_id"] is None
-    assert store.get_memory(bob, during["id"])["couple_id"] == couple_id
+    assert database_before <= request["created_at"] <= database_after
 
 
 def test_couple_relationship_dates(store) -> None:
@@ -712,19 +703,19 @@ def test_upload_presign_and_roundtrip(store) -> None:
     bob = _make_user(store, "bob")
     couple_id = _pair(store, alice, bob)
 
-    ticket = store.create_upload_presign(alice, "foto.jpg", "memories")
+    ticket = _presign(store, alice, "foto.jpg")
     assert ticket["storage_path"].startswith(f"memories/{couple_id}/")
     assert ticket["bucket"] == "memories"
     assert "token=" in ticket["upload_url"]
 
     store.storage.write(ticket["storage_path"], b"jpeg-verisi", content_type="image/jpeg")
-    assert store._download_storage_object(ticket["storage_path"]) == b"jpeg-verisi"
+    assert store.storage.read(ticket["storage_path"]) == b"jpeg-verisi"
 
     signed = store._create_signed_url(ticket["storage_path"])
     assert signed and "token=" in signed
 
     assert store._delete_storage_object(ticket["storage_path"]) is True
-    assert store._download_storage_object(ticket["storage_path"]) is None
+    assert store.storage.read(ticket["storage_path"]) is None
 
 
 def test_account_deletion_removes_everything(store) -> None:
@@ -836,9 +827,9 @@ def test_cleanup_orphan_storage_keeps_referenced_and_recent(store) -> None:
     bob = _make_user(store, "bob")
     _pair(store, alice, bob)
 
-    referenced = store.create_upload_presign(alice, "kayitli.jpg", "memories")
-    orphan_old = store.create_upload_presign(alice, "yetim.jpg", "memories")
-    orphan_new = store.create_upload_presign(alice, "yeni.jpg", "memories")
+    referenced = _presign(store, alice, "kayitli.jpg")
+    orphan_old = _presign(store, alice, "yetim.jpg")
+    orphan_new = _presign(store, alice, "yeni.jpg")
     for ticket in (referenced, orphan_old, orphan_new):
         store.storage.write(ticket["storage_path"], b"veri", content_type="image/jpeg")
 
