@@ -1,6 +1,6 @@
 # Mobil akış güvenilirliği ve kapsamı
 
-Bu belge `codex/akici-davet-ve-ani-akislari` dalındaki uygulamayı açıklar. Kaynak ve yerel test doğrulaması, yeni API/migration yayını veya yeni APK'nın telefonda doğrulanması anlamına gelmez. Önceki denetim HTML'leri tarihçe olarak korunur.
+Bu belge davet, anı yazma, taslak ve widget akışlarının nasıl çalıştığını açıklar. Kaynak ve yerel test doğrulaması, uygulamanın gerçek telefonda doğrulandığı anlamına gelmez.
 
 ## Mimari ve veri sınırı
 
@@ -29,7 +29,7 @@ Yalnız doğrulanmış kullanıcı/partner kapsamı taslağı yükler. İlk otur
 
 Geri çıkış kaydedilmemiş içeriği açıklar ve onay ister. Başarılı kayıttan sonra zorunlu 1,2 saniye bekleme yoktur. Detayda gönderilmemiş yorum/düzenleme kalıcı taslak değildir; çıkış uyarısı bunların kaybolacağını belirtir. Sistem fotoğraf seçicisi gereksiz geniş galeri izni ön koşulu olmadan açık dokunmayla açılır.
 
-Video oynatıcı açık oynat eyleminde oluşturulur; oynat/duraklat, tam ekran, yükleme/hata ve bağlantıyı yenileme yolu sunar. Ekran odağı kaybolduğunda veya uygulama arka plana geçtiğinde durur. Özel video diske oynatıcı önbelleği olarak alınmaz. API dosya sunumunda GET Range/206/416 desteklenir; HEAD desteklenmez (405). Bu değişiklik sunucu yükleme gövdesinin RAM'de tamponlanmasını kaldırmaz; sunucuda uçtan uca streaming upload uygulanmış değildir.
+Video oynatıcı açık oynat eyleminde oluşturulur; oynat/duraklat, tam ekran, yükleme/hata ve bağlantıyı yenileme yolu sunar. Ekran odağı kaybolduğunda veya uygulama arka plana geçtiğinde durur. Özel video diske oynatıcı önbelleği olarak alınmaz. API dosya sunumunda GET Range/206/416 desteklenir; HEAD desteklenmez (405). Yükleme gövdesi sunucuda parça parça diske yazılır; bütün dosya bellekte tutulmaz.
 
 ## Davet, hesap ve kararlar
 
@@ -39,7 +39,7 @@ Gelen davet yalnız bir niyet olarak şifreli saklanır, en fazla 24 saat tutulu
 
 `EXPO_PUBLIC_APP_VARIANT=preview` ile üretilen test daveti yalnız sabit `app=preview` fragmentini ve `bizimanilarimiz-test` açma şemasını seçer. Üretim varsayılanı ayrı kalır. Bu, doğrulanmış Universal/App Links veya mağaza kurulum bağlantısı değildir. Davet gönderen ekran yalnız öndeyken en fazla iki dakika kabul kontrolü yapar; ardından elle yenileme vardır.
 
-Bildirim başlangıcı OS izni istemez. Profil açık izin/ayarlar/tekrar deneme sunar; izin, servis erişimi ve gerçek teslimat aynı şey sayılmaz. Test sürümünde push'un kapalı olduğu açıkça belirtilir. Hedef/özel gün silme onaylıdır. Bağlantı geri yükleme açıklaması, arşiv öncesi kişisel anıların özel kaldığını ve ayrılık döneminde oluşturulan solo anıların ortak alana taşınacağını belirtir.
+Bildirim başlangıcı OS izni istemez. Profil açık izin/ayarlar/tekrar deneme sunar; izin, servis erişimi ve gerçek teslimat aynı şey sayılmaz. Test sürümünde push'un kapalı olduğu açıkça belirtilir. Hedef/özel gün silme onaylıdır. Bağlantı geri yüklenirken hiçbir kişisel anı ortak alana taşınmaz; onay penceresi bunu açıkça belirtir.
 
 ## Yerel fikirler ve Android widget
 

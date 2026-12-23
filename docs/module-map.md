@@ -1,6 +1,6 @@
 # Modül haritası
 
-Güncel veri yolu `Mobile → FastAPI → DatabaseStore → PostgreSQL` şeklindedir. `InMemoryStore` aynı protokolün test/geliştirme uygulamasıdır. Supabase şeması tarihçedir.
+Güncel veri yolu `Mobile → FastAPI → DatabaseStore → PostgreSQL` şeklindedir. `InMemoryStore` aynı protokolün test/geliştirme uygulamasıdır.
 
 | Modül | Başlıca kaynaklar | Bağımlılık / dikkat alanı |
 |---|---|---|
@@ -11,8 +11,8 @@ Güncel veri yolu `Mobile → FastAPI → DatabaseStore → PostgreSQL` şeklind
 | Hedefler / etkileşim | `backend/app/api/routes/engagement.py`, `mobile/app/(protected)/(tabs)/bucket.tsx`, `mobile/app/(protected)/(tabs)/dashboard.tsx`, `mobile/app/(protected)/special-dates.tsx`, `mobile/app/(protected)/capsules.tsx` | Dashboard birden fazla özelliği özetler. Yerel fikirler yalnız hedef formunu doldurur. Kapsül payload alan adı uçtan uca şifreleme garantisi değildir. |
 | Profil / bildirim | `backend/app/api/routes/profile.py`, `backend/app/services/notifications.py`, `backend/app/services/push.py`, `mobile/app/(protected)/profile.tsx`, `mobile/src/lib/notifications.ts` | Profil/kategori tercihleri, cihaz token'ları, Expo Push. Başlangıç OS izni istemez; gerçek teslimat build/sağlayıcı/cihaz testine bağlıdır. |
 | Android widget | `mobile/src/lib/countdownWidget.ts`, `mobile/src/lib/countdownWidgetNative.ts`, `mobile/modules/darling-countdown-widget/` | Varsayılan kapalı; yerel en fazla 24 saatlik snapshot, çıkışta temizlik. Native build gerekir. |
-| Veri / dosyalar | `backend/app/services/db.py`, `backend/app/services/db_store.py`, `backend/app/services/storage.py`, `backend/db/migrations/` | PostgreSQL 17 ve VPS disk volume'leri; yalnız backend erişir. Yetki filtreleri store'dadır; uygulanmış migration düzenlenmez. |
-| Scheduler / işletim | `backend/scripts/scheduler.py`, `backend/app/api/routes/internal.py`, `deploy/vps/`, `.github/workflows/ci.yml` | Ayrı scheduler, iç uç token'ı, main CI dağıtımı, DB/medya yedekleme. Caddy Ornek Uygulama ile paylaşılır. |
+| Veri / dosyalar | `backend/app/services/db.py`, `backend/app/services/db_store.py`, `backend/app/services/storage.py`, `backend/db/migrations/` | PostgreSQL 17 ve sunucudaki disk volume'leri; yalnız backend erişir. Yetki filtreleri store'dadır; uygulanmış migration düzenlenmez. |
+| Scheduler / işletim | `backend/scripts/scheduler.py`, `backend/app/api/routes/internal.py`, `docker-compose.yml`, `.github/workflows/ci.yml` | Ayrı scheduler, iç uç token'ı; CI test ve derleme denetimi yapar, dağıtım yapmaz. |
 | Web | `web/README.md`, `web/js/api-config.js`, `web/js/invitation-links.mjs` | Cloudflare Pages; kendi API'mize hesap işlemleri, HTTPS davet sayfası ve custom scheme. Doğrulanmış App/Universal Links henüz yoktur. |
 
 ## Değişiklik zinciri

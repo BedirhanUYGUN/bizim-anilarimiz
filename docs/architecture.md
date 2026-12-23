@@ -4,7 +4,7 @@
 
 FastAPI, mobil istemciye BFF olarak hizmet verir. `DatabaseStore`, PostgreSQL 17'ye `psycopg` bağlantı havuzuyla erişir. Auth, imzalı disk deposu ve scheduler kendi kodumuzdadır; Supabase ve Render çalışma bağımlılığı değildir. Geçiş kararı: [ADR-003](adr/ADR-003-self-hosted-stack.md).
 
-Üretim verisi Docker'ın `darling_pgdata` ve `darling_storage` volume'lerinde tutulur. API yalnız ortak Caddy üzerinden HTTPS ile açılır; PostgreSQL dışarıya port açmaz. Web `web/` dizininden Cloudflare Pages ile yayımlanır. E-posta Resend'e, etkin push gönderimi Expo Push'a gider.
+Veritabanı ve medya, `docker-compose.yml` içindeki `pgdata` ve `storage` volume'lerinde tutulur. Üretimde API bir ters vekil sunucu (reverse proxy) üzerinden HTTPS ile açılır; PostgreSQL dışarıya port açmaz. Web `web/` dizininden Cloudflare Pages ile yayımlanır. E-posta Resend'e, etkin push gönderimi Expo Push'a gider.
 
 ## Kimlik ve yetki
 
@@ -16,7 +16,7 @@ Veritabanına yalnız backend bağlanır. Yetki kararları store katmanında kul
 
 ## Şema, dosyalar ve işler
 
-Güncel şema `backend/db/migrations/` altındadır. `scripts/migrate.py` uygulanmış dosyaların checksum'ını kontrol eder; yeni değişiklik yeni dosya olur. `supabase/migrations/` uygulanmayan tarihçedir. `0003` anı yazma işlem kimliklerini, `0004` arama/sıralama indekslerini ve `pg_trgm` uzantısını, `0005` oturum sürümünü, geri bağlanma isteklerini ve kişi başına depolama kaydını ekler.
+Güncel şema `backend/db/migrations/` altındadır. `scripts/migrate.py` uygulanmış dosyaların checksum'ını kontrol eder; yeni değişiklik yeni dosya olur. `0003` anı yazma işlem kimliklerini, `0004` arama/sıralama indekslerini ve `pg_trgm` uzantısını, `0005` oturum sürümünü, geri bağlanma isteklerini ve kişi başına depolama kaydını ekler.
 
 Dosyalar `STORAGE_ROOT` altında bucket/kapsam/yol düzeninde saklanır. Backend süreli, işleme ve yola bağlı HMAC bileti üretir. Özel medya için imzalı erişim gerekir; avatarların herkese açık okuma sözleşmesi korunur. GET indirme `FileResponse` ve byte-range kullanır; HEAD desteklenmez. Yükleme bileti bayt sınırını ve içerik türünü de imzalar; gövde parça parça `.part` dosyasına yazılır, ilk baytlardan tür denetlenir. Kişi başına kota ve en az boş disk alanı bilet verilirken ve yükleme sırasında uygulanır. Eşzamanlı yükleme sınırı API süreci içinde tutulur; uvicorn birden fazla süreçle çalıştırılacaksa veritabanına taşınmalıdır.
 
@@ -49,6 +49,6 @@ Kapsül açılış günü, oluşturanın profil saat diliminde gece yarısı ola
 
 ## Test ve işletim
 
-Gerçek PostgreSQL testleri, store paritesi, mobil/web testleri, lint/typecheck ve Android/iOS bundle export CI'da çalışır. Bundle export, fiziksel cihaz veya iOS native testinin yerine geçmez. Main push'u başarılı CI sonrası VPS yayını tetikler. Deploy öncesi DB yedeği vardır; düzenli DB+medya/offsite yedek ve geri yükleme izleme ayrıca doğrulanmalıdır.
+Gerçek PostgreSQL testleri, store paritesi, mobil/web testleri, lint/typecheck ve Android/iOS bundle export CI'da çalışır. Bundle export, fiziksel cihaz veya iOS native testinin yerine geçmez. Üretim yayını, yedekleme ve geri yükleme betikleri bu depoda yer almaz.
 
-[Güncel yayın/kalan kontroller](release-readiness.md), [VPS runbook](runbooks/self-host-vps.md).
+[Kurulum ve bilinen sınırlar](../README.tr.md), [modül haritası](module-map.md).

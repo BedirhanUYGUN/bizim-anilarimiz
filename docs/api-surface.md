@@ -177,7 +177,7 @@ sağlamaz. Eklenen şema mevcut istemcilerle geriye uyumludur.
 | `POST /special-dates` | **Working** | `special-dates.tsx` (ekleme formu) |
 | `POST /future-capsules` | **Working** | `capsules.tsx` |
 | `GET /future-capsules` | **Working** | `capsules.tsx` |
-| `GET /future-capsules/{capsule_id}/unlock` | **Working** | `capsules.tsx` (kilit acma) |
+| `POST /future-capsules/{capsule_id}/unlock` | **Working** | `capsules.tsx` (kilit acma) |
 | `POST /nudges/think-of-you` | **Working** | `dashboard.tsx` (nudge butonu) |
 
 ## Kapsam

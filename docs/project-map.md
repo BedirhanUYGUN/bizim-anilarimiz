@@ -1,6 +1,6 @@
 # Proje haritası
 
-Güncel mimari: [ADR-003](adr/ADR-003-self-hosted-stack.md). Supabase ve Render çalışma bağımlılığı değildir; eski migration'lar tarihçedir.
+Güncel mimari: [ADR-003](adr/ADR-003-self-hosted-stack.md). Supabase ve Render çalışma bağımlılığı değildir.
 
 ```text
 Mobile (Expo 54 / React Native 0.81) ve hesap web sayfaları
@@ -21,15 +21,14 @@ Cloudflare Pages → web/ statik sayfaları
 | Client, tipler, oturum ve kapsam | `mobile/src/api/`, `mobile/src/types/`, `mobile/src/context/`, `mobile/src/lib/` |
 | Android geri sayım widget'ı | `mobile/modules/darling-countdown-widget/` |
 | Davet ve hesap web sayfaları | `web/` |
-| VPS, compose ve kenar proxy | `deploy/`, `docker-compose.yml` |
-| Dondurulmuş Supabase şeması | `supabase/`; yeni şema burada geliştirilmez |
+| Yerel Docker yığını | `docker-compose.yml`, `.env.example` |
 
 ## Ana akışlar
 
 1. Kayıt/giriş `/auth/register` ve `/auth/login` ile API'ye gider; kendi access/refresh token'larımız cihazda korunur. E-posta doğrulaması sunucu politikasına bağlıdır.
 2. Anılar backend'in kullanıcı/aktif çift kapsamı içinde okunur/yazılır. Solo anılar desteklenir; başka kullanıcının solo içeriği ortak üyelikten dolayı açılmaz.
 3. Davet HTTPS fragmentinde taşınır, giriş/kayıt sonrası niyet korunur; sunucu açık kabulde alıcıyı ve süreyi doğrular.
-4. Medya imzalı upload/download yollarıyla VPS deposuna gider. Video GET byte-range ile oynatılabilir.
+4. Medya imzalı upload/download yollarıyla sunucudaki depoya gider. Video GET byte-range ile oynatılabilir.
 5. Dashboard, hedefler, özel günler ve kapsüller mevcut API/domain/store zincirini kullanır. Yerel fikirler mevcut hedef formunu doldurur.
 6. Widget açık tercih sonrası kısa ömürlü, kişisel içerik taşımayan yerel snapshot kullanır; arka planda ağ isteği yapmaz.
 
@@ -46,4 +45,4 @@ Cloudflare Pages → web/ statik sayfaları
 | `mobile/src/context/AuthContext.tsx` | Oturum ve hesap değişimi |
 | `mobile/src/lib/relationshipCache.ts` | Çift kapsamı/özel önbellek sınırı |
 
-Nereye bakmalı: [modüller](module-map.md), [mimari](architecture.md), [API sözleşmesi](api-surface.md), [etki kontrolü](change-impact-checklist.md), [kalan işler](future-phases.md).
+Nereye bakmalı: [modüller](module-map.md), [mimari](architecture.md), [API sözleşmesi](api-surface.md), [akış güvenilirliği](flow-reliability.md).

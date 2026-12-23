@@ -2,7 +2,7 @@
 
 **Tarih:** 2026-09-06
 **Durum:** Kabul edildi, uygulandı
-**Bağlam sahibi:** Bedirhan Uygun
+**Bağlam sahibi:** Proje sahibi
 
 ## Karar
 
@@ -14,8 +14,8 @@ zamanlanmış işler — Supabase'den çıkarıldı ve kendi VPS'imizde Docker i
 
 Supabase dört ayrı bağımlılık getiriyordu: PostgREST üzerinden veri erişimi,
 Auth, Storage ve pg_cron. Her biri kendi sözleşmesini ve arıza modunu taşıyordu;
-hepsi tek bir sağlayıcıya bağlıydı. Uygulamanın kendi sunucusu zaten vardı
-(Ornek Uygulama VPS'i), üzerinde ikinci bir uygulamayı taşıyacak kaynak da mevcuttu.
+hepsi tek bir sağlayıcıya bağlıydı. Başka bir uygulamayı çalıştıran bir VPS
+zaten vardı ve üzerinde ikinci bir uygulamayı taşıyacak kaynak mevcuttu.
 Kendi yığınımızda veri, kimlik ve dosyalar tek yerde, tek yedekleme ve tek
 geri dönüş prosedürüyle yönetiliyor.
 
@@ -25,7 +25,7 @@ geri dönüş prosedürüyle yönetiliyor.
 
 Supabase'deki 22 migration gerçek bir PostgreSQL 17 üzerinde sırayla
 koşturuldu; ortaya çıkan şema `pg_dump` ile alındı ve
-`backend/db/migrations/0001_baseline.sql` olarak dondurudu. **Şema elle
+`backend/db/migrations/0001_baseline.sql` olarak donduruldu. **Şema elle
 çevrilmedi** — böylece canlıda çalışan yapıdan sapma olmadı; temiz bir
 veritabanında kurulan şema, türetilen şemayla 251 nesnede (kolon, kısıt,
 indeks, trigger, fonksiyon gövdesi, enum) birebir eşleşiyor.
@@ -131,10 +131,10 @@ oluyor.
 
 ### Yayın
 
-80/443 portlarını `/srv/edge` altındaki **paylaşılan Caddy** tutuyor; Ornek Uygulama
-ve Darling'e aynı anda hizmet ediyor. Her uygulama kendi Docker ağında;
-`edge` adlı harici ağ üzerinden kenara bağlanıyorlar. Böylece iki uygulama
-birbirinin reposunu bilmek zorunda kalmıyor.
+80/443 portlarını **paylaşılan bir Caddy** tutuyor; hem bu uygulamaya hem de aynı
+sunucudaki başka bir uygulamaya hizmet ediyor. Her uygulama kendi Docker ağında
+çalışıyor ve Caddy'ye ortak bir harici ağ üzerinden bağlanıyor. Böylece iki
+uygulama birbirinin reposunu bilmek zorunda kalmıyor.
 
 ## Sonuçları
 
@@ -151,7 +151,7 @@ birbirinin reposunu bilmek zorunda kalmıyor.
 - Mevcut mobil kurulumların oturumu bir kez geçersiz kalır ve kullanıcılar bir
   kez yeni parola belirler (yukarıdaki sahiplenme akışı). Kimlik sağlayıcısı
   değiştiği için bu kaçınılmazdı.
-- Medya için VPS diski (şu an 25 GB boş). Depolama katmanı dar bir arayüzün
+- Medya için yer, VPS diskiyle sınırlı. Depolama katmanı dar bir arayüzün
   arkasında; S3 uyumlu bir arka uca geçiş tek implementasyon değişikliği.
 
 ## Doğrulama
@@ -173,5 +173,5 @@ birbirinin reposunu bilmek zorunda kalmıyor.
 - [ADR-001 — BFF pattern](ADR-001-bff-pattern.md) (geçerliliğini koruyor)
 - [ADR-002 — Web auth callback katmanı](ADR-002-web-auth-callback-layer.md)
   (sayfalar korundu, Supabase yerine kendi API'mize bağlandı)
-- `docs/deploy/2026-09-06-supabase-cikis-ve-vps-deploy-plani.html` — geçiş planı
-- `docs/runbooks/self-host-vps.md` — işletim adımları
+
+Bu kararda anılan göç ve deploy betikleri ile işletim adımları bu depoda yer almaz.

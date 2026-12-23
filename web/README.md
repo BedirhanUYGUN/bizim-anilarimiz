@@ -21,6 +21,7 @@ Kullanıcı Kodu Kopyala veya Uygulamayı Aç seçer. Kodun sunucudaki alıcı, 
 kullanılma denetimleri uygulamanın açık Kodu Kullan işleminde yürütülür.
 
 Ana düğme normal davette `bizimanilarimiz://pairing#...` bağlantısını açar.
+(Bu depoda test şeması tanımlı değildir; kullanmak için `app.json` içindeki `scheme` alanına eklenmelidir.)
 `EXPO_PUBLIC_APP_VARIANT=preview` ile derlenen ayrı Android Test uygulaması,
 paylaştığı HTTPS bağlantısının fragment'ına yalnız genel `app=preview` ipucunu ekler.
 Bu davetin ana düğmesi **Test Sürümünü Aç** olur ve yalnız
@@ -46,9 +47,8 @@ bekleyen niyeti temizler. Yerel zaman yalnız arayüz içindir; sunucu son yetki
 `js/api-config.js` yalnız genel API ve uygulama adreslerini içerir. Gizli anahtar,
 JWT imzalama anahtarı veya kullanıcı token'ı kaynaklara eklenmez. `_headers`, davet
 ve hesap bağlantılarında no-store/noindex uygular; davette referrer kapalıdır.
-Mevcut `darling-memory` Cloudflare Pages Git bağlantısı bu dizini yayımlar;
-yayın için yeni bir hesap veya farklı bir host gerekmez. Kaynak değişikliği,
-root'un normal Git/CI yayın aşamasında canlıya alınacaktır.
+`example.com` adresleri örnektir. Yayımlamadan önce `js/api-config.js`,
+`js/invitation-links.mjs` ve `_headers` içindeki adresleri kendi alan adınla değiştir.
 
 ## Kontrol
 

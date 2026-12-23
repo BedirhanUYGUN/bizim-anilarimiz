@@ -74,4 +74,4 @@ The publishable anon key (`sb_publishable_...`) is inlined in `js/supabase-confi
 - Supabase Auth: `resetPasswordForEmail` — https://supabase.com/docs/reference/javascript/auth-resetpasswordforemail
 - Cloudflare Pages `_headers` spec — https://developers.cloudflare.com/pages/configuration/headers/
 - ADR-001: BFF Pattern — `docs/adr/ADR-001-bff-pattern.md`
-- Phase 2 (Universal Links) — `docs/future-phases.md`
+- ADR-003: the pages now call our own API instead of Supabase — `docs/adr/ADR-003-self-hosted-stack.md`
