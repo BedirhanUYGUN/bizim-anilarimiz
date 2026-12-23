@@ -20,6 +20,7 @@ import { EmptyState } from "../../../src/components/EmptyState";
 import { ErrorBanner } from "../../../src/components/ErrorBanner";
 import { Button } from "../../../src/components/ui/Button";
 import { useToast } from "../../../src/components/ui/toast/useToast";
+import { ARCHIVED_MEMORY_LABEL } from "../../../src/constants/archivedMemory";
 import { useTheme } from "../../../src/context/ThemeContext";
 import type { Palette } from "../../../src/constants/theme";
 import { extractDetail } from "../../../src/utils/extractDetail";
@@ -702,6 +703,12 @@ export default function MapScreen() {
                   })}
                 </Text>
               </View>
+              {selectedMemory?.archived ? (
+                <View style={styles.bottomCardMeta}>
+                  <Ionicons name="lock-closed-outline" size={14} color={colors.muted} />
+                  <Text style={[styles.bottomCardDate, styles.archivedLabel]}>{ARCHIVED_MEMORY_LABEL}</Text>
+                </View>
+              ) : null}
               {selectedMemoryAuthor ? (
                 <View style={styles.authorRow}>
                   {selectedMemoryAuthor.avatar_url ? (
@@ -1054,6 +1061,9 @@ function makeStyles(t: Palette) {
     bottomCardDate: {
       color: colors.muted,
       fontSize: 13,
+    },
+    archivedLabel: {
+      flex: 1,
     },
     bottomCardCoord: {
       color: colors.muted,

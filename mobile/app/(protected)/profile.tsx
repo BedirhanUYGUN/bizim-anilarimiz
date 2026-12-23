@@ -28,6 +28,7 @@ import { compressImage } from "../../src/utils/imageCompression";
 import { extractDetail } from "../../src/utils/extractDetail";
 import { retryWithBackoff } from "../../src/utils/retry";
 import { UploadError, uploadFile } from "../../src/utils/upload";
+import { readImageType, uploadFileName } from "../../src/utils/uploadFormat";
 import { getRelationshipStartDateError } from "../../src/utils/validation";
 import { safeBack } from "../../src/utils/safeBack";
 import { newPasswordError, PASSWORD_HINT } from "../../src/lib/passwordPolicy";
@@ -347,10 +348,10 @@ export default function ProfileScreen() {
     const asset = result.assets[0];
     try {
       setAvatarUploading(true);
-      const compressed = await compressImage(asset.uri, asset.mimeType ?? "image/jpeg");
+      const sourceType = await readImageType(asset.uri) ?? asset.mimeType ?? "image/jpeg";
+      const compressed = await compressImage(asset.uri, sourceType);
       const contentType = compressed.mimeType;
-      const ext = contentType === "image/png" ? "png" : "jpg";
-      const fileName = `avatar_${Date.now()}.${ext}`;
+      const fileName = uploadFileName(`avatar_${Date.now()}`, contentType);
       // M-013: avatar küçük (1 MB civarı) — blob yine de güvenli, ama tutarlılık
       // için metadata yoluna geç. uploadFile boyut < threshold ise XHR yolunu
       // kullanmaya devam edecek.
@@ -427,7 +428,7 @@ export default function ProfileScreen() {
     const ok = await dialog.confirm({
       title: "Bağlantıyı kes",
       description:
-        "Partner bağlantınız kesilecek ve ortak anılarınız arşivlenecek; kişisel anılarınız özel kalacak. İkiniz de başka bir bağlantıda değilseniz arşivlenen bağlantı daha sonra geri yüklenebilir. Hesabınız silinmez.",
+        "Ortak alan ikiniz için de kapanır. Herkes kendi eklediği anıları görmeye devam eder. Yeniden bağlanmak için partnerinin onayı gerekir. Hesabınız silinmez.",
       confirmLabel: "Bağlantıyı kes",
       cancelLabel: "Vazgeç",
       danger: true,

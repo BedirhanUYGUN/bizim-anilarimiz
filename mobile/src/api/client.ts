@@ -324,6 +324,14 @@ async function request<T>(path: string, init?: InternalInit, options?: RequestOp
   return response.json() as Promise<T>;
 }
 
+/**
+ * Eski sunucu bu iki alanı göndermez. Onay gerekiyor sayılır: istemci, sunucu
+ * açıkça gerekmediğini söylemeden karşı tarafın onayı olmadan bağlantı açmaz.
+ */
+function withRestoreDefaults(data: RestorableCouple): RestorableCouple {
+  return { ...data, requires_consent: data.requires_consent ?? true, request: data.request ?? null };
+}
+
 export const api = {
   // ── Legacy shims kept for one commit; AuthContext now uses apiAuth directly.
   // These will be removed once AuthContext migration is complete.
@@ -445,8 +453,8 @@ export const api = {
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     });
   },
-  getSession() {
-    return request<SessionResponse>("/auth/session");
+  resendVerification() {
+    return request<MessageResponse>("/auth/resend-verification", { method: "POST" });
   },
   claimByDevice(deviceToken: string) {
     return request<ClaimChallenge>(
@@ -635,8 +643,32 @@ export const api = {
       body: JSON.stringify(data),
     });
   },
-  getRestorableCouple() {
-    return request<RestorableCouple>("/couple/restorable");
+  async getRestorableCouple() {
+    return withRestoreDefaults(await request<RestorableCouple>("/couple/restorable"));
+  },
+  async createRestoreRequest() {
+    return withRestoreDefaults(
+      await request<RestorableCouple>("/couple/restore-requests", { method: "POST" }),
+    );
+  },
+  acceptRestoreRequest(archivedCoupleId: RestorableCouple["archived_couple_id"]) {
+    return request<Couple>("/couple/restore-requests/accept", {
+      method: "POST",
+      body: JSON.stringify({ archived_couple_id: archivedCoupleId }),
+    });
+  },
+  async declineRestoreRequest(archivedCoupleId: RestorableCouple["archived_couple_id"]) {
+    return withRestoreDefaults(
+      await request<RestorableCouple>("/couple/restore-requests/decline", {
+        method: "POST",
+        body: JSON.stringify({ archived_couple_id: archivedCoupleId }),
+      }),
+    );
+  },
+  async cancelRestoreRequest() {
+    return withRestoreDefaults(
+      await request<RestorableCouple>("/couple/restore-requests", { method: "DELETE" }),
+    );
   },
   restoreCouple() {
     return request<Couple>("/couple/restore", { method: "POST" });

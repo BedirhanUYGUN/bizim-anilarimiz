@@ -6,6 +6,7 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { ErrorBanner } from "../../src/components/ErrorBanner";
+import { RestoreConnectionCard } from "../../src/components/RestoreConnectionCard";
 import { FloatingHearts } from "../../src/components/animated/FloatingHearts";
 import { GlassmorphicCard } from "../../src/components/animated/GlassmorphicCard";
 import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
@@ -13,13 +14,13 @@ import { Button } from "../../src/components/ui/Button";
 import { TextField } from "../../src/components/ui/TextField";
 import { Divider } from "../../src/components/ui/Divider";
 import { useToast } from "../../src/components/ui/toast/useToast";
-import { useDialog } from "../../src/components/ui/dialog/DialogProvider";
 import { buildInvitationLink, shouldCheckInvitation } from "../../src/lib/invitationLinks";
 import { pendingInvitation } from "../../src/lib/pendingInvitation";
 import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
+import { ApiError } from "../../src/api/client";
 import { extractDetail } from "../../src/utils/extractDetail";
 import { isValidEmail } from "../../src/utils/validation";
 import {
@@ -27,8 +28,7 @@ import {
   useCreateInvite,
   useRedeemInvite,
   useRecoverInvite,
-  useRestorableCouple,
-  useRestoreCouple,
+  useResendVerification,
 } from "../../src/hooks/useCouple";
 
 // Backend invite kodu sabit 10 alfanumerik karakter.
@@ -56,30 +56,11 @@ function formatExpiryAbsolute(iso: string): string {
   });
 }
 
-function formatArchivedAt(iso: string): string {
-  const diffMs = Date.now() - new Date(iso).getTime();
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return "az önce arşivlendi";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} dakika önce arşivlendi`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} saat önce arşivlendi`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 7) return `${diffDay} gün önce arşivlendi`;
-  const formatted = new Date(iso).toLocaleDateString("tr-TR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-  return `${formatted} tarihinde arşivlendi`;
-}
-
 export default function PairingScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { signOut } = useAuth();
   const toast = useToast();
-  const dialog = useDialog();
   const receivedInvitation = useSyncExternalStore(pendingInvitation.subscribe, pendingInvitation.getSnapshot);
 
   // ─── Queries ────────────────────────────────────────────────────────────────
@@ -87,15 +68,12 @@ export default function PairingScreen() {
   const coupleQuery = useCoupleQuery();
   const couple = coupleQuery.data ?? null;
 
-  const restorableQuery = useRestorableCouple();
-  const restorable = restorableQuery.data ?? null;
-
   // ─── Mutations ──────────────────────────────────────────────────────────────
 
   const createInviteMutation = useCreateInvite();
   const redeemInviteMutation = useRedeemInvite();
   const recoverInviteMutation = useRecoverInvite();
-  const restoreCoupleMutation = useRestoreCouple();
+  const resendVerificationMutation = useResendVerification();
 
   // ─── UI state ───────────────────────────────────────────────────────────────
 
@@ -113,10 +91,12 @@ export default function PairingScreen() {
   const [recoveredCode, setRecoveredCode] = useState<string | null>(null);
   const [recoveredExpiresAt, setRecoveredExpiresAt] = useState<string | null>(null);
   const [recoverError, setRecoverError] = useState<string | null>(null);
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
   const [appActive, setAppActive] = useState(AppState.currentState === "active");
   const [watchPaused, setWatchPaused] = useState(false);
   const [currentTime, setCurrentTime] = useState(Date.now);
-  const restoreConfirming = useRef(false);
+  const verificationLock = useRef(false);
   const outgoingCode = inviteCode ?? recoveredCode;
   const outgoingExpiry = new Date(inviteExpiresAt ?? recoveredExpiresAt ?? "").getTime();
   const refetchCouple = coupleQuery.refetch;
@@ -267,8 +247,30 @@ export default function PairingScreen() {
     });
   }
 
-  function handleRecoverInvite() {
+  function clearRecoverFeedback() {
     setRecoverError(null);
+    setNeedsVerification(false);
+    setVerificationMessage(null);
+  }
+
+  function handleResendVerification() {
+    if (verificationLock.current || resendVerificationMutation.isPending) return;
+    verificationLock.current = true;
+    setVerificationMessage(null);
+    resendVerificationMutation.mutateAsync()
+      .then((result) => {
+        setRecoverError(null);
+        setNeedsVerification(false);
+        setVerificationMessage(
+          `${result?.message || "Doğrulama e-postası gönderildi."} Adresini doğruladıktan sonra Kodumu Bul düğmesine tekrar dokun.`,
+        );
+      })
+      .catch((err) => setRecoverError(extractDetail(err) ?? "Doğrulama e-postası gönderilemedi."))
+      .finally(() => { verificationLock.current = false; });
+  }
+
+  function handleRecoverInvite() {
+    clearRecoverFeedback();
     const trimmed = recoverEmail.trim();
     if (!trimmed) {
       setRecoverError("E-posta adresini gir.");
@@ -290,29 +292,10 @@ export default function PairingScreen() {
       },
       onError: (err) => {
         setRecoverError(extractDetail(err) ?? "Bu e-posta için aktif davet bulunamadı.");
+        // Başkasının adresi yazıldığında da 403 döner; doğrulama orada çözüm değildir.
+        setNeedsVerification(err instanceof ApiError && err.status === 403 && /doğrula/i.test(err.detail));
         setRecoveredCode(null);
         setRecoveredExpiresAt(null);
-      },
-    });
-  }
-
-  async function handleRestoreCouple() {
-    if (restoreConfirming.current || restoreCoupleMutation.isPending) return;
-    restoreConfirming.current = true;
-    const confirmed = await dialog.confirm({
-      title: "Bağlantıyı geri yükle",
-      description: "Eski ortak arşiviniz yeniden açılacak. Ayrılık döneminde ikinizin oluşturduğu solo anılar da ortak alana taşınacak. Arşiv öncesinden kalan kişisel anılarınız özel kalır. Bu kapsamla devam etmek istiyor musun?",
-      confirmLabel: "Geri Yükle",
-      cancelLabel: "Vazgeç",
-    });
-    restoreConfirming.current = false;
-    if (!confirmed) return;
-    restoreCoupleMutation.mutate(undefined, {
-      onError: (err) => {
-        toast.show({
-          tone: "error",
-          title: extractDetail(err) ?? "Bağlantı geri yüklenemedi.",
-        });
       },
     });
   }
@@ -391,39 +374,7 @@ export default function PairingScreen() {
         </GlassmorphicCard>
       ) : null}
 
-      {restorable !== null && restorable.restorable ? (
-        <GlassmorphicCard title="Eski bağlantını geri yükle">
-          <Text style={styles.body}>
-            {restorable.partner?.full_name ?? "Eski partnerin"}
-            {" ile olan bağlantın arşivlendi."}
-          </Text>
-          {restorable.archived_at ? (
-            <Text style={styles.archivedAt}>{formatArchivedAt(restorable.archived_at)}</Text>
-          ) : null}
-          <Button
-            label="Geri Yükle"
-            onPress={handleRestoreCouple}
-            loading={restoreCoupleMutation.isPending}
-            variant="primary"
-            size="md"
-            fullWidth
-            icon="refresh-outline"
-          />
-        </GlassmorphicCard>
-      ) : null}
-
-      {restorable !== null &&
-      !restorable.restorable &&
-      restorable.reason !== null &&
-      restorable.reason !== "no_archived_couple" ? (
-        <View style={styles.noticeContainer}>
-          <Text style={styles.noticeText}>
-            {restorable.reason === "partner_re_paired"
-              ? "Eski partnerin başka biriyle eşleşmiş, geri yüklenemez."
-              : "Şu an başka biriyle eşleşmişsin. Önce o bağlantıyı arşivle."}
-          </Text>
-        </View>
-      ) : null}
+      <RestoreConnectionCard />
 
       {!showRecover ? (
         <>
@@ -541,7 +492,7 @@ export default function PairingScreen() {
               value={recoverEmail}
               onChangeText={(text) => {
                 setRecoverEmail(text);
-                if (recoverError) setRecoverError(null);
+                clearRecoverFeedback();
               }}
               placeholder="E-posta adresin"
               keyboardType="email-address"
@@ -551,7 +502,21 @@ export default function PairingScreen() {
             />
 
             {recoverError ? (
-              <ErrorBanner message={recoverError} onRetry={handleRecoverInvite} />
+              <ErrorBanner message={recoverError} onRetry={needsVerification ? undefined : handleRecoverInvite} />
+            ) : null}
+            {needsVerification ? (
+              <Button
+                label="Doğrulama e-postası gönder"
+                onPress={handleResendVerification}
+                loading={resendVerificationMutation.isPending}
+                variant="secondary"
+                fullWidth
+                icon="mail-outline"
+                style={styles.verifyButton}
+              />
+            ) : null}
+            {verificationMessage ? (
+              <Text style={styles.body} accessibilityLiveRegion="polite">{verificationMessage}</Text>
             ) : null}
 
             <Button
@@ -587,7 +552,7 @@ export default function PairingScreen() {
               setShowRecover(false);
               setRecoveredCode(null);
               setRecoveredExpiresAt(null);
-              setRecoverError(null);
+              clearRecoverFeedback();
             }}
             variant="ghost"
             size="md"
@@ -662,23 +627,8 @@ const makeStyles = (t: Palette) => {
   centeredBtn: {
     alignSelf: "center",
   },
-  archivedAt: {
-    fontSize: 13,
-    color: colors.muted,
-    fontStyle: "italic",
-  },
-  noticeContainer: {
-    backgroundColor: colors.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 14,
-  },
-  noticeText: {
-    color: colors.muted,
-    fontSize: 14,
-    lineHeight: 20,
-    textAlign: "center",
+  verifyButton: {
+    minHeight: 48,
   },
   toggleRow: {
     flexDirection: "row",

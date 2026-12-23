@@ -31,6 +31,7 @@ import { useDialog } from "../../src/components/ui/dialog/DialogProvider";
 import { useToast } from "../../src/components/ui/toast/useToast";
 import type { Palette } from "../../src/constants/theme";
 import { spacing } from "../../src/constants/theme";
+import { ARCHIVED_MEMORY_LABEL } from "../../src/constants/archivedMemory";
 import { useTheme, useThemedStyles } from "../../src/context/ThemeContext";
 import { uploadMemoryAsset } from "../../src/utils/uploadMemoryAsset";
 import { createMemorySubmission, createOperationId, type SubmissionAsset } from "../../src/utils/memorySubmission";
@@ -100,7 +101,7 @@ function MediaItem({
 }: {
   item: MemoryMedia;
   onPress: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -113,10 +114,10 @@ function MediaItem({
 
   const handleDelete = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    onDelete();
+    onDelete?.();
   }, [onDelete]);
 
-  const deleteButton = (
+  const deleteButton = onDelete ? (
     <Pressable
       style={styles.mediaDeleteBtn}
       onPress={handleDelete}
@@ -126,7 +127,7 @@ function MediaItem({
     >
       <Ionicons name="trash-outline" size={16} color="#fff" />
     </Pressable>
-  );
+  ) : null;
 
   if (item.media_type === "video") {
     return (
@@ -358,7 +359,8 @@ export default function MemoryDetailScreen() {
       setMediaProofConflict(false);
       deleteMediaMutation.mutate(mediaId, {
         onError: (err) => {
-          if (err instanceof ApiError && err.status === 409) {
+          // Bağlantı bu ekran açıkken kesilmiş olabilir; o 409 kanıt çakışması değildir.
+          if (err instanceof ApiError && err.status === 409 && !/eski bağlantı/i.test(err.detail)) {
             setMediaProofConflict(true);
           } else {
             toast.show({
@@ -499,6 +501,8 @@ export default function MemoryDetailScreen() {
   }
 
   const isAuthor = !!memory.author_id && memory.author_id === session?.user?.id;
+  // Eski bağlantıdan kalan anı salt okunurdur; yalnız yazarı silebilir.
+  const readOnly = !!memory.archived;
   const deleting = deleteMemoryMutation.isPending;
   const updating = updateMemoryMutation.isPending;
   const submitting = addCommentMutation.isPending;
@@ -524,7 +528,7 @@ export default function MemoryDetailScreen() {
         </AnimatedPressable>
         <View style={styles.topActions}>
           {/* A4: Edit button — author only */}
-          {isAuthor ? (
+          {isAuthor && !readOnly ? (
             <AnimatedPressable
               style={[styles.overflowBtn, updating && styles.disabled]}
               onPress={openEditForm}
@@ -561,6 +565,14 @@ export default function MemoryDetailScreen() {
       </View>
 
       <GlassmorphicCard title="Anı Detay">
+        {readOnly ? (
+          <View style={styles.anniversaryBadge}>
+            <Text style={styles.archivedText}>
+              <Ionicons name="lock-closed-outline" size={12} color={colors.muted} />{" "}
+              {ARCHIVED_MEMORY_LABEL}
+            </Text>
+          </View>
+        ) : null}
         {(() => {
           const years = anniversaryYears(memory.happened_at);
           return years !== null ? (
@@ -619,7 +631,7 @@ export default function MemoryDetailScreen() {
       </GlassmorphicCard>
 
       {/* A4: Edit form — shown only for author, toggled by edit button */}
-      {showEditForm && isAuthor ? (
+      {showEditForm && isAuthor && !readOnly ? (
         <GlassmorphicCard title="Anıyı Düzenle">
           <TextField
             value={editText}
@@ -699,7 +711,7 @@ export default function MemoryDetailScreen() {
                   onPress={() => {
                     if (m.url) { if (m.media_type === "video") setVideoUri(m.url); else setViewerUri(m.url); }
                   }}
-                  onDelete={() => confirmDeleteMedia(m.id)}
+                  onDelete={readOnly ? undefined : () => confirmDeleteMedia(m.id)}
                 />
               </Animated.View>
             ))}
@@ -708,52 +720,56 @@ export default function MemoryDetailScreen() {
           <Text style={styles.mutedText}>Henüz medya yok.</Text>
         )}
 
-        <AnimatedPressable
-          style={[styles.addMediaBtn, mediaUploading && styles.disabled]}
-          onPress={handleAddMedia}
-          disabled={mediaUploading || !mediaDraft.ready || !!otherDraftMemoryId || mediaSubmissionState?.blocked}
-          accessibilityRole="button"
-          accessibilityLabel={mediaSubmissionState?.pending ? "Kaydı Tekrar Kontrol Et" : pendingAssets.length ? "Eksik Dosyaları Tekrar Dene" : "Fotoğraf / Video Ekle"}
-        >
-          {mediaUploading ? (
-            <ActivityIndicator size="small" color={colors.primary} />
-          ) : (
-            <Ionicons name="add-circle-outline" size={20} color={colors.primary} />
-          )}
-          <Text style={styles.addMediaLabel}>
-            {mediaUploading ? (mediaProgress || "Yükleniyor...") : mediaSubmissionState?.pending ? "Kaydı Tekrar Kontrol Et" : pendingAssets.length ? "Eksik Dosyaları Tekrar Dene" : "Fotoğraf / Video Ekle"}
-          </Text>
-        </AnimatedPressable>
-
-        {mediaDraft.error ? <Text style={styles.commentErrorText}>{mediaDraft.error}</Text> : null}
-        {otherDraftMemoryId ? <Button label="Yarım Kalan Medya Taslağına Dön" variant="ghost" onPress={() => router.replace({ pathname: "/(protected)/memory-detail", params: { id: otherDraftMemoryId } })} /> : null}
-        {mediaError ? <Text style={styles.commentErrorText} accessibilityLiveRegion="polite">{mediaError}</Text> : null}
-        {mediaSubmissionState?.canEdit ? <Button label="Dosyaları Yeniden Seç" variant="ghost" onPress={() => {
-          if (!mediaSubmissionRef.current?.releaseForEditing()) return;
-          void mediaDraft.clear().then(() => {
-            mediaSubmissionRef.current = null; setPendingAssets([]); setMediaSubmissionState(null); setMediaError(null);
-          }).catch(() => setMediaError("Taslak temizlenemedi. Tekrar dene."));
-        }} /> : null}
-
-        {mediaProofConflict ? (
-          <View style={styles.proofConflictBanner}>
-            <Text style={styles.proofConflictText}>
-              Bu fotoğraf bir hedefin kanıtı. Önce hedefi geri al ya da başka bir kanıt seç.
-            </Text>
+        {readOnly ? null : (
+          <>
             <AnimatedPressable
-              style={styles.proofConflictButton}
-              onPress={() => {
-                setMediaProofConflict(false);
-                router.push("/(protected)/(tabs)/bucket");
-              }}
+              style={[styles.addMediaBtn, mediaUploading && styles.disabled]}
+              onPress={handleAddMedia}
+              disabled={mediaUploading || !mediaDraft.ready || !!otherDraftMemoryId || mediaSubmissionState?.blocked}
               accessibilityRole="button"
-              accessibilityLabel="Hedefi aç"
+              accessibilityLabel={mediaSubmissionState?.pending ? "Kaydı Tekrar Kontrol Et" : pendingAssets.length ? "Eksik Dosyaları Tekrar Dene" : "Fotoğraf / Video Ekle"}
             >
-              <Ionicons name="checkbox-outline" size={16} color="#fff" />
-              <Text style={styles.proofConflictButtonLabel}>Hedefi Aç</Text>
+              {mediaUploading ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Ionicons name="add-circle-outline" size={20} color={colors.primary} />
+              )}
+              <Text style={styles.addMediaLabel}>
+                {mediaUploading ? (mediaProgress || "Yükleniyor...") : mediaSubmissionState?.pending ? "Kaydı Tekrar Kontrol Et" : pendingAssets.length ? "Eksik Dosyaları Tekrar Dene" : "Fotoğraf / Video Ekle"}
+              </Text>
             </AnimatedPressable>
-          </View>
-        ) : null}
+
+            {mediaDraft.error ? <Text style={styles.commentErrorText}>{mediaDraft.error}</Text> : null}
+            {otherDraftMemoryId ? <Button label="Yarım Kalan Medya Taslağına Dön" variant="ghost" onPress={() => router.replace({ pathname: "/(protected)/memory-detail", params: { id: otherDraftMemoryId } })} /> : null}
+            {mediaError ? <Text style={styles.commentErrorText} accessibilityLiveRegion="polite">{mediaError}</Text> : null}
+            {mediaSubmissionState?.canEdit ? <Button label="Dosyaları Yeniden Seç" variant="ghost" onPress={() => {
+              if (!mediaSubmissionRef.current?.releaseForEditing()) return;
+              void mediaDraft.clear().then(() => {
+                mediaSubmissionRef.current = null; setPendingAssets([]); setMediaSubmissionState(null); setMediaError(null);
+              }).catch(() => setMediaError("Taslak temizlenemedi. Tekrar dene."));
+            }} /> : null}
+
+            {mediaProofConflict ? (
+              <View style={styles.proofConflictBanner}>
+                <Text style={styles.proofConflictText}>
+                  Bu fotoğraf bir hedefin kanıtı. Önce hedefi geri al ya da başka bir kanıt seç.
+                </Text>
+                <AnimatedPressable
+                  style={styles.proofConflictButton}
+                  onPress={() => {
+                    setMediaProofConflict(false);
+                    router.push("/(protected)/(tabs)/bucket");
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Hedefi aç"
+                >
+                  <Ionicons name="checkbox-outline" size={16} color="#fff" />
+                  <Text style={styles.proofConflictButtonLabel}>Hedefi Aç</Text>
+                </AnimatedPressable>
+              </View>
+            ) : null}
+          </>
+        )}
       </GlassmorphicCard>
 
       {videoUri ? <MemoryVideoPlayer uri={videoUri} onClose={() => setVideoUri(null)} onRefresh={() => void detailQuery.refetch()} /> : null}
@@ -773,7 +789,7 @@ export default function MemoryDetailScreen() {
               <View key={comment.id} style={styles.commentCard}>
                 <View style={styles.commentHeader}>
                   <Text style={[styles.commentBody, { flex: 1 }]}>{comment.body}</Text>
-                  {isCommentAuthor ? (
+                  {isCommentAuthor && !readOnly ? (
                     <AnimatedPressable
                       style={styles.commentDeleteBtn}
                       onPress={() => confirmDeleteComment(comment.id)}
@@ -799,31 +815,35 @@ export default function MemoryDetailScreen() {
           })
         )}
 
-        {commentError ? <Text style={styles.commentErrorText}>{commentError}</Text> : null}
+        {readOnly ? null : (
+          <>
+            {commentError ? <Text style={styles.commentErrorText}>{commentError}</Text> : null}
 
-        <View style={styles.commentForm}>
-          <View style={styles.commentInputWrapper}>
-            <TextField
-              value={commentBody}
-              onChangeText={setCommentBody}
-              placeholder="Yorum yaz..."
-              multiline
-              error={commentError || undefined}
-              maxLength={1000}
-              accessibilityLabel="Yorum"
-              accessibilityHint="En fazla 1000 karakter"
-            />
-          </View>
-          <Button
-            label=""
-            onPress={handleAddComment}
-            variant="primary"
-            size="md"
-            loading={submitting}
-            disabled={submitting || !commentBody.trim()}
-            icon="send"
-          />
-        </View>
+            <View style={styles.commentForm}>
+              <View style={styles.commentInputWrapper}>
+                <TextField
+                  value={commentBody}
+                  onChangeText={setCommentBody}
+                  placeholder="Yorum yaz..."
+                  multiline
+                  error={commentError || undefined}
+                  maxLength={1000}
+                  accessibilityLabel="Yorum"
+                  accessibilityHint="En fazla 1000 karakter"
+                />
+              </View>
+              <Button
+                label=""
+                onPress={handleAddComment}
+                variant="primary"
+                size="md"
+                loading={submitting}
+                disabled={submitting || !commentBody.trim()}
+                icon="send"
+              />
+            </View>
+          </>
+        )}
       </GlassmorphicCard>
       </KeyboardAwareScrollView>
     </SafeAreaView>
@@ -859,6 +879,7 @@ const makeStyles = (t: Palette) => {
     fontWeight: "700",
     fontSize: 12,
   },
+  archivedText: { color: colors.muted, fontWeight: "600", fontSize: 12 },
   locationSection: { borderRadius: 16, overflow: "hidden", borderWidth: 1, borderColor: colors.border },
   miniMap: { height: 140 },
   mapButton: {

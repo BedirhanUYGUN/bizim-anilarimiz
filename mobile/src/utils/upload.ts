@@ -9,6 +9,7 @@ export type UploadErrorCode =
   | "not_found"
   | "expired"
   | "verify_failed"
+  | "unavailable"
   | "unknown";
 
 export class UploadError extends Error {
@@ -23,17 +24,22 @@ export class UploadError extends Error {
 }
 
 function parseUploadError(status: number, responseText: string): UploadError {
-  let body: { statusCode?: string; error?: string; message?: string } = {};
+  let body: { statusCode?: string; error?: string; message?: string; detail?: unknown } = {};
   try {
     body = JSON.parse(responseText);
   } catch {
     // non-JSON response
   }
-  const rawMessage = body.message ?? body.error ?? responseText ?? "";
+  // Kendi sunucumuz nedeni Türkçe `detail` alanında verir; varsa o gösterilir.
+  const detail = typeof body?.detail === "string" ? body.detail : null;
+  const rawMessage = detail ?? body?.message ?? body?.error ?? responseText ?? "";
   const lower = rawMessage.toLowerCase();
 
+  if (status === 429 || status === 507) {
+    return new UploadError("unavailable", detail ?? "Şu an yükleme yapılamıyor. Lütfen daha sonra tekrar dene.", status);
+  }
   if (status === 413 || lower.includes("too large") || lower.includes("exceeded")) {
-    return new UploadError("too_large", "Dosya çok büyük.", status);
+    return new UploadError("too_large", detail ?? "Dosya çok büyük.", status);
   }
   if (status === 400 && (lower.includes("mime") || lower.includes("content-type"))) {
     return new UploadError("unsupported_type", "Desteklenmeyen dosya türü.", status);

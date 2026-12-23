@@ -22,6 +22,7 @@ import {
   spacing,
   type Palette,
 } from "../constants/theme";
+import { ARCHIVED_MEMORY_LABEL } from "../constants/archivedMemory";
 import { useTheme, useThemedStyles } from "../context/ThemeContext";
 import { useCoupleQuery } from "../hooks/useCouple";
 import { useReverseGeocode } from "../hooks/useReverseGeocode";
@@ -159,6 +160,13 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
     </View>
   );
 
+  const archivedLabel = memory.archived ? (
+    <View style={styles.metaItem}>
+      <Ionicons name="lock-closed-outline" size={11} color={overlay.text} />
+      <Text style={[styles.metaText, styles.archivedText]}>{ARCHIVED_MEMORY_LABEL}</Text>
+    </View>
+  ) : null;
+
   const metaRow = (
     <View style={styles.metaRow}>
       {photoCount > 0 ? (
@@ -214,6 +222,7 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
         {/* 1. Yazar avatarı — sağ üst */}
         <View style={styles.topRightAvatarWrapper}>{authorAvatar}</View>
         <LinearGradient colors={gradients.photoOverlay} style={styles.overlayGradient}>
+          {archivedLabel}
           <Text style={styles.overlayText} numberOfLines={2}>
             {displayText}
           </Text>
@@ -238,6 +247,7 @@ export function TimelineCard({ memory, side, isFirst, isLast, delay, onPress }: 
         {/* 1. Yazar avatarı — sağ üst */}
         <View style={styles.topRightAvatarWrapper}>{authorAvatar}</View>
         <View style={styles.noPhotoContent}>
+          {archivedLabel}
           <Text style={styles.overlayText} numberOfLines={3}>
             {displayText}
           </Text>
@@ -420,6 +430,9 @@ function makeStyles(t: Palette) {
       color: overlay.text,
       fontSize: fontSize.xs,
       fontFamily: fontFamily.uiMedium,
+    },
+    archivedText: {
+      flexShrink: 1,
     },
     metaTextLocation: {
       color: overlay.text,

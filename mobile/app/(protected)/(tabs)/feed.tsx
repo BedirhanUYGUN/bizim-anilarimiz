@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import {
   ActivityIndicator,
@@ -22,6 +23,7 @@ import Animated, {
 import { Button } from "../../../src/components/ui/Button";
 import { EmptyState } from "../../../src/components/EmptyState";
 import { ErrorBanner } from "../../../src/components/ErrorBanner";
+import { RestoreRequestNotice } from "../../../src/components/RestoreRequestNotice";
 import { TimelineCard } from "../../../src/components/TimelineCard";
 import { SkeletonLoader } from "../../../src/components/animated/SkeletonLoader";
 import { Body, Caption, Display } from "../../../src/components/Typography";
@@ -30,6 +32,7 @@ import { spacing } from "../../../src/constants/theme";
 import { useTheme, useThemedStyles } from "../../../src/context/ThemeContext";
 import { extractDetail } from "../../../src/utils/extractDetail";
 import { useMemoriesQuery } from "../../../src/hooks/useMemories";
+import { qk } from "../../../src/lib/queryKeys";
 import { useDebouncedValue } from "../../../src/hooks/useDebouncedValue";
 import {
   setFeedMediaFilter,
@@ -209,6 +212,7 @@ export default function FeedScreen() {
     media_type: mediaFilter === "all" ? undefined : mediaFilter,
   });
   const memories = memoriesQuery.memories;
+  const queryClient = useQueryClient();
 
   // ─── Filter zinciri: önce mediaFilter, sonra searchText ───────────────────
 
@@ -314,6 +318,8 @@ export default function FeedScreen() {
           {memoryCountLabel}
         </Body>
       </Animated.View>
+
+      <RestoreRequestNotice />
 
       {(
         <>
@@ -429,7 +435,10 @@ export default function FeedScreen() {
         refreshControl={
           <RefreshControl
             refreshing={memoriesQuery.isRefetching && !memoriesQuery.isFetchingNextPage}
-            onRefresh={() => void memoriesQuery.refetch()}
+            onRefresh={() => {
+              void memoriesQuery.refetch();
+              void queryClient.invalidateQueries({ queryKey: qk.coupleRestorable() });
+            }}
             tintColor={colors.primary}
           />
         }

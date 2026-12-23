@@ -4,12 +4,12 @@ import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 
-function setup({ saved = null, permission = async () => ({ granted: false, canAskAgain: true }), detail = false, append = async () => ({ id: "existing" }), pickerResult = { canceled: true }, confirm = true } = {}) {
+function setup({ saved = null, permission = async () => ({ granted: false, canAskAgain: true }), detail = false, append = async () => ({ id: "existing" }), pickerResult = { canceled: true }, confirm = true, memory: memoryPatch = {}, upload } = {}) {
   const states = [], refs = [], effectSlots = [], queue = [];
   let si = 0, ri = 0, ei = 0, epoch = 0, dirty = false, guard;
-  const calls = { save: [], create: [], append: [], upload: [], picker: 0, permissions: 0, back: 0, clear: 0, confirmations: 0 };
-  const memory = { id: "existing", author_id: "user", happened_at: "2026-10-20T12:00:00.000Z", text: "Anı", media: [], comments: [] };
-  const toast = { show() {} };
+  const calls = { save: [], create: [], append: [], upload: [], picker: 0, permissions: 0, back: 0, clear: 0, confirmations: 0, deleted: [], toasts: [] };
+  const memory = { id: "existing", author_id: "user", happened_at: "2026-10-20T12:00:00.000Z", text: "Anı", media: [], comments: [], ...memoryPatch };
+  const toast = { show: (value) => calls.toasts.push(value) };
   const draft = { scope: "user:solo", ready: true, error: null, draft: saved,
     save: async (value) => calls.save.push(structuredClone(value)), clear: async () => { calls.clear++; }, retain: async (assets) => assets };
   function effect(fn, deps, layout = false) {
@@ -36,14 +36,15 @@ function setup({ saved = null, permission = async () => ({ granted: false, canAs
     if (name.endsWith("/AuthContext")) return { useAuth: () => ({ status: "authenticated", session: { user: { id: "user" } } }) };
     if (name.endsWith("/useCouple")) return { useCoupleQuery: () => ({ data: null }) };
     if (name.endsWith("/useMemoryDraft")) return { useMemoryDraft: () => draft };
-    if (name.endsWith("/useMemories")) return new Proxy({ useCreateMemory: () => ({ mutateAsync: async (payload) => { calls.create.push(payload); return { id: "created" }; } }), useAddMemoryMedia: () => ({ mutateAsync: async (payload) => { calls.append.push(structuredClone(payload)); return append(payload); } }), useMemoryDetailQuery: () => ({ data: memory, isLoading: false }) }, { get: (object,key) => object[key] ?? (() => ({ mutate() {} })) });
+    if (name.endsWith("/useMemories")) return new Proxy({ useCreateMemory: () => ({ mutateAsync: async (payload) => { calls.create.push(payload); return { id: "created" }; } }), useAddMemoryMedia: () => ({ mutateAsync: async (payload) => { calls.append.push(structuredClone(payload)); return append(payload); } }), useMemoryDetailQuery: () => ({ data: memory, isLoading: false }), useDeleteMemory: () => ({ mutate: (id) => calls.deleted.push(id) }) }, { get: (object,key) => object[key] ?? (() => ({ mutate() {} })) });
     if (name.endsWith("/ThemeContext")) return { useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) };
     if (name.endsWith("/DialogProvider")) return { useDialog: () => ({ confirm: async () => { calls.confirmations++; return confirm; } }) };
     if (name.endsWith("/useToast")) return { useToast: () => toast };
     if (name.endsWith("/validation")) return { parseCoordinatePair: () => null };
     if (name.endsWith("/extractDetail")) return { extractDetail: (error) => error?.detail ?? null };
     if (name.endsWith("/api/client")) return { ApiError: class extends Error {} };
-    if (name.endsWith("/uploadMemoryAsset")) return { uploadMemoryAsset: async (asset) => { calls.upload.push(asset.id); return { storage_path: `memories/${asset.id}`, media_type: asset.type }; } };
+    if (name.endsWith("/uploadMemoryAsset")) return { uploadMemoryAsset: async (asset) => { calls.upload.push(asset.id); if (upload) return upload(asset); return { storage_path: `memories/${asset.id}`, media_type: asset.type }; } };
+    if (name === "react-native-reanimated") return { default: { View: "Animated.View" }, FadeInDown: { delay: () => ({ springify: () => ({ damping() {} }) }) } };
     if (name === "react-native") return { StyleSheet: { create: (value) => value }, Platform: { OS: "android" }, Text: "Text", View: "View", ScrollView: "ScrollView", Alert: { alert() {} } };
     return new Proxy({}, { get: (_object,key) => String(key) });
   };
@@ -68,7 +69,20 @@ function setup({ saved = null, permission = async () => ({ granted: false, canAs
     for (const child of [node.props?.children].flat(Infinity)) { const found = find(child,label); if (found) return found; }
     return null;
   }
-  return { calls, render, settle, find: (label) => find(tree,label), scopeChange: () => epoch++, back: () => guard?.({ data: { action: {} } }) };
+  // MediaItem is a real component of this module; expand it to see its own buttons.
+  function collect(node, found) {
+    if (Array.isArray(node)) node.forEach((child) => collect(child, found));
+    else if (typeof node === "string") found.push(node);
+    else if (node && typeof node === "object") {
+      if (node.props?.accessibilityLabel) found.push(node.props.accessibilityLabel);
+      if (node.props?.placeholder) found.push(node.props.placeholder);
+      if (node.props?.label) found.push(node.props.label);
+      if (typeof node.type === "function") collect(node.type(node.props), found);
+      else collect(node.props?.children, found);
+    }
+    return found;
+  }
+  return { calls, render, settle, labels: () => collect(tree, []), find: (label) => find(tree,label), scopeChange: () => epoch++, back: () => guard?.({ data: { action: {} } }) };
 }
 
 test("restored text/date is not overwritten by the empty first render and success navigates without a timer", async () => {
@@ -143,3 +157,54 @@ test("restored uncertain create is checked with its original operation and witho
   await s.find("Kaydı Tekrar Kontrol Et").onPress();
   assert.deepEqual(s.calls.create, [payload]); assert.equal(s.calls.upload.length, 0);
 });
+
+const filled = {
+  media: [{ id: "m1", media_type: "photo", url: "https://unit.test/m1" }, { id: "m2", media_type: "video", url: "https://unit.test/m2" }],
+  comments: [{ id: "c1", author_id: "user", body: "Kendi yorumum", created_at: "2026-10-20T12:00:00.000Z" }],
+};
+const EDITING = ["Anıyı düzenle", "Medyayı sil", "Fotoğraf / Video Ekle", "Yorumu sil", "Yorum yaz..."];
+const ARCHIVED_TAG = "ARCHIVED_MEMORY_LABEL";
+
+test("an archived memory is labelled, read-only, and can still be deleted by its author", async () => {
+  const s = setup({ detail: true, memory: { ...filled, archived: true } }); s.render(); await s.settle();
+  const labels = s.labels();
+  assert.ok(labels.includes(ARCHIVED_TAG)); assert.ok(labels.includes("Kendi yorumum")); assert.ok(labels.includes("Videoyu Oynat"));
+  for (const label of EDITING) assert.ok(!labels.includes(label), `${label} must be hidden`);
+  await s.find("Anı seçenekleri").onPress();
+  assert.deepEqual(s.calls.deleted, ["existing"]);
+});
+
+for (const archived of [false, undefined]) test(`a current memory keeps every action when archived is ${archived}`, async () => {
+  const s = setup({ detail: true, memory: { ...filled, archived } }); s.render(); await s.settle();
+  const labels = s.labels();
+  assert.ok(!labels.includes(ARCHIVED_TAG));
+  for (const label of [...EDITING, "Anı seçenekleri"]) assert.ok(labels.includes(label), `${label} must stay visible`);
+});
+
+const photo = { assets: [{ uri: "file:///photo", mimeType: "image/jpeg", type: "image", fileName: "photo.jpg" }] };
+for (const [status, detail] of [
+  [413, "Depolama alanın doldu. Yer açmak için eski anılarından bazılarını silebilirsin."],
+  [429, "Çok fazla istek gönderildi. Lütfen biraz bekleyin."],
+  [507, "Şu an yükleme yapılamıyor. Lütfen daha sonra tekrar dene."],
+]) {
+  const reject = async () => { throw Object.assign(new Error(detail), { status, detail }); };
+  test(`a new memory rejected with ${status} shows the reason and keeps its text and photo in the draft`, async () => {
+    const s = setup({ pickerResult: photo, upload: reject }); s.render(); await s.settle();
+    s.find("Bugünden bir not bırak...").onChangeText("Kaybolmayan not"); s.render(); await s.settle();
+    await s.find("Fotoğraf / Video Ekle").onPress(); s.render(); await s.settle();
+    await s.find("Anıyı Kaydet").onPress(); s.render(); await s.settle();
+    assert.match(s.calls.toasts.at(-1).description, new RegExp(detail.slice(0, 20)));
+    assert.equal(s.calls.clear, 0); assert.equal(s.calls.back, 0);
+    const draft = s.calls.save.at(-1);
+    assert.equal(draft.metadata.text, "Kaybolmayan not"); assert.equal(draft.assets.length, 1);
+    assert.equal(s.find("Bugünden bir not bırak...").value, "Kaybolmayan not");
+  });
+  test(`media added to a memory and rejected with ${status} shows the reason and can be retried`, async () => {
+    const s = setup({ detail: true, pickerResult: photo, upload: reject }); s.render(); await s.settle();
+    await s.find("Fotoğraf / Video Ekle").onPress(); s.render(); await s.settle();
+    assert.ok(s.labels().some((text) => text.includes(detail)));
+    assert.equal(s.calls.clear, 0); assert.equal(s.calls.append.length, 0);
+    assert.equal(s.calls.save.at(-1).assets.length, 1);
+    assert.equal(!!s.find("Eksik Dosyaları Tekrar Dene").disabled, false);
+  });
+}

@@ -165,6 +165,60 @@ test("a delayed password change cannot attempt a silent login after a newer reco
   } finally { response.resolve(); s.cleanup(); }
 });
 
+test("a wrong current password reports the server's text and keeps the session without a refresh", async () => {
+  const calls = [];
+  const s = await setup({ fetch: async (url) => {
+    calls.push(new URL(url).pathname);
+    if (url.endsWith("/auth/login")) return Response.json(session("user-a"));
+    if (url.endsWith("/auth/change-password")) return Response.json({ detail: "Mevcut şifre hatalı." }, { status: 400 });
+    return Response.json({}, { status: 401 });
+  } });
+  try {
+    const writes = [...s.writes];
+    calls.length = 0;
+    await assert.rejects(s.auth().changePassword("wrong-password", "new-password"), { message: "Mevcut şifre hatalı." });
+    await tick();
+    assert.deepEqual(calls, ["/auth/change-password"], "no refresh, silent login or logout may follow");
+    assert.equal(s.auth().status, "authenticated");
+    assert.equal(s.auth().session?.user.id, "user-a");
+    assert.equal(s.token(), "user-a-access-1");
+    assert.equal(s.stored()?.refresh_token, "user-a-refresh-1");
+    assert.deepEqual(s.writes, writes);
+  } finally { s.cleanup(); }
+});
+
+for (const relogin of ["succeeds", "fails"]) {
+  test(`requests dropped by a password change wait for the new session when relogin ${relogin}`, async () => {
+    const login = deferred();
+    let logins = 0, refreshes = 0, logouts = 0;
+    const reads = [];
+    const s = await setup({ fetch: async (url, init) => {
+      if (url.endsWith("/auth/login")) return ++logins === 1 ? Response.json(session("user-a")) : login.promise;
+      if (url.endsWith("/auth/change-password")) return Response.json({ message: "ok" });
+      if (url.endsWith("/auth/refresh")) { refreshes++; return Response.json({}, { status: 401 }); }
+      if (url.endsWith("/auth/logout")) { logouts++; return Response.json({}); }
+      reads.push(init.headers.Authorization);
+      return Response.json([], { status: init.headers.Authorization === "Bearer user-a-access-2" ? 200 : 401 });
+    } });
+    try {
+      const change = s.auth().changePassword("old-password", "new-password");
+      await tick();
+      const read = s.api.listMemories();
+      const outcome = read.then(() => "ok", (error) => error.status);
+      await tick();
+      assert.equal(refreshes, 0, "the revoked refresh token must not be sent");
+      login.resolve(relogin === "succeeds" ? Response.json(session("user-a", "2")) : Response.json({}, { status: 500 }));
+      await change;
+      assert.equal(await outcome, relogin === "succeeds" ? "ok" : 401);
+      await tick();
+      assert.equal(refreshes, 0); assert.equal(logouts, 0); assert.equal(logins, 2);
+      assert.equal(s.auth().status, relogin === "succeeds" ? "authenticated" : "unauthenticated");
+      assert.equal(s.token(), relogin === "succeeds" ? "user-a-access-2" : null);
+      assert.deepEqual(reads, relogin === "succeeds" ? ["Bearer user-a-access-1", "Bearer user-a-access-2"] : ["Bearer user-a-access-1"]);
+    } finally { login.resolve(Response.json({}, { status: 500 })); s.cleanup(); }
+  });
+}
+
 async function setup(options = {}) {
   const state = [];
   const refs = [];

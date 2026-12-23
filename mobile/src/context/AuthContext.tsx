@@ -110,6 +110,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const sessionRef = useRef<AppSession | null>(null);
   const sessionGeneration = useRef(0);
   const sessionWrite = useRef<Promise<void>>(Promise.resolve());
+  // Şifre değişti, yeni oturum alınıyor: bu sürede 401 alan istekler sunucuda
+  // iptal edilmiş yenileme anahtarını kullanmak yerine bu sonucu bekler.
+  const passwordChange = useRef<Promise<string | null> | null>(null);
 
   function applySession(next: AppSession | null) {
     if (sessionRef.current?.user.id !== next?.user.id) {
@@ -175,6 +178,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     apiAuth.setRefreshHandler(async () => {
       const current = sessionRef.current;
       if (!current?.refresh_token) return null;
+      if (passwordChange.current) return passwordChange.current;
       const generation = sessionGeneration.current;
       setStatus("refreshing");
       try {
@@ -183,6 +187,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
         const next = await adoptSession(response);
         return next?.access_token ?? null;
       } catch {
+        // Yenileme sürerken şifre değiştiyse yeni oturum bekleniyor olabilir.
+        if (passwordChange.current && generation === sessionGeneration.current) return passwordChange.current;
         // Yenileme başarısız: client onSessionLost'u tetikler.
         return null;
       }
@@ -378,24 +384,32 @@ export function AuthProvider({ children }: PropsWithChildren) {
     // Sunucu şifre değişiminde tüm oturumları kapatır; elimizdeki refresh
     // token da artık geçersiz. Yeni şifreyle sessizce yeni bir oturum al.
     if (!ownsFlow()) return;
-    if (email) {
-      try {
-        const response = await api.login({ email, password: newPassword });
-        if (!ownsFlow()) return;
-        const adopting = adoptSession(response);
-        generation = sessionGeneration.current;
-        await adopting;
-        return;
-      } catch {
-        if (!ownsFlow()) return;
-        // Otomatik yeniden giriş olmadıysa kullanıcı elle giriş yapar.
+    let settle!: (token: string | null) => void;
+    const relogin = new Promise<string | null>((resolve) => { settle = resolve; });
+    passwordChange.current = relogin;
+    try {
+      if (email) {
+        try {
+          const response = await api.login({ email, password: newPassword });
+          if (!ownsFlow()) return;
+          const adopting = adoptSession(response);
+          generation = sessionGeneration.current;
+          await adopting;
+          return;
+        } catch {
+          if (!ownsFlow()) return;
+          // Otomatik yeniden giriş olmadıysa kullanıcı elle giriş yapar.
+        }
       }
+      const dropping = dropSession();
+      generation = sessionGeneration.current;
+      if (!await dropping || generation !== sessionGeneration.current || recoveryIntent.current !== null) return;
+      setStatus("unauthenticated");
+      apiAuth.markReady();
+    } finally {
+      settle(generation === sessionGeneration.current ? sessionRef.current?.access_token ?? null : null);
+      if (passwordChange.current === relogin) passwordChange.current = null;
     }
-    const dropping = dropSession();
-    generation = sessionGeneration.current;
-    if (!await dropping || generation !== sessionGeneration.current || recoveryIntent.current !== null) return;
-    setStatus("unauthenticated");
-    apiAuth.markReady();
   }
 
   async function completePasswordReset(token: string, newPassword: string) {

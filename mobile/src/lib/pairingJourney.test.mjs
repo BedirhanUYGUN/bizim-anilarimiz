@@ -4,19 +4,22 @@ import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 
-function setup({ pending = null, restore = false, confirm = false } = {}) {
+class ApiError extends Error {
+  constructor(status, detail) { super(detail); this.status = status; this.detail = detail; }
+}
+
+function setup({ pending = null, recover = () => {}, resend = async () => ({ message: "Doğrulama e-postası gönderildi." }) } = {}) {
   const states = [], refs = [], effects = [], cleanups = [];
   let si = 0, ri = 0;
-  const calls = { redeem: [], restore: 0, copy: [], share: [], confirmations: [], refetch: 0 };
+  const calls = { redeem: [], copy: [], share: [], recover: [], resend: 0, refetch: 0 };
   const pendingState = { invitation: pending, notice: null };
   const refetch = async () => { calls.refetch++; return { data: null }; };
   const hooks = {
     useCoupleQuery: () => ({ data: null, isLoading: false, isFetching: false, refetch }),
-    useRestorableCouple: () => ({ data: restore ? { restorable: true, partner: { full_name: "Partner" } } : null }),
     useCreateInvite: () => ({ mutate: (_payload, options) => options.onSuccess({ code: "ABCDE12345", expires_at: new Date(Date.now() + 60_000).toISOString() }) }),
     useRedeemInvite: () => ({ mutate: (code) => calls.redeem.push(code) }),
-    useRecoverInvite: () => ({ mutate() {} }),
-    useRestoreCouple: () => ({ mutate: () => { calls.restore++; } }),
+    useRecoverInvite: () => ({ mutate: (email, options) => { calls.recover.push(email); recover(options); } }),
+    useResendVerification: () => ({ mutateAsync: () => { calls.resend++; return resend(); } }),
   };
   function pure(path) {
     const module = { exports: {} };
@@ -36,7 +39,7 @@ function setup({ pending = null, restore = false, confirm = false } = {}) {
     if (name.endsWith("/AuthContext")) return { useAuth: () => ({ signOut: async () => {} }) };
     if (name.endsWith("/ThemeContext")) return { useThemedStyles: () => ({}), useTheme: () => ({ colors: {} }) };
     if (name.endsWith("/useToast")) return { useToast: () => ({ show() {} }) };
-    if (name.endsWith("/DialogProvider")) return { useDialog: () => ({ confirm: async (options) => { calls.confirmations.push(options); return confirm; } }) };
+    if (name.endsWith("/api/client")) return { ApiError };
     if (name.endsWith("/validation")) return { isValidEmail: (value) => value.includes("@") };
     if (name.endsWith("/extractDetail")) return { extractDetail: (error) => error?.detail ?? null };
     if (name.endsWith("/invitationLinks")) return pure("./invitationLinks.ts");
@@ -73,23 +76,71 @@ test("received invitation prefills a code without automatically accepting it", (
     assert.deepEqual(s.calls.redeem, ["ABCDE12345"]);
   } finally { s.cleanup(); }
 });
-test("canceling the sharing disclosure never restores a relationship", async () => {
-  const s = setup({ restore: true, confirm: false });
+test("the pairing screen hands restore requests to the shared card", () => {
+  const s = setup();
   try {
-    await s.find(s.render(), (props) => props.label === "Geri Yükle").onPress();
-    assert.equal(s.calls.restore, 0);
-    assert.equal(s.calls.confirmations.length, 1);
-    assert.match(s.calls.confirmations[0].description, /solo|ayrılık|arşiv/i);
+    let found = false;
+    const visit = (node) => {
+      if (Array.isArray(node)) return node.forEach(visit);
+      if (!node || typeof node !== "object") return;
+      if (node.type === "RestoreConnectionCard") found = true;
+      visit(node.props?.children);
+    };
+    visit(s.render());
+    assert.equal(found, true);
   } finally { s.cleanup(); }
 });
-test("accepting the sharing disclosure restores once", async () => {
-  const s = setup({ restore: true, confirm: true });
+
+const VERIFY_FIRST = "Davetini e-postayla bulmak için önce e-posta adresini doğrula.";
+const label = (value) => (props) => props.label === value;
+const message = (value) => (props) => props.message === value;
+function openRecovery(s) {
+  s.find(s.render(), label("Kodumu Unuttum")).onPress();
+  s.find(s.render(), (props) => props.placeholder === "E-posta adresin").onChangeText("me@example.test");
+  s.find(s.render(), label("Kodumu Bul")).onPress();
+}
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("an unverified address explains itself and can request one verification e-mail", async () => {
+  let finish;
+  const s = setup({ recover: ({ onError }) => onError(new ApiError(403, VERIFY_FIRST)), resend: () => new Promise((resolve) => { finish = resolve; }) });
   try {
-    await s.find(s.render(), (props) => props.label === "Geri Yükle").onPress();
-    assert.equal(s.calls.restore, 1);
-    assert.equal(s.calls.confirmations.length, 1);
+    openRecovery(s);
+    assert.ok(s.find(s.render(), message(VERIFY_FIRST)));
+    const button = s.find(s.render(), label("Doğrulama e-postası gönder"));
+    button.onPress(); button.onPress();
+    assert.equal(s.calls.resend, 1);
+    finish({ message: "Doğrulama e-postası gönderildi." }); await settle();
+    const tree = s.render();
+    assert.ok(s.find(tree, (props) => /Doğrulama e-postası gönderildi\..*tekrar dokun/.test(props.children)));
+    assert.equal(s.find(tree, message(VERIFY_FIRST)), null);
+    assert.equal(s.find(tree, label("Doğrulama e-postası gönder")), null);
+    assert.equal(s.find(tree, (props) => props.placeholder === "E-posta adresin").value, "me@example.test");
   } finally { s.cleanup(); }
 });
+
+test("a rate-limited verification e-mail keeps the button and shows the server text", async () => {
+  const detail = "Çok fazla istek gönderildi. Lütfen biraz bekleyin.";
+  const s = setup({ recover: ({ onError }) => onError(new ApiError(403, VERIFY_FIRST)), resend: async () => { throw new ApiError(429, detail); } });
+  try {
+    openRecovery(s);
+    s.find(s.render(), label("Doğrulama e-postası gönder")).onPress(); await settle();
+    assert.ok(s.find(s.render(), message(detail)));
+    assert.ok(s.find(s.render(), label("Doğrulama e-postası gönder")));
+  } finally { s.cleanup(); }
+});
+
+for (const [status, detail] of [[403, "Yalnız kendi adresine gelen daveti bulabilirsin."], [404, "Aktif davet bulunamadı."]]) {
+  test(`a ${status} unrelated to verification offers no verification e-mail`, () => {
+    const s = setup({ recover: ({ onError }) => onError(new ApiError(status, detail)) });
+    try {
+      openRecovery(s);
+      assert.ok(s.find(s.render(), message(detail)));
+      assert.equal(s.find(s.render(), label("Doğrulama e-postası gönder")), null);
+    } finally { s.cleanup(); }
+  });
+}
+
 test("the generated code can be copied and shared without the recipient email", async () => {
   const s = setup();
   try {
