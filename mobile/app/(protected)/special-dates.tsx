@@ -7,6 +7,7 @@ import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 
 import { AnimatedCounter } from "../../src/components/animated/AnimatedCounter";
+import { formatCountdown } from "../../src/utils/countdown";
 import { SkeletonLoader } from "../../src/components/animated/SkeletonLoader";
 import { EmptyState } from "../../src/components/EmptyState";
 import { ErrorBanner } from "../../src/components/ErrorBanner";
@@ -252,7 +253,11 @@ export default function SpecialDatesScreen() {
                 </View>
                 <Text style={styles.mutedText}>{isoToDisplayDate(d.event_date)}</Text>
                 <View style={styles.counterRow}>
-                  <AnimatedCounter value={daysSince(d.event_date)} suffix=" gündür" textStyle={styles.countdown} />
+                  {daysSince(d.event_date) === 0 ? (
+                    <Text style={styles.countdown}>Bugün</Text>
+                  ) : (
+                    <AnimatedCounter {...formatCountdown(-daysSince(d.event_date))} textStyle={styles.countdown} />
+                  )}
                   <View style={styles.dateActions}>
                     <AnimatedPressable
                       style={styles.iconButton}

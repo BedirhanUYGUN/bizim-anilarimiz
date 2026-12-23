@@ -11,6 +11,7 @@ import { AnimatedPressable } from "../../../src/components/AnimatedPressable";
 import { ErrorBanner } from "../../../src/components/ErrorBanner";
 import { GlassmorphicCard } from "../../../src/components/animated/GlassmorphicCard";
 import { AnimatedCounter } from "../../../src/components/animated/AnimatedCounter";
+import { formatCountdown } from "../../../src/utils/countdown";
 import { PulsingHeart } from "../../../src/components/animated/PulsingHeart";
 import { ConfettiHearts } from "../../../src/components/animated/ConfettiHearts";
 import { SkeletonLoader } from "../../../src/components/animated/SkeletonLoader";
@@ -49,15 +50,6 @@ function countdownBorderColor(
     default:
       return colors.secondary;
   }
-}
-
-// Backend `days_until` = event_date - today. Geçmiş tarihler için negatif,
-// gelecek tarihler için pozitif. UI tarafında işareti normalize edip uygun
-// Türkçe etikete çeviriyoruz (ör. yıldönümü için "X gündür").
-function formatCountdown(daysUntil: number): { value: number; suffix: string } {
-  if (daysUntil > 0) return { value: daysUntil, suffix: " gün kaldı" };
-  if (daysUntil < 0) return { value: -daysUntil, suffix: " gündür" };
-  return { value: 0, suffix: "bugün" };
 }
 
 function todayLabel(category: SpecialDateCategory): string {
